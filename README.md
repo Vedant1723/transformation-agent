@@ -4,6 +4,12 @@ Standalone backend extracted from AI Control Room. Six transformation operations
 plus health under `/transformation-agent/api/v2`; no frontend, login/register, partner or operations
 endpoints. The application always uses verified gateway identity.
 
+## Try it on one computer
+
+`local-app/start-app.cmd` starts the backend, a local FreeMarker renderer and the UI. For the UI, clone
+[transformation-agent-ui](https://github.com/Vedant1723/transformation-agent-ui) beside this folder first.
+See [local-app/README.md](local-app/README.md).
+
 ## Start
 
 From this project directory, create your own environment (no dependency on the
@@ -26,7 +32,7 @@ agents are exposed. PostgreSQL is required for deployment acceptance.
 
 Use the organisation's existing Java service. Configure its URL/paths and verify
 its wire contract against `handoff/API_CONTRACT.md` and `ARCHITECTURE.md`.
-No Java service or development renderer is packaged. Swagger: `/transformation-agent/api/v2/docs`.
+The renderer in `local-app` is for local testing only. Swagger: `/transformation-agent/api/v2/docs`.
 Postman assets and synthetic request-envelope/payload-generator samples are included.
 
 The registered model is retained in `model-runs/`. Install optional training

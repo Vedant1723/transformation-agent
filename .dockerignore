@@ -20,3 +20,5 @@ sample-data
 docs
 handoff
 backend/tests
+local-app
+transformation-agent-ui
