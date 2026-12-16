@@ -4,8 +4,14 @@ import re
 from difflib import SequenceMatcher
 
 
+def local_name(value):
+    """Match namespaced XML elements by their business name, not their namespace URI."""
+    return re.sub(r'^\{[^}]*\}', '', str(value))
+
+
 @_log_traced('app.transformations.structure.tokens', level=10)
 def tokens(value):
+    value = local_name(value)
     words = {w.lower().removesuffix('s') for w in re.sub(r'([a-z])([A-Z])', r'\1 \2', str(value)).replace('_', ' ').split()}
     synonyms = {'line':'item','entry':'item','record':'item','product':'item'}
     return {synonyms.get(word, word) for word in words}
@@ -23,7 +29,7 @@ def collections(value, xml=False, path=()):
         for key, child in value.items():
             child_path = path + (key,)
             # XML can show only one item in a plural wrapper; DOM still exposes a sequence.
-            if xml and path and isinstance(child, (dict,str)) and tokens(key) & tokens(path[-1]) and str(path[-1]).lower() != str(key).lower():
+            if xml and path and isinstance(child, (dict,str)) and tokens(key) & tokens(path[-1]) and local_name(path[-1]).lower() != local_name(key).lower():
                 found[child_path] = child_path
             found.update(collections(child, xml, child_path))
     return found
@@ -88,12 +94,17 @@ ALIASES = {
     'reference': {'transactionid','reference','referenceid'},
     'id': {'customerid','subscriberid','id'},
 }
+# Phone and transaction-reference names are interchangeable in either direction.
+for _group in ({'msisdn','mobilenumber','mobileno','phonenumber','phone','mobile'},
+               {'transactionid','txnid','reference','referenceid'}):
+    for _name in _group:
+        ALIASES[_name] = ALIASES.get(_name, set()) | _group
 
 
 @_log_traced('app.transformations.structure.choose', level=10)
 def choose(target_path, candidates):
     # Partner contracts often vary only in casing and separators.
-    canonical = lambda value: re.sub(r'[_\s-]+', '', str(value)).lower()
+    canonical = lambda value: re.sub(r'[_\s-]+', '', local_name(value)).lower()
     leaf = canonical(target_path[-1])
     aliases = ALIASES.get(leaf, {leaf})
     scored = []

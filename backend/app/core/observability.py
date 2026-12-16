@@ -122,8 +122,10 @@ class RequestLoggingMiddleware:
         started, status = time.monotonic(), 500
         # Do not log arbitrary paths or query strings: either may contain secrets.
         known = {'/health', '/ready', '/api/v2/health', '/api/v2/docs', '/api/v2/openapi.json'}
-        known.update('/api/v2/transformations/' + action for action in ('generate', 'test', 'tools', 'feedback', 'model'))
-        route = scope.get('path') if scope.get('path') in known else 'unmatched'
+        known.update('/api/v2/transformations/' + action for action in ('mapping-fields', 'generate', 'test', 'tools', 'feedback', 'model', 'documents', 'presets', 'onboard'))
+        # Mounted applications receive the full path; compare without the context path.
+        path = scope.get('path', '').removeprefix(scope.get('root_path', ''))
+        route = path if path in known else 'unmatched'
         event('request.started', method=scope['method'], route=route)
 
         async def wrapped_send(message):

@@ -7,7 +7,8 @@ from app.database.session import get_db
 from app.models.user import UserModel
 from app.schemas.feedback import Feedback
 from app.schemas.transformations import TransformationChatRequest, TransformationTestRequest, TemplateToolsRequest, MappingDiscoveryRequest
-from app.services import transformations
+from app.schemas.onboarding import DocumentRequest, OnboardRequest, PresetRequest
+from app.services import onboarding, presets, transformations
 from app.services.feedback import submit_feedback
 from app.transformations import local_model
 
@@ -55,4 +56,30 @@ def feedback(request: Feedback, user: UserModel = Depends(get_current_user), db:
 @_log_traced('app.api.transformation_handoff.model_status', level=10)
 def model_status(user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
     from app.services.feedback_retraining import status
-    return {'success': True, 'data': {**local_model.status(), 'retraining': status(user, db)}}
+    from app.services.field_learning import status as field_model_status
+    return {'success': True, 'data': {**local_model.status(), 'retraining': status(user, db),
+                                      'field_model': field_model_status(user.id, db)}}
+
+
+@router.post('/documents')
+@_log_traced('app.api.transformation_handoff.documents', level=10)
+def documents(request: DocumentRequest, user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
+    return onboarding.read_document(request, user, db)
+
+
+@router.get('/presets')
+@_log_traced('app.api.transformation_handoff.list_presets', level=10)
+def list_presets(user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
+    return presets.listing(user, db)
+
+
+@router.post('/presets')
+@_log_traced('app.api.transformation_handoff.save_preset', level=10)
+def save_preset(request: PresetRequest, user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
+    return presets.save(request, user, db)
+
+
+@router.post('/onboard')
+@_log_traced('app.api.transformation_handoff.onboard', level=10)
+def onboard(request: OnboardRequest, user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
+    return onboarding.onboard(request, user, db)

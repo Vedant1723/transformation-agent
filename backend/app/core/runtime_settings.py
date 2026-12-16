@@ -1,6 +1,7 @@
 """Configuration for the organisation's Java execution service."""
 import math
 import os
+import re
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
@@ -45,7 +46,8 @@ class RuntimeSettings:
             transform_path=env.get('JAVA_RUNTIME_TRANSFORM_PATH', '/transform'),
             health_path=env.get('JAVA_RUNTIME_HEALTH_PATH', '/health'),
             timeout_seconds=timeout,
-            bearer_token=env.get('JAVA_RUNTIME_BEARER_TOKEN', ''),
+            # Accept a token copied with its scheme; headers() adds 'Bearer ' itself.
+            bearer_token=re.sub(r'^\s*bearer\s+', '', env.get('JAVA_RUNTIME_BEARER_TOKEN', ''), flags=re.I),
         )
 
     def headers(self):

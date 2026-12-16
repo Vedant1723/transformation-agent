@@ -11,6 +11,7 @@
 **/*.db-*
 **/*.log
 **/*.pem
+secret.yaml
 **/*.key
 runtime-private
 runtime-logs
@@ -19,3 +20,5 @@ sample-data
 docs
 handoff
 backend/tests
+local-app
+transformation-agent-ui

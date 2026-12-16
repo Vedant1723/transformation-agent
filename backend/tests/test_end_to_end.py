@@ -18,7 +18,7 @@ def execution_service():
 
 
 def post(client, operation, body, status=200):
-    response = client.post('/api/v2/transformations/' + operation, json=body)
+    response = client.post('/transformation-agent/api/v2/transformations/' + operation, json=body)
     assert response.status_code == status, response.text
     result = response.json()
     assert set(result) == {'st', 'msg', 'msgId', 'data'}
@@ -131,3 +131,69 @@ def test_feedback_wrong_expected_output_is_not_approved(client):
         'expected_output': '{"amount":999}', 'approved': True, 'sanitized': True}, status=201)
     assert feedback['status'] == 'validation_failed'
     assert not feedback['test']['mapping_passed']
+
+
+def test_namespaced_xml_and_headers_render(client):
+    soap = '<s:Envelope xmlns:s="urn:soap"><s:Body><p:items xmlns:p="urn:pay"><p:item><p:code>A</p:code></p:item><p:item><p:code>B</p:code></p:item></p:items></s:Body></s:Envelope>'
+    template = post(client, 'generate', {'direction': 'REQUEST', 'source': soap, 'headers': {'channel': 'USSD'},
+        'target': {'channel': '', 'items': [{'code': ''}]}})['template']
+    # A sender may choose any prefix for the same namespace.
+    for payload in (soap, soap.replace('<s:', '<soapenv:').replace('</s:', '</soapenv:').replace('xmlns:s=', 'xmlns:soapenv=')):
+        result = post(client, 'test', {'template': template, 'input_payload': payload, 'source_format': 'XML',
+            'direction': 'REQUEST', 'headers': {'channel': 'USSD'}})
+        assert result['passed'], result
+        assert json.loads(result['output']) == {'channel': 'USSD', 'items': [{'code': 'A'}, {'code': 'B'}]}
+
+
+def test_feedback_expected_rejection_and_learning(client):
+    context = {'direction': 'REQUEST', 'source': {'payload': {'amount': 25}}, 'target': {'payload': {'total': 0}},
+        'mappings': {'total': 'amount'}, 'validations': [{'field': 'amount', 'type': 'min', 'value': 1}]}
+    template = post(client, 'generate', context)['template']
+    body = {'context': context, 'template': template, 'expected_output': '{"total":25}', 'approved': True, 'sanitized': True,
+        'validation_cases': [{'name': 'too low', 'input_payload': {'amount': 0}, 'expected_error': 'amount: min validation failed (1)'}]}
+    result = post(client, 'feedback', body, status=201)
+    assert result['dataset_eligible'], result
+    assert result['learning']['saved']
+    learned = post(client, 'generate', {'direction': 'REQUEST', 'source': {'amount': 30}, 'target': {'total': 0}, 'use_learned': True})
+    assert learned['learned_pattern_used'] and learned['template'] == template
+    body['validation_cases'][0]['expected_error'] = 'different message'
+    assert post(client, 'feedback', body, status=201)['status'] == 'validation_failed'
+
+
+def test_similar_payload_reuse_renders_then_becomes_exact(client):
+    base = {'direction': 'REQUEST', 'source': {'acctNo': '1', 'rows': [{'zz': 'a', 'qq': 1}]},
+        'target': {'wallet': '', 'rows': [{'kind': '', 'level': 0}]},
+        'mappings': {'wallet': 'acctNo', 'rows.0.kind': 'rows.0.zz', 'rows.0.level': 'rows.0.qq'}}
+    template = post(client, 'generate', base)['template']
+    assert post(client, 'feedback', {'context': base, 'template': template, 'approved': True, 'sanitized': True,
+        'expected_output': '{"wallet":"1","rows":[{"kind":"a","level":1}]}'}, status=201)['learning']['saved']
+    similar = {'direction': 'REQUEST', 'use_learned': True, 'source': {'acctNo': '9', 'nw': 'Z', 'rows': [{'zz': 'b', 'qq': 2}, {'zz': 'c', 'qq': 3}]},
+        'target': {'wallet': '', 'added': '', 'rows': [{'kind': '', 'level': 0}]}, 'mappings': {'added': 'nw'}}
+    data = post(client, 'generate', similar)
+    assert data['learned_match'] == 'similar' and data['unmapped_fields'] == []
+    result = render(client, data['template'], similar['source'])
+    expected = {'wallet': '9', 'added': 'Z', 'rows': [{'kind': 'b', 'level': 2}, {'kind': 'c', 'level': 3}]}
+    assert result['passed'] and json.loads(result['output']) == expected, result
+    assert post(client, 'feedback', {'context': similar, 'template': data['template'], 'approved': True, 'sanitized': True,
+        'expected_output': json.dumps(expected)}, status=201)['learning']['saved']
+    del similar['mappings']
+    again = post(client, 'generate', similar)
+    assert again['learned_match'] == 'exact' and again['template'] == data['template']
+
+
+@pytest.mark.parametrize('name', ['demo-power.pdf', 'demo-power.docx', 'demo-power.xlsx'])
+def test_partner_document_to_tested_transformations(client, name):
+    import base64
+    path = Path(__file__).resolve().parents[2] / 'sample-data' / 'partner-documents' / name
+    document = post(client, 'documents', {'filename': name, 'content': base64.b64encode(path.read_bytes()).decode()})
+    for item in document['operations']:
+        data = post(client, 'onboard', {'preset': item['preset'], **{k: item[k] for k in ('request', 'response', 'errorResponse') if item[k]}})
+        assert data['problems'] == {}
+        for side in ('request', 'response'):
+            assert data[side]['result']['unmapped_fields'] == []
+            assert data[side]['tests'] and all(t['ok'] for t in data[side]['tests']), [(t['name'], t['result']['error']) for t in data[side]['tests']]
+        # Rendering our fields must reproduce the partner's own sample.
+        assert json.loads(data['request']['tests'][0]['result']['output']) == item['request']['payload']
+        if item['errorResponse']:
+            failed = next(t for t in data['response']['tests'] if t['name'] == 'Partner failure')
+            assert json.loads(failed['result']['output'])['status'] == 'FAILED'
