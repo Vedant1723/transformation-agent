@@ -20,7 +20,8 @@ from app.transformations.diagnostics import suggest, findings
 from app.schemas.transformations import TransformationTestRequest
 from app.transformations.json_validation import strict_json
 from app.transformations.runtime_client import FreeMarkerRuntimeClient
-from app.transformations.workbench import generate, normalize, xml_root, leaves, path_name
+from app.transformations.workbench import generate, normalize, xml_root, leaves, path_name, LEARNED_REASONS, MODEL_REASON
+from app.services.field_learning import current_model
 from app.transformations.template_corrections import correct_bare_references
 
 
@@ -172,15 +173,102 @@ def select_memory(db, user_id, request):
     return max(compatible, key=lambda row:(row.metadata_json.get('feedback_at') or row.created_at.isoformat(), row.id))
 
 
+# Below this share of common target fields, two payloads are treated as unrelated.
+SIMILAR_TARGETS = 0.5
+
+
+@_log_traced('app.services.transformations.select_similar', level=20)
+def select_similar(db, user_id, request):
+    """Closest approved scenario with the same direction and formats, or None."""
+    context = memory_context(request)
+    targets, sources = set(context['target_paths']), set(context['source_paths'])
+    def overlap(left, right):
+        return len(left & right) / (len(left | right) or 1)
+    best = None
+    for row in db.query(KnowledgeItemModel).filter_by(user_id=user_id, source='user-feedback',
+                                                      knowledge_type='TRANSFORMATION_PATTERN').all():
+        metadata = row.metadata_json
+        if metadata.get('status') == 'rejected' or any(
+                metadata.get(k) != context[k] for k in ('direction', 'source_format', 'target_format')):
+            continue
+        shared = overlap(targets, set(metadata.get('target_paths') or ()))
+        if shared < SIMILAR_TARGETS:
+            continue
+        rank = (shared, overlap(sources, set(metadata.get('source_paths') or ())),
+                metadata.get('feedback_at') or row.created_at.isoformat(), row.id)
+        if best is None or rank > best[0]:
+            best = (rank, row)
+    return best[1] if best else None
+
+
+def merge_validations(remembered, explicit):
+    # Explicit edits replace remembered rules of the same field/type, never accumulate duplicates.
+    merged = {(r['field'], r['type']): r for r in remembered}
+    merged.update({(r['field'], r['type']): r for r in explicit})
+    return list(merged.values())
+
+
+@_log_traced('app.services.transformations.apply_learning', level=20)
+def apply_learning(request, user_id, db):
+    """Return the request with remembered rules, learned mappings and reuse details."""
+    result = {'match': 'none', 'pattern_id': None, 'warnings': [],
+              'status': 'No compatible confirmed scenario found.'}
+    pattern = select_memory(db, user_id, request)
+    if pattern and pattern.metadata_json.get('status') != 'rejected':
+        # An explicit condition or mapping replaces whatever was remembered for that target.
+        decided = {rule['target'] for rule in request.conditions} | {t for t, s in request.mappings.items() if s}
+        request = request.model_copy(update={
+            'validations': merge_validations(pattern.value['validations'], request.validations),
+            'conditions': request.conditions + [r for r in pattern.value.get('conditions') or [] if r['target'] not in decided],
+            'filters': request.filters or pattern.value.get('filters') or []})
+        result.update(match='exact', pattern_id=pattern.id,
+                      status=f'Confirmed scenario #{pattern.id} loaded. Explicit review edits take priority.')
+        return request, dict(pattern.value['mappings']), result
+    if pattern:
+        result['status'] = f'Scenario #{pattern.id} was rejected; its mappings were not reused.'
+        return request, {}, result
+    pattern = select_similar(db, user_id, request)
+    if pattern is None:
+        return request, {}, result
+    metadata = {'addProps': request.additionalProperties, 'headers': request.headers, 'header': request.headers}
+    available = {path_name(path) for path, _ in
+                 list(leaves(normalize(request.source.payload, request.source.format))) + list(leaves(metadata))}
+    targets = {path_name(path) for path, _ in leaves(normalize(request.target.payload, request.target.format))}
+    def usable(source):
+        if source.startswith('='):
+            return True
+        # Derived values look like @fullname:first|last and need every part.
+        parts = source.partition(':')[2].split('|') if source.startswith('@') else [source]
+        return all(part in available for part in parts)
+    # A remembered blank only means "no source in that payload"; this one may have a match.
+    learned = {target: source for target, source in pattern.value['mappings'].items()
+               if source and target in targets and usable(source)}
+    if not learned:
+        return request, {}, result
+    kept, dropped = [], []
+    for rule in pattern.value['validations']:
+        fields = [rule['field']] + list(rule.get('fallback_fields') or [])
+        (kept if all(field in available for field in fields) else dropped).append(rule)
+    request = request.model_copy(update={'validations': merge_validations(kept, request.validations)})
+    result.update(match='similar', pattern_id=pattern.id, status=f'Similar confirmed scenario #{pattern.id} reused field by field. '
+                  'Review these mappings, then approve feedback to confirm this payload shape.')
+    result['warnings'] = [f"Learned validation {rule['field']} {rule['type']} was not reused: its fields are not in this source."
+                          for rule in dropped]
+    return request, learned, result
+
+
 @_log_traced('app.services.transformations.confirm_pattern', level=20)
 def confirm_pattern(request: TransformationChatRequest,
                     current_user: UserModel, db: Session):
     try:
         data = generate(request)
+        # Condition-controlled targets have no source mapping to learn.
+        controlled = {rule.get('target') for rule in request.conditions}
         KnowledgeService(PostgresKnowledgeRepository(db)).learn_from_feedback(
             KnowledgeType.TRANSFORMATION_PATTERN, pattern_key(request),
-            {'mappings': {row['target_field']: row['source_field'] for row in data['mappings']},
-             'validations': data['validations']}, current_user.id,
+            {'mappings': {row['target_field']: row['source_field'] for row in data['mappings']
+                          if row['target_field'] not in controlled},
+             'validations': data['validations'], 'conditions': data['conditions'], 'filters': data['filters']}, current_user.id,
             metadata={**memory_context(request),'feedback_at':datetime.now(timezone.utc).isoformat(),'status':'confirmed'})
     except (ValueError, TypeError) as exc:
         _log_exception('app.services.transformations:163', handled=True)
@@ -197,10 +285,9 @@ def save_run(db, user, event, message, data):
     )
 
 
-@_log_traced('app.services.transformations.transformation_chat', level=20)
-def transformation_chat(request: TransformationChatRequest,
-                        current_user: UserModel,
-                        db: Session):
+@_log_traced('app.services.transformations.compose', level=20)
+def compose(request: TransformationChatRequest, current_user: UserModel, db: Session):
+    """Generate with everything learned so far. Returns the effective request and the result."""
     repository = PostgresKnowledgeRepository(db)
     learned = {}
     for item in (repository.find_by_type('FIELD_MAPPING', current_user.id) if request.use_learned else []):
@@ -208,31 +295,40 @@ def transformation_chat(request: TransformationChatRequest,
             value = item.value
             learned[value.get('target_field', value.get('target', ''))] = value.get('source_field', value.get('source', ''))
     try:
-        reused = False
-        pattern = None
-        learning_status = 'Learning reuse is off.' if not request.use_learned else 'No compatible confirmed scenario found.'
+        learning = {'match': 'none', 'warnings': [], 'status': 'Learning reuse is off.'}
         if request.use_learned:
-            pattern = select_memory(db, current_user.id, request)
-            if pattern and pattern.metadata_json.get('status') != 'rejected':
-                learned.update(pattern.value['mappings'])
-                # Explicit edits replace remembered rules of the same field/type, never accumulate duplicates.
-                merged = {(r['field'], r['type']): r for r in pattern.value['validations']}
-                merged.update({(r['field'], r['type']): r for r in request.validations})
-                request = request.model_copy(update={'validations': list(merged.values())})
-                reused = True
-                learning_status = f'Confirmed scenario #{pattern.id} loaded. Explicit review edits take priority.'
-            elif pattern:
-                learning_status = f'Scenario #{pattern.id} was rejected; its mappings were not reused.'
-        data = generate(request, learned)
-        data['learned_pattern_used'] = reused
-        data['learning_status'] = learning_status
-        data['learned_mapping_count'] = sum(row['reason'] == 'Confirmed mapping from feedback' for row in data['mappings'])
+            request, remembered, learning = apply_learning(request, current_user.id, db)
+            learned.update(remembered)
+        model = current_model(current_user.id, db) if request.use_learned else None
+        data = generate(request, learned, set(remembered) if learning['match'] == 'similar' else (), model)
+        data['warnings'] += learning['warnings']
+        data['learned_pattern_used'] = learning['match'] != 'none'
+        data['learned_match'] = learning['match']
+        data['learning_status'] = learning['status']
+        data['learned_mapping_count'] = sum(row['reason'] in LEARNED_REASONS for row in data['mappings'])
+        data['model_mapping_count'] = sum(row['reason'] == MODEL_REASON for row in data['mappings'])
+        controlled = {rule['target'] for rule in request.conditions}
+        data['unmapped_fields'] = [row['target_field'] for row in data['mappings']
+                                   if not row['source_field'] and row['target_field'] not in controlled]
     except (ValueError, TypeError, KeyError) as exc:
         _log_exception('app.services.transformations:205', handled=True)
         raise HTTPException(422, str(exc)) from exc
     except Exception as exc:
         _log_exception('app.services.transformations:207', handled=True)
         raise HTTPException(422, f'Could not parse the payload: {exc}') from exc
+    return request, data
+
+
+def preview(request: TransformationChatRequest, current_user: UserModel, db: Session):
+    """The same result as generation, without adding to history."""
+    return compose(request, current_user, db)[1]
+
+
+@_log_traced('app.services.transformations.transformation_chat', level=20)
+def transformation_chat(request: TransformationChatRequest,
+                        current_user: UserModel,
+                        db: Session):
+    request, data = compose(request, current_user, db)
     data['request'] = request.model_dump()
     candidate = KnowledgeItemModel(knowledge_type='TRANSFORMATION_PATTERN', key=pattern_key(request),
         value={'mappings': {r['target_field']: r['source_field'] for r in data['mappings']},

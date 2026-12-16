@@ -11,6 +11,7 @@
 **/*.db-*
 **/*.log
 **/*.pem
+secret.yaml
 **/*.key
 runtime-private
 runtime-logs
