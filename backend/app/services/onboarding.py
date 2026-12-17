@@ -3,6 +3,7 @@ import json
 import re
 from fastapi import HTTPException
 from lxml import etree
+from app.core import activity
 from app.core.observability import exception_event, traced
 from app.schemas.onboarding import OnboardRequest
 from app.schemas.transformations import TransformationChatRequest, TransformationTestRequest
@@ -15,7 +16,7 @@ from app.transformations.workbench import leaves, normalize, path_name, xml_root
 MAX_TESTS = 8
 
 
-@traced('app.services.onboarding.read_document', level=20)
+@traced('app.services.onboarding.read_document', level=10)
 def read_document(request, user, db):
     import base64
     import binascii
@@ -34,6 +35,8 @@ def read_document(request, user, db):
         item['preset'] = presets.suggest(item['name'], available)
         if item['preset'] is None and item['request']:
             item['preset'] = presets.suggest_by_fields(item['request']['payload'], item['request']['format'], available, current_model(user.id, db))
+    found = len(result['operations'])
+    activity.step('document.read', f"Read the document: {found} API{'' if found == 1 else 's'} found, {sum(1 for o in result['operations'] if o['preset'])} matched to a standard API")
     return {'success': True, 'data': result}
 
 
@@ -232,13 +235,15 @@ def build(direction, ours, partner, preset, failure, request, user, db):
     data = transformations.transformation_chat(context, user, db)['data']
     data['warnings'] += notes
     tests, problem = run_tests(data, context, payload, failure, preset, user, db) if request.run_tests else ([], '')
+    activity.step('onboard.tested', f"{direction.capitalize()} side: {sum(t['ok'] for t in tests)} of {len(tests)} tests behaved as expected" + (', then the renderer failed' if problem else ''),
+                  error=activity.reason(problem) if problem else None)
     data.pop('request', None)
     data.pop('runtime_input', None)
     return {'direction': direction, 'source': payload, 'target': context.target.payload, 'source_format': context.source.format,
             'target_format': context.target.format, 'result': data, 'tests': tests, 'test_problem': problem}
 
 
-@traced('app.services.onboarding.onboard', level=20)
+@traced('app.services.onboarding.onboard', level=10)
 def onboard(request: OnboardRequest, user, db):
     preset = presets.all_presets(user, db).get(request.preset)
     if preset is None:

@@ -3,6 +3,7 @@ from app.core.observability import traced as _log_traced, exception_event as _lo
 import json
 import logging
 from fastapi import FastAPI, Request
+from app.core import activity
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from fastapi.responses import JSONResponse
@@ -33,11 +34,31 @@ def envelope(payload, status=200):
                 msgId=('CREATED' if status==201 else 'ACCEPTED' if status==202 else 'SUCCESS') if ok else 'OPERATION_FAILED', data=data)
 
 
+async def log_body(request):
+    """Show what the caller sent. Files are never logged, only their name and size."""
+    if request.method != 'POST' or activity.payload_mode() == 'off':
+        return
+    raw = await request.body()
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return activity.step('api.body', f'The body is not valid JSON ({len(raw)} bytes)', logging.WARNING)
+    if isinstance(body, dict) and request.url.path.endswith('/documents'):
+        body = {**body, 'content': None, 'size': len(str(body.get('content', '')))}
+    activity.step('api.body', f'Request body, {len(raw)} bytes', body=activity.dump(body))
+
+
+def log_refusal(status, detail):
+    activity.step('api.refused', f'Refused with {status} {ERROR_CODES.get(status, "INTERNAL_ERROR")}',
+                  logging.ERROR if status >= 500 else logging.WARNING, status_code=status, error=activity.reason(detail))
+
+
 class ContractRoute(APIRoute):
     @_log_traced('app.api.contract_v2.ContractRoute.get_route_handler', level=10)
     def get_route_handler(self):
         original = super().get_route_handler()
         async def handler(request: Request):
+            await log_body(request)
             response = await original(request)
             if response.headers.get('content-type','').startswith('application/json') and hasattr(response,'body'):
                 body = envelope(json.loads(response.body), response.status_code)
@@ -65,6 +86,7 @@ def create_contract_app(routers):
 
     @api.exception_handler(HTTPException)
     async def http_error(request, exc):
+        log_refusal(exc.status_code, exc.detail)
         return JSONResponse(envelope({'detail':exc.detail}, exc.status_code), status_code=exc.status_code, headers=exc.headers)
 
     @api.exception_handler(RequestValidationError)
@@ -81,6 +103,7 @@ def create_contract_app(routers):
             'value_error': 'Invalid payload or conflicting formats. Check type, direction, source and target.',
         }
         errors = [{'loc':list(e['loc']), 'type':e['type'], 'msg':messages.get(e['type'],'Invalid value.')} for e in exc.errors()]
+        log_refusal(422, '; '.join('.'.join(str(part) for part in e['loc']) + ': ' + e['msg'] for e in errors))
         return JSONResponse(envelope({'detail':errors},422), status_code=422)
 
     @api.exception_handler(Exception)

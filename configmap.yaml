@@ -10,6 +10,9 @@ data:
   INGRESS_SERVICE_ID: "REPLACE_SERVICE_ID"
   INGRESS_SHARED_SUBJECT: "transformation-service"
   LOG_LEVEL: "INFO"
+  # masked: field names only. full: real values and runnable curl commands, for UAT only. off: results only.
+  LOG_PAYLOADS: "masked"
+  LOG_FORMAT: "json"
   CORS_ORIGINS: "https://REPLACE_APPROVED_FRONTEND"
   # DATABASE_URL and JAVA_RUNTIME_BEARER_TOKEN belong in a Secret: see secret.example.yaml.
   JAVA_RUNTIME_URL: "http://REPLACE_JAVA_SERVICE:8080"

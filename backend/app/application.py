@@ -1,4 +1,5 @@
 """Application composition; no transformation business logic belongs here."""
+import logging
 import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -8,11 +9,17 @@ from app.core.runtime_settings import RuntimeSettings
 
 def create_application() -> FastAPI:
     from app.core.observability import configure_logging, RequestLoggingMiddleware
+    from app.core.activity import payload_mode, step
     configure_logging()
+    payload_mode()
     # A standalone deployment never issues or accepts local login tokens.
     os.environ.setdefault('AUTH_MODE', 'gateway')
     validate_environment()
-    RuntimeSettings.from_environment()
+    runtime = RuntimeSettings.from_environment()
+    step('app.started', f"Starting: {os.environ['AUTH_MODE']} sign-in, templates rendered by {runtime.protocol} at {runtime.base_url}, "
+         f"{'token set' if runtime.bearer_token else 'no token set'}, payload logging {payload_mode()}")
+    if payload_mode() == 'full':
+        step('app.payload_logging', 'Payloads are logged with real customer values. Use LOG_PAYLOADS=masked in production.', logging.WARNING)
     # Validate configuration before importing database-dependent controllers.
     from app.api.contract_v2 import create_contract_app
     from app.api.transformation_handoff import router

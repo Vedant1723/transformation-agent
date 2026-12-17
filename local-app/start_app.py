@@ -134,7 +134,7 @@ def backend(env):
     base = f'http://127.0.0.1:{port}/transformation-agent'
     if busy(port):
         raise Stop(f'Port {port} is already in use, probably by an earlier copy of the backend. Close that window, then try again.')
-    process = start('backend', [sys.executable, '-m', 'scripts.run_local'], BACKEND, {'LOG_LEVEL': 'WARNING', **env})
+    process = start('backend', [sys.executable, '-m', 'scripts.run_local'], BACKEND, {'LOG_LEVEL': os.environ.get('LOG_LEVEL', 'INFO'), **env})
     wait('backend', process, lambda: fetch(base + '/ready', 5)[0] == 200, 120)
     say(f'  Backend:  {base}/api/v2/docs')
     return f'http://127.0.0.1:{port}'

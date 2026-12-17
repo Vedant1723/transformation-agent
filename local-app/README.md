@@ -15,6 +15,13 @@ $env:JAVA_RUNTIME_BEARER_TOKEN='YOUR-TOKEN'
 .\local-app\start-app.cmd
 ```
 
-Data goes to `runtime-private/local.sqlite`, never to the organisation database. Logs are in `runtime-private/logs`.
+Data goes to `runtime-private/local.sqlite`, never to the organisation database. Logs are in `runtime-private/logs`. `backend.log` shows every step, including the exact call sent to the
+renderer as a curl command. To watch it live, run this in PowerShell:
+
+```powershell
+Get-Content runtime-private\logs\backend.log -Wait -Tail 30
+```
+
+It contains the payloads you test with. Set `$env:LOG_PAYLOADS='masked'` before starting if they hold real customer data.
 
 Not for deployment. `renderer/lib` contains Apache FreeMarker 2.3.32 (Apache License 2.0) and Jaxen (BSD style licence).

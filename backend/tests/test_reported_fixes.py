@@ -87,8 +87,13 @@ def test_logged_route(monkeypatch, path, route):
     stream = io.StringIO()
     handler = logging.StreamHandler(stream)
     handler.setFormatter(obs.JsonFormatter())
+    # Successful health checks are logged at DEBUG only.
+    monkeypatch.setenv('LOG_LEVEL', 'DEBUG')
     monkeypatch.setattr(obs.logger, 'handlers', [handler])
+    obs.configure_logging()
     TestClient(app).get(CONTEXT_PATH + path)
+    monkeypatch.undo()
+    obs.configure_logging()
     rows = [json.loads(line) for line in stream.getvalue().splitlines()]
     assert {row['route'] for row in rows if row['event'].startswith('request.')} == {route}
 

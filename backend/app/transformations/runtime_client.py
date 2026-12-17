@@ -1,10 +1,13 @@
 from app.core.observability import traced as _log_traced, exception_event as _log_exception
 from typing import Any, Dict
 import json
+import logging
 import re
+import time
 
 import httpx
 from dataclasses import replace
+from app.core import activity
 from app.core.runtime_settings import RuntimeSettings
 from app.transformations.request_context import runtime_template
 
@@ -88,13 +91,7 @@ class FreeMarkerRuntimeClient:
                     # Sculpt renders only; expected-output comparison stays local.
                     idealObject='',
                     input={'additionalProperties': additionalProperties or {}})
-        response = httpx.post(
-            self.base_url + path,
-            json=body,
-            headers=self.settings.headers(),
-            timeout=self.settings.timeout_seconds,
-        )
-
+        response, started = self._send(path, body, direction)
         response.raise_for_status()
 
         try:
@@ -120,9 +117,50 @@ class FreeMarkerRuntimeClient:
         except ValueError:
             # Treat a broken upstream contract as unavailable infrastructure, not a bad template.
             _log_exception('app.transformations.runtime_client:55', handled=True)
+            activity.step('renderer.bad_answer', f'{self.name} answered {response.status_code}, but not in the expected format', logging.ERROR,
+                          status_code=response.status_code, hint='Expected JSON with st and data.' if self.settings.protocol == 'sculpt' else 'Expected JSON with success and output.')
             raise httpx.HTTPStatusError(
                 'Java execution service returned an incompatible response.',
                 request=response.request,
                 response=httpx.Response(502, json={'message':'Incompatible Java execution response.'}, request=response.request),
             ) from None
+        took = round((time.monotonic() - started) * 1000)
+        if result['success']:
+            activity.step('renderer.rendered', f"{self.name} rendered the template in {took} ms ({len(result['output'])} characters)",
+                          duration_ms=took, passed=True, output=activity.dump(result['output']))
+        else:
+            stopped = result.get('error_kind') == 'validation_stop'
+            activity.step('renderer.rejected', f"{self.name} {'stopped on a validation rule' if stopped else 'could not render the template'} after {took} ms",
+                          logging.INFO if stopped else logging.WARNING, duration_ms=took, passed=False,
+                          error=activity.reason(result.get('error') or result.get('message') or 'No reason given.'))
         return result
+
+    @property
+    def name(self):
+        return 'Sculpt' if self.settings.protocol == 'sculpt' else 'The Java renderer'
+
+    def _send(self, path, body, direction):
+        """Post to the renderer and log the call, the answer and the likely cause of a failure."""
+        url, token = self.base_url + path, bool(self.settings.bearer_token)
+        kind = body.get('type')
+        activity.step('renderer.request', f"Calling {self.name}: POST {url} ({direction.lower()}{', ' + kind if kind else ''}, {'with' if token else 'without'} a token)",
+                      method='POST', url=url, direction=direction, type=kind, curl=activity.curl(url, body, token))
+        started = time.monotonic()
+        try:
+            response = httpx.post(url, json=body, headers=self.settings.headers(), timeout=self.settings.timeout_seconds)
+        except httpx.RequestError as exc:
+            took = round((time.monotonic() - started) * 1000)
+            hint = ('It did not answer in time. Check JAVA_RUNTIME_TIMEOUT_SECONDS and the network path.' if isinstance(exc, httpx.TimeoutException) else
+                    'Its certificate is not trusted by this container.' if 'CERTIFICATE_VERIFY_FAILED' in str(exc) else
+                    'Check JAVA_RUNTIME_URL, DNS and the firewall.')
+            activity.step('renderer.unreachable', f'Could not reach {self.name} after {took} ms: {type(exc).__name__}', logging.ERROR,
+                          url=url, exception_type=type(exc).__name__, duration_ms=took, hint=hint)
+            raise
+        if response.status_code >= 400:
+            hint = {401: 'The token was refused. Check JAVA_RUNTIME_BEARER_TOKEN.' if token else 'No token was sent. Set JAVA_RUNTIME_BEARER_TOKEN.',
+                    403: 'The token is valid but not allowed to use this API.',
+                    404: 'Nothing at this address. Check JAVA_RUNTIME_URL and the request and response paths.'}.get(response.status_code)
+            activity.step('renderer.http_error', f'{self.name} answered {response.status_code}', logging.ERROR,
+                          url=url, status_code=response.status_code, duration_ms=round((time.monotonic() - started) * 1000),
+                          hint=hint, error=activity.reason(getattr(response, 'text', '')) if activity.payload_mode() != 'off' else None)
+        return response, started

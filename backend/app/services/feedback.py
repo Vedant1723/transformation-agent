@@ -1,6 +1,7 @@
 """Coordinate correction capture and explicit approval; never activate weights."""
 from app.core.observability import traced as _log_traced, exception_event as _log_exception
 from fastapi import HTTPException
+from app.core import activity
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from app.models.user import UserModel
@@ -8,7 +9,7 @@ from app.schemas.feedback import Feedback
 from app.services import transformation_sessions as sessions
 
 
-@_log_traced('app.services.feedback.learn_mappings', level=20)
+@_log_traced('app.services.feedback.learn_mappings', level=10)
 def learn_mappings(request: Feedback, user: UserModel, db: Session):
     """Remember approved mappings for use_learned, only when they reproduce the approved output.
 
@@ -47,7 +48,7 @@ def learn_mappings(request: Feedback, user: UserModel, db: Session):
         return {'saved': False, 'message': 'Feedback is saved, but its mappings could not be stored for reuse.'}
 
 
-@_log_traced('app.services.feedback.submit_feedback', level=20)
+@_log_traced('app.services.feedback.submit_feedback', level=10)
 def submit_feedback(request: Feedback, user: UserModel, db: Session):
     session = sessions.create(sessions.NewSession(title='Gateway transformation feedback'), user, db)['data']
     session = sessions.turn(session['id'], sessions.Turn(
@@ -62,8 +63,10 @@ def submit_feedback(request: Feedback, user: UserModel, db: Session):
         result = sessions.review_correction(session['id'], correction['revision'],
             sessions.CorrectionReview(version=correction['version'], decision='approved',
                                      sanitized=request.sanitized, feedback=request.comment), user, db)
-        result['data']['learning'] = learn_mappings(request, user, db)
+        learning = result['data']['learning'] = learn_mappings(request, user, db)
+        activity.step('learning.saved' if learning['saved'] else 'learning.skipped', 'Template approved. ' + learning['message'])
         from app.services.feedback_retraining import schedule_safely
         result['data']['retraining'] = schedule_safely(user, db)
         return result
+    activity.step('feedback.saved', 'Feedback saved without approval' if not request.approved else 'Feedback saved, but the template did not reproduce the expected output, so it was not approved')
     return {'success': True, 'data': correction}

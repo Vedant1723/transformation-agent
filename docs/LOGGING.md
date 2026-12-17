@@ -14,9 +14,37 @@ Numerical/tokenization inner loops, generators and third-party library internals
 
 Every HTTP request receives a generated `X-Request-ID` response header. Matching logs contain `correlation_id`; jobs use `job-<id>`. The correlation ID is forwarded to model/training subprocesses. Clients cannot inject arbitrary text into the generated request ID.
 
+## What one test looks like
+
+With `LOG_FORMAT=text` and `LOG_PAYLOADS=full`:
+
+```text
+15:42:10 INFO    [3f9a1c22] Received POST /transformation-agent/api/v2/transformations/test
+15:42:10 INFO    [3f9a1c22] Request body, 412 bytes
+         body: {"template": "...", "input_payload": {"msisdn": "250788000111"}, ...}
+15:42:10 INFO    [3f9a1c22] Calling Sculpt: POST https://SCULPT-HOST/sculpt/template/validate/v3 (request, JSONTOXML, with a token)
+         curl: curl -X POST 'https://SCULPT-HOST/...' -H 'Authorization: Bearer YOUR-TOKEN' -d '{...}'
+15:42:10 INFO    [3f9a1c22] Sculpt rendered the template in 45 ms (132 characters)
+         output: <Payment>...
+15:42:10 INFO    [3f9a1c22] Test passed: the output is valid XML
+15:42:10 INFO    [3f9a1c22] Answered POST /transformation-agent/api/v2/transformations/test with 200 in 61 ms
+```
+
+The code in brackets is the start of the `X-Request-ID` response header, so one request can be followed from start to end.
+Failures also say what to check: a refused token, a wrong address, a timeout or an untrusted certificate.
+
 ## Configuration
 
-Set `LOG_LEVEL=INFO` for normal deployment or `LOG_LEVEL=DEBUG` for temporary method-level diagnosis. Restart API/worker processes after configuration changes. Keep DEBUG bounded in production because it is verbose.
+| Variable | Values | Default |
+|---|---|---|
+| `LOG_LEVEL` | `DEBUG` adds every internal method | `INFO` |
+| `LOG_PAYLOADS` | `masked`: field names and structure. `full`: real values, the template and a runnable curl. `off`: sizes and results only | `masked` |
+| `LOG_FORMAT` | `json` for log collectors, `text` for a terminal | `json` |
+
+Restart the API and worker after a change. `scripts.run_local` uses `text` and `full`.
+
+Use `full` only with test data: it writes customer names, phone numbers and account numbers to the log. The application logs a
+warning at startup when it is on. Bodies longer than 32,000 characters are cut. Health checks are logged only when they fail or at `DEBUG`.
 
 Production API launch:
 
@@ -30,7 +58,15 @@ Collect stderr separately for API and worker. Configure retention, access contro
 
 ## Privacy
 
-Application logging never serializes function arguments, return payloads, templates, feedback text, passwords, gateway headers, database URLs, query strings, model tensors or exception messages. Known route names are logged; arbitrary paths are replaced by `unmatched`. Exception locations contain file basename, function and line only—not locals or source-code excerpts. Do not enable SQL parameter logging or unrestricted third-party debug output in production.
+In every mode, the Sculpt token is replaced by `YOUR-TOKEN`, and the database URL, gateway key, incoming headers, query strings and
+uploaded files are never logged. Fields that look like credentials (`password`, `pin`, `otp`, `token`, card numbers, and ISO fields 2,
+35, 36, 45, 52 and 55) are shown as `***`. This works from field names, so a secret stored under an unrelated name is not recognised:
+another reason to keep `full` out of production.
+
+With `masked`, values, templates, constants and quoted text in error messages are hidden. Unknown paths are logged as `unmatched`, and
+exception locations contain the file, line and function only. Do not enable SQL parameter logging in production.
+
+All payload logging goes through `app/core/activity.py`.
 
 ## Verification
 
