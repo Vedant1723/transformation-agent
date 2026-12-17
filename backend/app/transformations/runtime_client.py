@@ -48,6 +48,7 @@ class FreeMarkerRuntimeClient:
         response = httpx.get(
             self.base_url + self.settings.health_path,
             headers=self.settings.headers(), timeout=min(timeout, self.settings.timeout_seconds),
+            verify=self.settings.tls_verify,
         )
         response.raise_for_status()
         return response.json()
@@ -147,14 +148,18 @@ class FreeMarkerRuntimeClient:
                       method='POST', url=url, direction=direction, type=kind, curl=activity.curl(url, body, token))
         started = time.monotonic()
         try:
-            response = httpx.post(url, json=body, headers=self.settings.headers(), timeout=self.settings.timeout_seconds)
+            response = httpx.post(url, json=body, headers=self.settings.headers(), timeout=self.settings.timeout_seconds,
+                                  verify=self.settings.tls_verify)
         except httpx.RequestError as exc:
             took = round((time.monotonic() - started) * 1000)
+            untrusted = 'CERTIFICATE_VERIFY_FAILED' in str(exc)
             hint = ('It did not answer in time. Check JAVA_RUNTIME_TIMEOUT_SECONDS and the network path.' if isinstance(exc, httpx.TimeoutException) else
-                    'Its certificate is not trusted by this container.' if 'CERTIFICATE_VERIFY_FAILED' in str(exc) else
+                    'Its certificate was not accepted. Set SSL_CERT_FILE to a PEM file with your CA certificates.' if untrusted else
                     'Check JAVA_RUNTIME_URL, DNS and the firewall.')
             activity.step('renderer.unreachable', f'Could not reach {self.name} after {took} ms: {type(exc).__name__}', logging.ERROR,
-                          url=url, exception_type=type(exc).__name__, duration_ms=took, hint=hint)
+                          url=url, exception_type=type(exc).__name__, duration_ms=took, hint=hint,
+                          # A TLS reason describes the certificate, never the payload.
+                          error=activity.reason(exc) if untrusted else None)
             raise
         if response.status_code >= 400:
             hint = {401: 'The token was refused. Check JAVA_RUNTIME_BEARER_TOKEN.' if token else 'No token was sent. Set JAVA_RUNTIME_BEARER_TOKEN.',

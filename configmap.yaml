@@ -20,6 +20,8 @@ data:
   JAVA_RUNTIME_REQUEST_PATH: "/sculpt/template/validate/v3"
   JAVA_RUNTIME_RESPONSE_PATH: "/sculpt/template/validate/v2"
   JAVA_RUNTIME_TIMEOUT_SECONDS: "10"
+  # false skips the certificate check for the Java service. Short UAT tests only: prefer SSL_CERT_FILE with your CA.
+  JAVA_RUNTIME_TLS_VERIFY: "true"
   FEEDBACK_AUTO_TRAIN: "false"
   FEEDBACK_TRAIN_STEPS: "50"
   TRAINING_OPERATOR_IDS: ""

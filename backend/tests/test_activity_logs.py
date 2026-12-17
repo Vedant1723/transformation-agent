@@ -149,3 +149,22 @@ def test_uploaded_file_and_probe_are_not_logged(stream, monkeypatch):
 def test_freemarker_error_is_shortened():
     text = activity.reason('Missing:\n==> body.request.a  [line 1]\n\n----\nTip: long advice\n----\nFTL stack trace:\n\t- Failed at: ${body.request.a}  [line 1]\n----')
     assert text == 'Missing:\n==> body.request.a  [line 1]\nFailed at: ${body.request.a}  [line 1]'
+
+
+def test_tls_check_is_on_unless_switched_off(stream, monkeypatch):
+    for value, expected in ((None, True), ('true', True), ('False', False)):
+        assert RuntimeSettings.from_environment({} if value is None else {'JAVA_RUNTIME_TLS_VERIFY': value}).tls_verify is expected
+    with pytest.raises(ValueError, match='JAVA_RUNTIME_TLS_VERIFY'):
+        RuntimeSettings.from_environment({'JAVA_RUNTIME_TLS_VERIFY': 'no'})
+    assert call(monkeypatch, (200, {'st': True, 'data': 'x'}))['verify'] is True
+    call(monkeypatch, httpx.ConnectError('[SSL: CERTIFICATE_VERIFY_FAILED] certificate has expired'))
+    assert 'certificate has expired' in stream.getvalue() and 'SSL_CERT_FILE' in stream.getvalue()
+
+
+def test_switching_the_check_off_is_announced(stream, monkeypatch):
+    from app.application import create_application
+    create_application()
+    assert 'NOT checked' not in stream.getvalue()
+    monkeypatch.setenv('JAVA_RUNTIME_TLS_VERIFY', 'false')
+    create_application()
+    assert 'NOT checked' in stream.getvalue()

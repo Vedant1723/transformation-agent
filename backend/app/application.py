@@ -18,6 +18,9 @@ def create_application() -> FastAPI:
     runtime = RuntimeSettings.from_environment()
     step('app.started', f"Starting: {os.environ['AUTH_MODE']} sign-in, templates rendered by {runtime.protocol} at {runtime.base_url}, "
          f"{'token set' if runtime.bearer_token else 'no token set'}, payload logging {payload_mode()}")
+    if not runtime.tls_verify:
+        step('app.tls_verify_off', 'The certificate of the Java service is NOT checked, so its token and payloads could be intercepted. '
+             'Set JAVA_RUNTIME_TLS_VERIFY=true and SSL_CERT_FILE before production.', logging.WARNING)
     if payload_mode() == 'full':
         step('app.payload_logging', 'Payloads are logged with real customer values. Use LOG_PAYLOADS=masked in production.', logging.WARNING)
     # Validate configuration before importing database-dependent controllers.
