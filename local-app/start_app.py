@@ -101,23 +101,59 @@ def find_java():
     return None
 
 
+# The local renderer answers on these; your own server uses the paths in your settings.
+LOCAL_PATHS = {'JAVA_RUNTIME_REQUEST_PATH': '/sculpt/template/validate/v3', 'JAVA_RUNTIME_RESPONSE_PATH': '/sculpt/template/validate/v2'}
+
+
 def renderer():
     """Your own JAVA_RUNTIME_URL wins; otherwise run the local FreeMarker renderer."""
     if os.environ.get('JAVA_RUNTIME_URL'):
         say('  Renderer: ' + os.environ['JAVA_RUNTIME_URL'] + ' (from JAVA_RUNTIME_URL)')
+        absent = [name for name in LOCAL_PATHS if not os.environ.get(name)]
+        if absent and os.environ.get('JAVA_RUNTIME_PROTOCOL', 'sculpt') == 'sculpt':
+            raise Stop('Also set ' + ' and '.join(absent) + ', here or in runtime-private/settings.env.')
         return {'JAVA_RUNTIME_PROTOCOL': os.environ.get('JAVA_RUNTIME_PROTOCOL', 'sculpt')}
     port = next((p for p in range(8090, 8100) if 'local-renderer' in fetch(f'http://127.0.0.1:{p}/health', 1)[1] or not busy(p)), None)
     java = find_java()
     if java is None or port is None:
         say('  Renderer: not started, because Java was not found. Mapping works; testing and approving will not.')
         say('            Install Java 8 or newer, or set JAVA_RUNTIME_URL to your Sculpt server.')
-        return {'JAVA_RUNTIME_PROTOCOL': 'sculpt', 'JAVA_RUNTIME_URL': 'http://127.0.0.1:8090'}
+        return {'JAVA_RUNTIME_PROTOCOL': 'sculpt', 'JAVA_RUNTIME_URL': 'http://127.0.0.1:8090', **LOCAL_PATHS}
     url = f'http://127.0.0.1:{port}'
     if not busy(port):
         process = start('renderer', [java, '-cp', str(HERE / 'renderer' / 'lib' / '*'), 'LocalRenderer', str(port)], HERE)
         wait('renderer', process, lambda: fetch(url + '/health', 1)[0] == 200, 40)
     say(f'  Renderer: local FreeMarker on port {port} (not your Sculpt)')
-    return {'JAVA_RUNTIME_PROTOCOL': 'sculpt', 'JAVA_RUNTIME_URL': url, 'JAVA_RUNTIME_BEARER_TOKEN': ''}
+    return {'JAVA_RUNTIME_PROTOCOL': 'sculpt', 'JAVA_RUNTIME_URL': url, 'JAVA_RUNTIME_BEARER_TOKEN': '', **LOCAL_PATHS}
+
+
+def settings():
+    """Use your own addresses from runtime-private/settings.env, which Git ignores. Settings already in the window win."""
+    file = ROOT / 'runtime-private' / 'settings.env'
+    if not file.exists():
+        return
+    for line in file.read_text(encoding='utf-8-sig').splitlines():
+        name, separator, value = line.strip().partition('=')
+        if separator and not name.startswith('#') and value.strip():
+            os.environ.setdefault(name.strip(), value.strip().strip('"'))
+    say('  Settings: runtime-private/settings.env')
+
+
+def organisation(env):
+    """Your own addresses win; otherwise the biller, route and pass-through APIs are simulated with invented data."""
+    if os.environ.get('ESB_BASE_URL') or os.environ.get('JAVA_RUNTIME_URL'):
+        say('  Organisation APIs: from your ESB_BASE_URL or JAVA_RUNTIME_URL setting')
+        return env
+    port = next((p for p in range(8100, 8110) if not busy(p)), None)
+    if port is None:
+        say('  Organisation APIs: not started, because ports 8100 to 8109 are in use.')
+        return env
+    from org_simulator import PATHS
+    process = start('organisation', [sys.executable, str(HERE / 'org_simulator.py'), str(port)], HERE)
+    wait('organisation', process, lambda: fetch(f'http://127.0.0.1:{port}/health', 1)[0] == 200, 20)
+    say(f'  Organisation APIs: simulated on port {port} with invented data (not your systems)')
+    return {**env, 'ESB_BASE_URL': f'http://127.0.0.1:{port}/{{opco}}', 'ESB_BEARER_TOKEN': 'demo', 'ESB_SERVICE_ID': 'demo_web', 'ESB_CHANNEL_NAME': 'demo',
+            'ESB_ROUTE_PREFIX': '/partners', **{'ESB_PATH_' + name: path for name, path in PATHS.items()}}
 
 
 def packages():
@@ -172,10 +208,11 @@ def main():
     for name in ('SIGINT', 'SIGTERM', 'SIGBREAK'):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), signal.default_int_handler)
-    say('Starting Transformation Agent\n')
+    say('Starting Biller AI\n')
     try:
+        settings()
         packages()
-        address = ui(backend(renderer()))
+        address = ui(backend(organisation(renderer())))
         say('\nReady. Keep this window open while you test. Press Ctrl+C to stop everything.')
         if '--no-browser' not in sys.argv:
             webbrowser.open(address)

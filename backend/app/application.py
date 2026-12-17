@@ -26,14 +26,17 @@ def create_application() -> FastAPI:
     # Validate configuration before importing database-dependent controllers.
     from app.api.contract_v2 import create_contract_app
     from app.api.transformation_handoff import router
+    from app.biller_ai import config as biller_ai
+    from app.biller_ai.api import router as biller_ai_router
+    biller_ai.validate()
 
     application = FastAPI(title='Transformation Agent', version='2.0.0')
     origins = [value.strip() for value in os.getenv('CORS_ORIGINS', '').split(',') if value.strip()]
     if origins:
         application.add_middleware(CORSMiddleware, allow_origins=origins,
                                    allow_credentials=True, allow_methods=['GET', 'POST'],
-                                   allow_headers=['Content-Type', 'X-Authenticated-User', 'X-Gateway-Key', 'x-channel-name', 'x-service-id'])
-    integration_api = create_contract_app([router])
+                                   allow_headers=['Content-Type', 'X-Authenticated-User', 'X-Gateway-Key', 'x-channel-name', 'x-service-id', 'x-auuid'])
+    integration_api = create_contract_app([router, biller_ai_router])
     application.state.integration_api = integration_api
     application.mount('/api/v2', integration_api)
 

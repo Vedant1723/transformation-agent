@@ -4,6 +4,11 @@ Standalone backend extracted from AI Control Room. Six transformation operations
 plus health under `/transformation-agent/api/v2`; no frontend, login/register, partner or operations
 endpoints. The application always uses verified gateway identity.
 
+## Biller AI
+
+The agents for billers, routes, pass-throughs and Sculpt templates are in `backend/app/biller_ai`, beside the transformation agent and
+deployed with it. See [docs/BILLER_AI.md](docs/BILLER_AI.md).
+
 ## Try it on one computer
 
 `local-app/start-app.cmd` starts the backend, a local FreeMarker renderer and the UI. For the UI, clone

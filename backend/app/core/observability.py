@@ -10,6 +10,8 @@ import time
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from app.core import person
+
 correlation_id = contextvars.ContextVar('correlation_id', default='')
 logger = logging.getLogger('transformation_agent')
 
@@ -148,14 +150,17 @@ class RequestLoggingMiddleware:
         # Do not log arbitrary paths or query strings: either may contain secrets.
         known = {'/health', '/ready', '/api/v2/health', '/api/v2/docs', '/api/v2/openapi.json'}
         known.update('/api/v2/transformations/' + action for action in ('mapping-fields', 'generate', 'test', 'tools', 'feedback', 'model', 'documents', 'presets', 'onboard'))
+        known.update('/api/v2/biller-ai/' + action for action in ('status', 'ask', 'read', 'new', 'draft', 'apply', 'history'))
         # Mounted applications receive the full path; compare without the context path.
         path = scope.get('path', '').removeprefix(scope.get('root_path', ''))
         route = path if path in known else 'unmatched'
         # Kubernetes probes call these every few seconds; show them only when they fail.
         probe = route in ('/health', '/ready', '/api/v2/health')
         shown = scope.get('root_path', '') + route if route != 'unmatched' else 'an unknown path'
+        # Which person used the UI, checked so that a header cannot write anything else into the log.
+        auuid = person.clean(dict(scope.get('headers', [])).get(b'x-auuid', b'').decode('latin-1'))
         event('request.started', logging.DEBUG if probe else logging.INFO, method=scope['method'], route=route,
-              message=f"Received {scope['method']} {shown}")
+              message=f"Received {scope['method']} {shown}" + (f" from {auuid}" if auuid else ''))
 
         async def wrapped_send(message):
             nonlocal status

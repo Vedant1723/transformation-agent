@@ -6,7 +6,7 @@ from app.transformations.runtime_client import FreeMarkerRuntimeClient
 
 @pytest.fixture
 def client():
-    return FreeMarkerRuntimeClient(settings=RuntimeSettings(protocol='sculpt', base_url='https://example.test', bearer_token='synthetic-token'))
+    return FreeMarkerRuntimeClient(settings=RuntimeSettings(protocol='sculpt', request_path='/sculpt/template/validate/v3', response_path='/sculpt/template/validate/v2', base_url='https://example.test', bearer_token='synthetic-token'))
 
 
 def capture(monkeypatch, payload):
@@ -68,3 +68,10 @@ def test_readiness_does_not_call_java(monkeypatch):
     result = readiness.readiness()
     assert result['data']['java_execution'] == 'not_checked'
     assert 'java_execution' not in result['data']['checks']
+
+
+def test_sculpt_paths_must_be_configured():
+    import pytest
+    from app.core.runtime_settings import RuntimeSettings
+    with pytest.raises(ValueError, match='JAVA_RUNTIME_REQUEST_PATH'):
+        RuntimeSettings.from_environment({'JAVA_RUNTIME_PROTOCOL': 'sculpt', 'JAVA_RUNTIME_URL': 'https://sculpt.example'})

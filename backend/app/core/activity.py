@@ -109,18 +109,24 @@ def reason(text, limit=1000):
     return text[:limit]
 
 
-def curl(url, body, authorized):
+def curl(url, body, authorized, headers=None):
     """The call as a curl command that can be pasted in a terminal or Postman. Never contains the token."""
     mode = payload_mode()
     if mode == 'off':
         return None
-    shown = visible(body, mode)
-    if mode != 'full' and isinstance(body.get('template'), str):
-        shown['template'] = f"<template, {len(body['template'].splitlines())} lines>"
-    # \u0027 keeps single quotes from ending the shell string and is still valid JSON.
-    data = clip(json.dumps(shown, ensure_ascii=False, default=str).replace("'", '\\u0027'))
-    return ' '.join(["curl -X POST '" + url.replace("'", '%27') + "'", "-H 'Content-Type: application/json'"]
-                    + (["-H 'Authorization: Bearer YOUR-TOKEN'"] if authorized else []) + ["-d '" + data + "'"])
+    quoted = lambda text: "'" + str(text).replace("'", '%27') + "'"
+    parts = ['curl', *(['-X POST'] if body is not None else []), quoted(url), *(f"-H {quoted(f'{k}: {v}')}" for k, v in (headers or {}).items())]
+    if body is not None:
+        parts.append("-H 'Content-Type: application/json'")
+    if authorized:
+        parts.append("-H 'Authorization: Bearer YOUR-TOKEN'")
+    if body is not None:
+        shown = visible(body, mode)
+        if mode != 'full' and isinstance(body.get('template'), str):
+            shown['template'] = f"<template, {len(body['template'].splitlines())} lines>"
+        # \u0027 keeps single quotes from ending the shell string and is still valid JSON.
+        parts.append("-d '" + clip(json.dumps(shown, ensure_ascii=False, default=str).replace("'", '\\u0027')) + "'")
+    return ' '.join(parts)
 
 
 def step(name, message, level=logging.INFO, **fields):

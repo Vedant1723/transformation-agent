@@ -7,13 +7,19 @@ The UI must be in `transformation-agent-ui`, inside this project or beside it.
 Needs Python 3.13, Node 24 LTS (or 22.22.3+), and Java 8 or newer. The first start downloads packages.
 
 By default templates run in `renderer/`, a small local FreeMarker server that uses the same request format as Sculpt. It is not Sculpt, so
-confirm with the real server before relying on a result. To use Sculpt instead, open PowerShell in the project folder:
+confirm with the real server before relying on a result. To use your own systems instead, create `runtime-private/settings.env` with one
+`NAME=value` per line, using the names in `configmap.yaml`:
 
-```powershell
-$env:JAVA_RUNTIME_URL='https://YOUR-SCULPT-HOST'
-$env:JAVA_RUNTIME_BEARER_TOKEN='YOUR-TOKEN'
-.\local-app\start-app.cmd
+```text
+JAVA_RUNTIME_URL=https://YOUR-SCULPT-HOST
+JAVA_RUNTIME_REQUEST_PATH=/YOUR/REQUEST/PATH
+JAVA_RUNTIME_RESPONSE_PATH=/YOUR/RESPONSE/PATH
+JAVA_RUNTIME_BEARER_TOKEN=YOUR-TOKEN
 ```
+
+Billers, routes, pass-throughs and templates come from `org_simulator.py`: invented records, kept in memory until you close the window. It is used
+only while `JAVA_RUNTIME_URL` and `ESB_BASE_URL` are not set. To use your own systems here, put the settings in
+`runtime-private/settings.env`, one `NAME=value` per line. Git ignores that folder. Confirmed changes then reach your real systems.
 
 Data goes to `runtime-private/local.sqlite`, never to the organisation database. Logs are in `runtime-private/logs`. `backend.log` shows every step, including the exact call sent to the
 renderer as a curl command. To watch it live, run this in PowerShell:

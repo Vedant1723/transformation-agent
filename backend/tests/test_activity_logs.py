@@ -38,7 +38,7 @@ def call(monkeypatch, answer, direction='REQUEST', template='<a>${body.request.m
             raise answer
         return httpx.Response(answer[0], json=answer[1], request=httpx.Request('POST', url))
     monkeypatch.setattr(httpx, 'post', post)
-    client = FreeMarkerRuntimeClient(settings=RuntimeSettings(protocol='sculpt', base_url='https://sculpt.example', bearer_token=TOKEN))
+    client = FreeMarkerRuntimeClient(settings=RuntimeSettings(protocol='sculpt', request_path='/sculpt/template/validate/v3', response_path='/sculpt/template/validate/v2', base_url='https://sculpt.example', bearer_token=TOKEN))
     try:
         client.execute(template, payload, direction, source_format=fmt, target_format='XML')
     except httpx.HTTPError:
@@ -138,6 +138,7 @@ def test_bad_settings_stop_startup(monkeypatch):
 def test_uploaded_file_and_probe_are_not_logged(stream, monkeypatch):
     from fastapi.testclient import TestClient
     from app.main import app
+    stream.seek(0), stream.truncate()
     monkeypatch.setenv('LOG_PAYLOADS', 'full')
     client = TestClient(app)
     client.get('/transformation-agent/health')
