@@ -70,8 +70,7 @@ def test_readiness_does_not_call_java(monkeypatch):
     assert 'java_execution' not in result['data']['checks']
 
 
-def test_sculpt_paths_must_be_configured():
-    import pytest
+def test_sculpt_paths_have_defaults_so_the_backend_always_starts():
     from app.core.runtime_settings import RuntimeSettings
-    with pytest.raises(ValueError, match='JAVA_RUNTIME_REQUEST_PATH'):
-        RuntimeSettings.from_environment({'JAVA_RUNTIME_PROTOCOL': 'sculpt', 'JAVA_RUNTIME_URL': 'https://sculpt.example'})
+    settings = RuntimeSettings.from_environment({'JAVA_RUNTIME_PROTOCOL': 'sculpt', 'JAVA_RUNTIME_URL': 'https://sculpt.example'})
+    assert (settings.request_path, settings.response_path) == ('/sculpt/template/validate/v3', '/sculpt/template/validate/v2')

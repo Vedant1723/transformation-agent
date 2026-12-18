@@ -9,8 +9,8 @@ from urllib.parse import urlsplit
 @dataclass(frozen=True)
 class RuntimeSettings:
     protocol: str = 'legacy'
-    request_path: str = ''
-    response_path: str = ''
+    request_path: str = '/sculpt/template/validate/v3'
+    response_path: str = '/sculpt/template/validate/v2'
     base_url: str = 'http://127.0.0.1:8090'
     transform_path: str = '/transform'
     health_path: str = '/health'
@@ -24,9 +24,7 @@ class RuntimeSettings:
         url = urlsplit(self.base_url)
         if url.scheme not in ('http', 'https') or not url.hostname or url.username or url.password or url.query or url.fragment:
             raise ValueError('JAVA_RUNTIME_URL must be an HTTP(S) service URL without credentials, query or fragment.')
-        if self.protocol == 'sculpt' and not (self.request_path and self.response_path):
-            raise ValueError('Set JAVA_RUNTIME_REQUEST_PATH and JAVA_RUNTIME_RESPONSE_PATH for the sculpt protocol.')
-        for path in filter(None, (self.transform_path, self.health_path, self.request_path, self.response_path)):
+        for path in (self.transform_path, self.health_path, self.request_path, self.response_path):
             if not path.startswith('/') or path.startswith('//') or '?' in path or '#' in path or '..' in path or '\\' in path:
                 raise ValueError('Java runtime paths must be absolute service paths, not URLs or traversal paths.')
         if not math.isfinite(self.timeout_seconds) or not 0 < self.timeout_seconds <= 120:
@@ -47,8 +45,8 @@ class RuntimeSettings:
         return cls(
             tls_verify=verify == 'true',
             protocol=env.get('JAVA_RUNTIME_PROTOCOL', 'legacy'),
-            request_path=env.get('JAVA_RUNTIME_REQUEST_PATH', '').strip(),
-            response_path=env.get('JAVA_RUNTIME_RESPONSE_PATH', '').strip(),
+            request_path=env.get('JAVA_RUNTIME_REQUEST_PATH', '/sculpt/template/validate/v3'),
+            response_path=env.get('JAVA_RUNTIME_RESPONSE_PATH', '/sculpt/template/validate/v2'),
             base_url=env.get('JAVA_RUNTIME_URL', 'http://127.0.0.1:8090').rstrip('/'),
             transform_path=env.get('JAVA_RUNTIME_TRANSFORM_PATH', '/transform'),
             health_path=env.get('JAVA_RUNTIME_HEALTH_PATH', '/health'),

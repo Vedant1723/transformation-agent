@@ -109,9 +109,6 @@ def renderer():
     """Your own JAVA_RUNTIME_URL wins; otherwise run the local FreeMarker renderer."""
     if os.environ.get('JAVA_RUNTIME_URL'):
         say('  Renderer: ' + os.environ['JAVA_RUNTIME_URL'] + ' (from JAVA_RUNTIME_URL)')
-        absent = [name for name in LOCAL_PATHS if not os.environ.get(name)]
-        if absent and os.environ.get('JAVA_RUNTIME_PROTOCOL', 'sculpt') == 'sculpt':
-            raise Stop('Also set ' + ' and '.join(absent) + ', here or in runtime-private/settings.env.')
         return {'JAVA_RUNTIME_PROTOCOL': os.environ.get('JAVA_RUNTIME_PROTOCOL', 'sculpt')}
     port = next((p for p in range(8090, 8100) if 'local-renderer' in fetch(f'http://127.0.0.1:{p}/health', 1)[1] or not busy(p)), None)
     java = find_java()
