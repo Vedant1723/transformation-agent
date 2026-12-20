@@ -286,6 +286,29 @@ def test_ask_to_open_a_template_in_transform(org, prompt, studio):
     assert data['kind'] == 'record' and data['tests'][0]['status'] == 'passed' and (data.get('open') == 'studio') is studio
 
 
+@pytest.mark.parametrize('prompt,ident,tenant,places', [
+    ('show template acme-Pay tenant MW in Kenya', 'acme-Pay', 'MW', ['KE']), ('get template acme-Pay in KE with tenantId=ug', 'acme-Pay', 'UG', ['KE']),
+    ('show template acme-Pay in KE', 'acme-Pay', '', ['KE'])])
+def test_understands_tenant(prompt, ident, tenant, places):
+    intent = prompts.parse(prompt)
+    assert (intent['kind'], intent['id'], intent['tenantId'], intent['opcos']) == ('template', ident, tenant, places)
+
+
+def test_find_a_template_by_flow_name_and_tenant(org):
+    draft = org('new', {'kind': 'template', 'opco': 'KE', 'values': {'flowName': 'acme-Pay', 'url': 'https://api.acme.example/pay', 'tenantId': 'MW', 'requestTemplate': '{"a":1}'}})
+    assert draft['params'] == {'id': 'acme-Pay', 'routeId': '', 'tenantId': 'MW'} and not draft['missing'] and any('tenantId is MW' in w for w in draft['warnings'])
+    saved = org('apply', {**{k: draft[k] for k in ('action', 'kind', 'opco', 'params', 'body', 'fingerprint')}, 'confirmed': True})
+    assert saved['record']['tenantId'] == 'MW'
+    org('read', {'kind': 'template', 'opco': 'KE', 'id': 'acme-Pay'}, 404)
+    assert 'with tenant UG' in org.client.post(BASE + 'read', json={'kind': 'template', 'opco': 'KE', 'id': 'acme-Pay', 'tenantId': 'UG'}).json()['data']['detail']
+    found = org('read', {'kind': 'template', 'opco': 'KE', 'id': 'acme-Pay', 'tenantId': 'mw'})
+    assert found['record']['tenantId'] == 'MW' and found['params']['tenantId'] == 'MW' and 'tenant MW' in found['reply']
+    assert ask(org, 'show template acme-Pay tenant MW in Kenya')['record']['flowName'] == 'acme-Pay'
+    # "it" keeps the tenant
+    data = ask(org, 'set httpMethod to PUT', context={'kind': 'template', 'opco': 'KE', 'id': 'acme-Pay', 'tenantId': 'MW'})
+    assert data['kind'] == 'draft' and data['draft']['params']['tenantId'] == 'MW'
+
+
 def test_transformation_types():
     assert sculpt.formats('XMLTOJSON') == ('XML', 'JSON') and sculpt.formats(None) == ('JSON', 'JSON') and sculpt.formats('odd') == ('JSON', 'JSON')
     assert sculpt.fields('response', {'template': 't', 'source': 's', 'target': 'x', 'sourceFormat': 'XML', 'targetFormat': 'JSON'}) == {

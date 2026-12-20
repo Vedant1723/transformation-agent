@@ -19,8 +19,9 @@ MAX_TEMPLATES = 12
 PASSTHROUGH_UPDATE = {'apiUrl': 'api_url', 'requestUrl': 'request_url', 'appVersion': 'app-version', 'serviceId': 'service_id', 'useRewritePathAsApiUrl': 'use_rewrite_path_as_api_url'}
 
 
-def missing(kind, ident, opco):
-    return HTTPException(404, f'There is no {NOUN[kind]} “{ident}” in {countries.name(opco)}.')
+def missing(kind, ident, opco, tenant=''):
+    where = f' with tenant {tenant}' if tenant and tenant != opco else ''
+    return HTTPException(404, f'There is no {NOUN[kind]} “{ident}”{where} in {countries.name(opco)}.')
 
 
 def listing(kind, opco, params):
@@ -50,14 +51,14 @@ def fetch(kind, opco, params):
                 raise NotFound()
             return found
         else:
-            data = call('template.get', opco, params={'flowName': ident, 'tenantId': opco})
+            data = call('template.get', opco, params={'flowName': ident, 'tenantId': params.get('tenantId') or opco})
     except NotFound:
-        raise missing(kind, ident, opco) from None
+        raise missing(kind, ident, opco, params.get('tenantId', '')) from None
     found = records.find(data, KEY[kind], ident)
     if found is None and isinstance(data, dict) and data and KEY[kind] not in data:
         raise HTTPException(502, f'The {countries.name(opco)} API answered, but not with a {NOUN[kind]}.')
     if found is None:
-        raise missing(kind, ident, opco)
+        raise missing(kind, ident, opco, params.get('tenantId', ''))
     return found
 
 
@@ -134,15 +135,17 @@ def problems_in(kind, body, opco):
     for field in ({'route': ['uri'], 'passthrough': ['domain']}.get(kind) or []):
         if body.get(field) and not re.fullmatch(r'https?://[^\s/?#]+[^\s]*', str(body[field])):
             found.append(f'{field} must be a full address that starts with https://.')
-    if kind == 'template' and body.get('tenantId') != opco:
-        found.append(f"tenantId is {body.get('tenantId')}, but this goes to {opco}.")
+    if kind == 'template' and not re.fullmatch(r'[A-Za-z0-9_\-]{1,20}', str(body.get('tenantId') or '')):
+        found.append('Add tenantId, such as the country code.')
     return found
 
 
-def advice(kind, before, body):
+def advice(kind, before, body, opco=''):
     """Worth knowing before confirming, without blocking."""
     found = []
     metadata = body.get('metadata') or {}
+    if kind == 'template' and body.get('tenantId') and opco and str(body['tenantId']).upper() != opco:
+        found.append(f"Its tenantId is {body['tenantId']}, but it is saved in {countries.name(opco)}. Check that this is intended.")
     if kind == 'route' and str(body.get('uri', '')).startswith('http://'):
         found.append('This route calls the partner over plain HTTP.')
     if kind == 'route' and isinstance(metadata, dict) and ((metadata.get('sslCertificatesConfig') or {}).get('skipHostCertificateVerification')) is True:
@@ -160,8 +163,16 @@ def advice(kind, before, body):
 
 def draft_create(kind, opco, body):
     body = records.hide(body)
-    return _tested(kind, body, {'action': 'create', 'kind': kind, 'opco': opco, 'params': {'id': body.get(KEY[kind]) or body.get('name') or '', 'routeId': body.get('routeId') or ''}, 'body': body,
-                                'changes': [], 'fingerprint': '', 'missing': problems_in(kind, body, opco), 'warnings': advice(kind, None, body)})
+    return _tested(kind, body, {'action': 'create', 'kind': kind, 'opco': opco, 'params': _params(kind, body), 'body': body,
+                                'changes': [], 'fingerprint': '', 'missing': problems_in(kind, body, opco), 'warnings': advice(kind, None, body, opco)})
+
+
+def _params(kind, body):
+    """How a new record is found again once it is saved."""
+    params = {'id': str(body.get(KEY[kind]) or body.get('name') or ''), 'routeId': str(body.get('routeId') or '')}
+    if kind == 'template' and body.get('tenantId'):
+        params['tenantId'] = str(body['tenantId'])
+    return params
 
 
 def _tested(kind, body, draft):
@@ -196,7 +207,7 @@ def draft_update(kind, opco, params, body):
     for path in hidden:
         kept = records.put(kept, path, records.get(wanted, path))
     return _tested(kind, wanted, {'action': 'update', 'kind': kind, 'opco': opco, 'params': params, 'body': kept, 'changes': changes, 'fingerprint': records.fingerprint(live),
-                                  'missing': problems_in(kind, wanted, opco) if kind != 'passthrough' else [], 'warnings': advice(kind, live, wanted)})
+                                  'missing': problems_in(kind, wanted, opco) if kind != 'passthrough' else [], 'warnings': advice(kind, live, wanted, opco)})
 
 
 def copy_of(kind, record, opco, ident):
@@ -263,7 +274,7 @@ def apply(request, user, db, auuid):
         if wrong:
             raise HTTPException(422, ' '.join(wrong))
         ident = body.get(KEY[kind]) or body.get('name')
-        params = {'id': ident, 'routeId': body.get('routeId') or ''}
+        params = _params(kind, body)
         try:
             fetch(kind, opco, params)
         except HTTPException as exc:

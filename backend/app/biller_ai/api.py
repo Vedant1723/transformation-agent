@@ -24,6 +24,7 @@ def known(value):
 
 
 class Context(BaseModel):
+    tenantId: str = Field(default='', max_length=20, pattern=r'^[A-Za-z0-9_\-]*$')
     kind: Kind
     opco: str = Field(max_length=2)
     id: str = Field(max_length=200)
@@ -41,6 +42,7 @@ class Intent(BaseModel):
     category: str = Field(default='', max_length=100)
     copyId: str = Field(default='', max_length=200)
     routeId: str = Field(default='', max_length=200)
+    tenantId: str = Field(default='', max_length=20)
 
     @field_validator('opcos')
     @classmethod
@@ -76,6 +78,7 @@ class AskRequest(BaseModel):
 
 
 class ReadRequest(BaseModel):
+    tenantId: str = Field(default='', max_length=20, pattern=r'^[A-Za-z0-9_\-]*$')
     kind: Kind
     opco: str = Field(max_length=2)
     id: str = Field(min_length=1, max_length=200)
@@ -123,7 +126,7 @@ def ask(request: AskRequest, user: UserModel = Depends(get_current_user)):
 @router.post('/read')
 def read(request: ReadRequest, user: UserModel = Depends(get_current_user)):
     return {'success': True, 'data': agent.run({'action': 'read', 'kind': request.kind, 'id': request.id, 'owner': None, 'opcos': [request.opco], 'changes': [], 'category': '',
-                                                'copyId': '', 'routeId': request.routeId})}
+                                                'copyId': '', 'routeId': request.routeId, 'tenantId': request.tenantId.upper()})}
 
 
 @router.post('/new')

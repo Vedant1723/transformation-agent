@@ -107,7 +107,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path == '/pass-throughs':
                 found = [p for p in here.passthroughs.values() if p['routeId'] == query.get('routeId')] or None
             elif path == '/templates':
-                found = here.templates.get(query.get('flowName')) if query.get('tenantId') == code else None
+                found = here.templates.get(query.get('flowName'))
+                found = found if found and str(found.get('tenantId')) == query.get('tenantId') else None
             else:
                 return self.reply(status=404, message='No such API')
             return self.reply(found) if found else self.reply(status=404, message='Record not found')

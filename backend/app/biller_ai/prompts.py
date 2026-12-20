@@ -65,6 +65,10 @@ def parse(prompt, opco='', context=None):
     """Turn a request into an intent, or into a question about the one thing that is missing."""
     context = context or {}
     text = ' '.join(prompt.replace('pass through', 'passthrough').replace('pass-through', 'passthrough').replace('Pass-through', 'passthrough').replace('Pass through', 'passthrough').split())
+    # "tenant UG" or "tenantId=UG" names a template's tenant, which is not the country the call goes to.
+    tenant = re.search(r'\btenant(?:[\s_-]*id)?\s*(?:is|=|:)?\s*["“]?([A-Za-z0-9_\-]{1,20})["”]?', text, re.I)
+    if tenant:
+        text = ' '.join((text[:tenant.start()] + ' ' + text[tenant.end():]).split())
     places, rest = _countries(text)
     quoted = re.findall(r'"([^"]+)"|“([^”]+)”', rest)
     names = [a or b for a, b in quoted]
@@ -151,7 +155,8 @@ def parse(prompt, opco='', context=None):
     if action is None and kind is None and not ident and not places:
         return {'action': 'unknown'}
     intent = {'action': action or 'read', 'kind': kind or ('biller' if ident else None), 'id': ident, 'owner': owner, 'opcos': places or ([opco] if opco else []),
-              'changes': [list(c) for c in changes], 'category': category, 'copyId': second, 'routeId': route_id or (context.get('routeId', '') if kind == 'passthrough' and owner != 'route' else '')}
+              'changes': [list(c) for c in changes], 'category': category, 'copyId': second, 'routeId': route_id or (context.get('routeId', '') if kind == 'passthrough' and owner != 'route' else ''),
+              'tenantId': tenant[1].upper() if tenant else (context.get('tenantId', '') if kind == 'template' and ident == context.get('id') else '')}
     if intent['action'] in ('copy', 'compare') and len(places) == 1 and (context.get('opco') or opco) and (context.get('opco') or opco) != places[0]:
         # “copy it to Uganda”: the other country is the one already open.
         intent['opcos'] = [context.get('opco') or opco, places[0]]

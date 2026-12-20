@@ -58,6 +58,8 @@ def run(intent):
         return {'kind': 'list', 'agent': 'passthrough', 'of': 'passthrough', 'opco': opco, 'routeId': ident, 'items': records.hide(items),
                 'reply': f"{len(items)} pass-through{'' if len(items) == 1 else 's'} on route {ident} in {place}." if items else f'No pass-throughs were found on route “{ident}” in {place}.'}
     params = {'id': ident, 'routeId': intent.get('routeId', '')}
+    if kind == 'template' and intent.get('tenantId'):
+        params['tenantId'] = intent['tenantId']
     if action == 'create':
         return create(intent, opco)
     if action == 'compare':
@@ -74,7 +76,7 @@ def run(intent):
                 'reply': f"{data['biller'].get('name') or ident} in {place}: {apis} API{'' if apis == 1 else 's'}, {len(data['passthroughs'])} pass-through{'' if len(data['passthroughs']) == 1 else 's'}"
                          f"{', ' + str(serious) + (' problem' if serious == 1 else ' problems') if serious else ''}."}
     record = service.fetch(kind, opco, params)
-    answer = {'kind': 'record', 'agent': kind, 'opco': opco, 'params': params, 'record': records.hide(record), 'reply': f'{NOUN[kind].capitalize()} “{ident}” in {place}.'}
+    answer = {'kind': 'record', 'agent': kind, 'opco': opco, 'params': params, 'record': records.hide(record), 'reply': f'{NOUN[kind].capitalize()} “{ident}” in {place}' + (f", tenant {params['tenantId']}." if params.get('tenantId') and params['tenantId'] != opco else '.')}
     if kind == 'template':
         # Every template that is read is also tried with its own samples.
         answer['tests'] = sculpt.test(record)
