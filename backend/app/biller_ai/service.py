@@ -163,8 +163,8 @@ def advice(kind, before, body, opco=''):
 
 def draft_create(kind, opco, body):
     body = records.hide(body)
-    return _tested(kind, body, {'action': 'create', 'kind': kind, 'opco': opco, 'params': _params(kind, body), 'body': body,
-                                'changes': [], 'fingerprint': '', 'missing': problems_in(kind, body, opco), 'warnings': advice(kind, None, body, opco)})
+    return {'action': 'create', 'kind': kind, 'opco': opco, 'params': _params(kind, body), 'body': body,
+            'changes': [], 'fingerprint': '', 'missing': problems_in(kind, body, opco), 'warnings': advice(kind, None, body, opco)}
 
 
 def _params(kind, body):
@@ -173,16 +173,6 @@ def _params(kind, body):
     if kind == 'template' and body.get('tenantId'):
         params['tenantId'] = str(body['tenantId'])
     return params
-
-
-def _tested(kind, body, draft):
-    """Templates are rendered with their own samples before anyone confirms them."""
-    if kind == 'template':
-        draft['tests'] = sculpt.test(body)
-        failing = [t['side'] for t in draft['tests'] if t['status'] in ('failed', 'different')]
-        if failing:
-            draft['warnings'] = [*draft['warnings'], f"The {' and '.join(failing)} template{'s do' if len(failing) > 1 else ' does'} not pass {'their' if len(failing) > 1 else 'its'} test. You can still save, but check it first."]
-    return draft
 
 
 def draft_update(kind, opco, params, body):
@@ -206,8 +196,8 @@ def draft_update(kind, opco, params, body):
     kept = shown
     for path in hidden:
         kept = records.put(kept, path, records.get(wanted, path))
-    return _tested(kind, wanted, {'action': 'update', 'kind': kind, 'opco': opco, 'params': params, 'body': kept, 'changes': changes, 'fingerprint': records.fingerprint(live),
-                                  'missing': problems_in(kind, wanted, opco) if kind != 'passthrough' else [], 'warnings': advice(kind, live, wanted, opco)})
+    return {'action': 'update', 'kind': kind, 'opco': opco, 'params': params, 'body': kept, 'changes': changes, 'fingerprint': records.fingerprint(live),
+            'missing': problems_in(kind, wanted, opco) if kind != 'passthrough' else [], 'warnings': advice(kind, live, wanted, opco)}
 
 
 def copy_of(kind, record, opco, ident):

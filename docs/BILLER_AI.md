@@ -93,7 +93,8 @@ The ingress must pass `x-auuid` through. The transformation APIs do not require 
   fails (with the renderer's error), or not tested (for example when the renderer is down).
 - **Find a template by flow name and tenant.** The tenant is the country unless it is given: in the Sculpt form (Tenant ID), or in words, "show template X tenant UG in Kenya".
   A tenant that differs from the country is allowed, with a warning before saving.
-- **Changes are tested before saving.** A template draft carries the same tests, and a failing side adds a warning. Saving is still allowed.
+- **Saving does not test again.** Transformations are tested when they are built, so a template draft is not rendered a second time.
+  The template editor still tests as you edit, and Test runs it on demand.
 - **Review or change in Transform** opens the live template as a version in the transformation workbench, with what it maps and how it tested.
   Asking "open template X in Kenya in Transform" does the same.
 - **Send to Sculpt** from Transform finds the flow: it prepares a change when it exists, otherwise a new template, then shows the differences

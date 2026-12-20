@@ -240,12 +240,12 @@ def test_reading_a_template_tests_it(org):
     assert org('read', {'kind': 'template', 'opco': 'KE', 'id': FLOW})['tests'][0]['status'] == 'passed'
 
 
-def test_a_changed_template_is_tested_before_saving(org):
+def test_saving_a_template_does_not_test_it_again(org):
+    """Transformations are tested when they are built, so a draft is not rendered a second time."""
     record = org('read', {'kind': 'template', 'opco': 'KE', 'id': FLOW})['record']
     wrong = {**record, 'requestTemplate': '<#assign body=JsonUtils.getJsonAsMap(input)>{"phone":"${body.request.mobile}"}'}
     draft = org('draft', {'action': 'update', 'kind': 'template', 'opco': 'KE', 'params': {'id': FLOW}, 'body': wrong})
-    assert draft['tests'][0]['status'] == 'failed' and 'body.request.mobile' in draft['tests'][0]['error']
-    assert any('does not pass its test' in w for w in draft['warnings'])
+    assert 'tests' not in draft and not any('test' in w for w in draft['warnings']) and draft['changes']
     other = {**record, 'requestTemplate': '<#assign body=JsonUtils.getJsonAsMap(input)>{"phone":"0${body.request.msisdn}"}'}
     [test] = org('template-test', {'body': other})['tests']
     assert test['status'] == 'different' and test['differences'] == ['phone']
