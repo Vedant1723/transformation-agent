@@ -3,7 +3,7 @@ import re
 
 from fastapi import HTTPException
 
-from app.biller_ai import countries, prompts, records, service
+from app.biller_ai import countries, prompts, records, sculpt, service
 from app.biller_ai.service import AGENTS, KEY, NOUN
 from app.core import activity
 
@@ -19,7 +19,16 @@ def ask(request):
         activity.step('agent.question', f"Asked: {intent['reply']}")
         return intent
     activity.step('agent.understood', f"Understood: {intent['action']} {intent.get('kind') or ''} {'in ' + ', '.join(intent['opcos']) if intent.get('opcos') else ''}".rstrip())
-    return run(intent)
+    # "Open template X in Transform": read and test it, then the UI opens it in the transformation workbench.
+    studio = (intent.get('kind') == 'template' and intent['action'] in ('read', 'update') and not intent.get('changes')
+              and re.search(r'\b(transform|transformation|workbench|studio)\b', request.prompt, re.I))
+    if studio:
+        intent = {**intent, 'action': 'read'}
+    answer = run(intent)
+    if studio and answer.get('kind') == 'record':
+        answer['open'] = 'studio'
+        answer['reply'] += ' Opening it in Transform.'
+    return answer
 
 
 def run(intent):
@@ -64,7 +73,13 @@ def run(intent):
         return {'kind': 'trace', 'agent': 'biller', 'opco': opco, 'params': params, **data,
                 'reply': f"{data['biller'].get('name') or ident} in {place}: {apis} API{'' if apis == 1 else 's'}, {len(data['passthroughs'])} pass-through{'' if len(data['passthroughs']) == 1 else 's'}"
                          f"{', ' + str(serious) + (' problem' if serious == 1 else ' problems') if serious else ''}."}
-    return {'kind': 'record', 'agent': kind, 'opco': opco, 'params': params, 'record': records.hide(service.fetch(kind, opco, params)), 'reply': f'{NOUN[kind].capitalize()} “{ident}” in {place}.'}
+    record = service.fetch(kind, opco, params)
+    answer = {'kind': 'record', 'agent': kind, 'opco': opco, 'params': params, 'record': records.hide(record), 'reply': f'{NOUN[kind].capitalize()} “{ident}” in {place}.'}
+    if kind == 'template':
+        # Every template that is read is also tried with its own samples.
+        answer['tests'] = sculpt.test(record)
+        answer['reply'] += ' ' + sculpt.summary(answer['tests'])
+    return answer
 
 
 def create(intent, opco):

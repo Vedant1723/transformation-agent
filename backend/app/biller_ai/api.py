@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.biller_ai import ask as agent
-from app.biller_ai import config, countries, records, service
+from app.biller_ai import config, countries, records, sculpt, service
 from app.core import person
 from app.core.auth import get_current_user
 from app.database.session import get_db
@@ -145,6 +145,22 @@ def draft(request: DraftRequest, user: UserModel = Depends(get_current_user)):
 def apply(request: ApplyRequest, user: UserModel = Depends(get_current_user), db: Session = Depends(get_db), auuid: str = Depends(person.required)):
     """Save a draft that a person confirmed."""
     return {'success': True, 'data': service.apply(request, user, db, auuid)}
+
+
+class TemplateTestRequest(BaseModel):
+    body: dict[str, Any]
+
+
+@router.post('/template-test')
+def template_test(request: TemplateTestRequest, user: UserModel = Depends(get_current_user)):
+    """Render each side of a template, as it is being edited, with its own samples. Nothing is saved."""
+    return {'success': True, 'data': {'tests': sculpt.test(request.body)}}
+
+
+@router.post('/template-open')
+def template_open(request: TemplateTestRequest, user: UserModel = Depends(get_current_user)):
+    """A template as transformations: samples, what it maps, and how it tests."""
+    return {'success': True, 'data': {'sides': sculpt.workbench(request.body)}}
 
 
 @router.get('/history')

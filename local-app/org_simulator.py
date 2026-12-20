@@ -48,6 +48,7 @@ class Country:
                     rows.append(mapping(i, call, 0, None, flow=flow))
                     self.templates[flow] = {'id': uuid.uuid5(uuid.NAMESPACE_URL, flow).hex[:24], 'flowName': flow, 'tenantId': code, 'optLock': 1, 'status': 'ENABLED', 'url': f'https://api.{name}.example/accounts', 'httpMethod': 'POST',
                         'connectionType': 'REST', 'headers': {}, 'requestTransformationType': 'JSONTOJSON', 'requestTemplate': '<#assign body=JsonUtils.getJsonAsMap(input)>{"phone":"${body.request.msisdn}"}',
+                        'requestInput': '{"msisdn":"255712345678"}', 'idealRequestOutput': '{"phone":"255712345678"}',
                         'responseTransformationType': None, 'responseTemplate': None, 'namespace': 'Biller', 'serviceNames': [], 'version': '1.0'}
                     continue
                 key = uuid.uuid5(uuid.NAMESPACE_URL, ident + call).hex[:24]

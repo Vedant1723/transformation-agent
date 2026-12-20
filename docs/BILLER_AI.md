@@ -85,6 +85,20 @@ before allowing changes outside test environments.
 
 The ingress must pass `x-auuid` through. The transformation APIs do not require it.
 
+## Sculpt templates and Transform
+
+- **Every template is tested when it is read.** Each side (request, response) is rendered with the sample saved in the template
+  (`requestInput`, `responsePayload`) and compared with the expected output (`idealRequestOutput`, `responseIdealResponse`).
+  Without a sample, one is made from the fields the template reads. Results: works, not as expected (with the fields that differ),
+  fails (with the renderer's error), or not tested (for example when the renderer is down).
+- **Changes are tested before saving.** A template draft carries the same tests, and a failing side adds a warning. Saving is still allowed.
+- **Review or change in Transform** opens the live template as a version in the transformation workbench, with what it maps and how it tested.
+  Asking "open template X in Kenya in Transform" does the same.
+- **Send to Sculpt** from Transform finds the flow: it prepares a change when it exists, otherwise a new template, then shows the differences
+  and tests. It sends the template, the sample and the expected output for each side.
+
+Rendering uses the same renderer as the transformation agent (`JAVA_RUNTIME_*`).
+
 ## API
 
 All under `/transformation-agent/api/v2/biller-ai`: `GET /status`, `POST /ask`, `POST /read`, `POST /new`, `POST /draft`, `POST /apply`, `GET /history`.

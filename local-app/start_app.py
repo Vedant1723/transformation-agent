@@ -178,11 +178,12 @@ def ui(address):
         raise Stop('The transformation-agent-ui folder was not found beside or inside this project.')
     node, npm = shutil.which('node'), shutil.which('npm')
     if not node or not npm:
-        raise Stop('Node.js was not found. Install Node 24 LTS from https://nodejs.org, open a new window, and try again.')
+        raise Stop('Node.js was not found. Install Node 22.12 or later from https://nodejs.org, open a new window, and try again.')
     version = subprocess.run([node, '--version'], capture_output=True, text=True).stdout.strip()
     numbers = tuple(int(n) for n in re.findall(r'\d+', version)[:3])
-    if not (numbers >= (26,) or (24, 15) <= numbers < (25,) or (22, 22, 3) <= numbers < (23,)):
-        raise Stop(f'Node {version} is not supported by this UI. Install Node 24 LTS from https://nodejs.org, open a new window, and try again.')
+    # The UI uses Angular 21, which runs on Node 22.12 or later.
+    if not (numbers >= (24,) or (22, 12) <= numbers < (23,)):
+        raise Stop(f'Node {version} is not supported by this UI. It needs Node 22.12 or later, or Node 24 or later.')
     installed = UI / 'node_modules' / '.package-lock.json'
     if not installed.exists() or installed.stat().st_mtime < (UI / 'package-lock.json').stat().st_mtime:
         say('  Installing UI packages. This happens once and can take a few minutes.')

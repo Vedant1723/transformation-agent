@@ -7,7 +7,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app.biller_ai import config, countries, prompts, records
+from app.biller_ai import config, countries, prompts, records, sculpt
+from app.transformations.runtime_client import FreeMarkerRuntimeClient
 from app.core.auth import get_current_user
 from app.database.base import Base
 from app.database.session import get_db
@@ -41,6 +42,7 @@ def org(monkeypatch):
     api = service.state.integration_api
     api.dependency_overrides[get_db] = database
     api.dependency_overrides[get_current_user] = lambda: UserModel(id=1, username='t', email='t@example.com', password_hash='x', is_active=True)
+    monkeypatch.setattr(FreeMarkerRuntimeClient, 'execute', fake_render)
     client = TestClient(app, headers={'x-auuid': 'b0123456'})
     def post(path, body, status=200):
         answer = client.post(BASE + path, json=body)
@@ -50,6 +52,22 @@ def org(monkeypatch):
     yield post
     api.dependency_overrides.clear()
     server.shutdown()
+
+
+def fake_render(self, template, payload, direction='REQUEST', *args, **kwargs):
+    """Enough FreeMarker for these tests: ${body.a.b} from the input, directives removed."""
+    import re
+    def value(match):
+        node = payload
+        for part in match[1].split('.')[2 if match[1].startswith('body.request.') else 1:]:
+            if not isinstance(node, dict) or part not in node:
+                raise KeyError(match[1])
+            node = node[part]
+        return str(node)
+    try:
+        return {'success': True, 'output': re.sub(r'\$\{(body(?:\.\w+)+)\}', value, re.sub(r'<#[^>]*>', '', template))}
+    except KeyError as exc:
+        return {'success': False, 'output': '', 'error': f'The following has evaluated to null or missing: {exc.args[0]}'}
 
 
 def ask(org, prompt, **extra):
@@ -207,6 +225,71 @@ def test_auuid_is_optional_for_transformations_and_safe_in_logs(org):
     from app.core import person
     assert org.client.get('/transformation-agent/api/v2/transformations/presets', headers={'x-auuid': ''}).status_code == 200
     assert person.clean(' b0123456 ') == 'B0123456' and person.clean('a\nFAKE') == ''
+
+
+# --- Sculpt templates are tested --------------------------------------------------------------------------------
+
+FLOW = 'demo-cards-ke-CreateAccount'
+
+
+def test_reading_a_template_tests_it(org):
+    data = ask(org, f'show template {FLOW} in KE')
+    [test] = data['tests']
+    assert test['side'] == 'request' and test['status'] == 'passed' and test['output'] == '{"phone":"255712345678"}'
+    assert 'request template works' in data['reply'] and 'matches the expected output' in test['note']
+    assert org('read', {'kind': 'template', 'opco': 'KE', 'id': FLOW})['tests'][0]['status'] == 'passed'
+
+
+def test_a_changed_template_is_tested_before_saving(org):
+    record = org('read', {'kind': 'template', 'opco': 'KE', 'id': FLOW})['record']
+    wrong = {**record, 'requestTemplate': '<#assign body=JsonUtils.getJsonAsMap(input)>{"phone":"${body.request.mobile}"}'}
+    draft = org('draft', {'action': 'update', 'kind': 'template', 'opco': 'KE', 'params': {'id': FLOW}, 'body': wrong})
+    assert draft['tests'][0]['status'] == 'failed' and 'body.request.mobile' in draft['tests'][0]['error']
+    assert any('does not pass its test' in w for w in draft['warnings'])
+    other = {**record, 'requestTemplate': '<#assign body=JsonUtils.getJsonAsMap(input)>{"phone":"0${body.request.msisdn}"}'}
+    [test] = org('template-test', {'body': other})['tests']
+    assert test['status'] == 'different' and test['differences'] == ['phone']
+
+
+@pytest.mark.parametrize('record,status,note', [
+    ({'requestTemplate': '<#assign body=JsonUtils.getJsonAsMap(input)>', 'requestInput': '{}'}, 'untested', 'nothing to test'),
+    ({'requestTemplate': '<#assign body=JsonUtils.getJsonAsMap(input)>{"a":"${body.request.code}"}', 'requestInput': '{}'}, 'passed', 'made one'),
+    ({'requestTemplate': '{"a":1}', 'requestInput': '{not json'}, 'failed', ''),
+    ({'responseTemplate': '{"ok":true}', 'responsePayload': '{"x":1}', 'responseIdealResponse': '{"ok": true}', 'responseTransformationType': 'JSONTOJSON'}, 'passed', 'matches'),
+    ({'requestTemplate': '<root/>', 'requestInput': '{}', 'requestTransformationType': 'JSONTOXML'}, 'passed', 'check the values')])
+def test_template_cases(monkeypatch, record, status, note):
+    monkeypatch.setattr(FreeMarkerRuntimeClient, 'execute', fake_render)
+    [test] = sculpt.test(record)
+    assert test['status'] == status and note in test['note'] + test['error']
+
+
+def test_renderer_unavailable_is_not_a_failure(monkeypatch):
+    import httpx
+    def down(*a, **k):
+        raise httpx.ConnectError('refused')
+    monkeypatch.setattr(FreeMarkerRuntimeClient, 'execute', down)
+    [test] = sculpt.test({'requestTemplate': '{"a":1}', 'requestInput': '{"b":2}'})
+    assert test['status'] == 'untested' and 'renderer is not available' in test['note']
+
+
+def test_open_a_template_as_a_transformation(org):
+    record = org('read', {'kind': 'template', 'opco': 'KE', 'id': FLOW})['record']
+    [side] = org('template-open', {'body': record})['sides']
+    assert side['side'] == 'request' and side['source'] == '{"msisdn":"255712345678"}' and side['target'] == '{"phone":"255712345678"}'
+    assert side['rows'] == [{'target_field': 'phone', 'source_field': 'msisdn', 'confidence': 1, 'reason': 'In the live template'}]
+    assert side['sourceFields'] == ['msisdn'] and side['targetFields'] == ['phone'] and side['test']['status'] == 'passed'
+
+
+@pytest.mark.parametrize('prompt,studio', [(f'open template {FLOW} in Kenya in Transform', True), (f'edit template {FLOW} in KE in the workbench', True), (f'show template {FLOW} in KE', False)])
+def test_ask_to_open_a_template_in_transform(org, prompt, studio):
+    data = ask(org, prompt)
+    assert data['kind'] == 'record' and data['tests'][0]['status'] == 'passed' and (data.get('open') == 'studio') is studio
+
+
+def test_transformation_types():
+    assert sculpt.formats('XMLTOJSON') == ('XML', 'JSON') and sculpt.formats(None) == ('JSON', 'JSON') and sculpt.formats('odd') == ('JSON', 'JSON')
+    assert sculpt.fields('response', {'template': 't', 'source': 's', 'target': 'x', 'sourceFormat': 'XML', 'targetFormat': 'JSON'}) == {
+        'responseTemplate': 't', 'responsePayload': 's', 'responseIdealResponse': 'x', 'responseTransformationType': 'XMLTOJSON'}
 
 
 # --- Journeys ----------------------------------------------------------------------------------------------------------

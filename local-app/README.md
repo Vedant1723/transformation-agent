@@ -4,7 +4,7 @@ Double-click `start-app.cmd`. It starts the renderer, backend and UI, then opens
 
 The UI must be in `transformation-agent-ui`, inside this project or beside it.
 
-Needs Python 3.13, Node 24 LTS (or 22.22.3+), and Java 8 or newer. The first start downloads packages.
+Needs Python 3.13, Node 22.12 or later (Node 22.13.1 with npm 10.9.2 works), and Java 8 or newer. The first start downloads packages.
 
 By default templates run in `renderer/`, a small local FreeMarker server that uses the same request format as Sculpt. It is not Sculpt, so
 confirm with the real server before relying on a result. To use your own systems instead, create `runtime-private/settings.env` with one

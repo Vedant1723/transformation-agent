@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import HTTPException
 
-from app.biller_ai import checks, config, countries, records
+from app.biller_ai import checks, config, countries, records, sculpt
 from app.biller_ai.client import NotFound, call
 from app.control_room.postgres_repository import PostgresControlRoomRepository
 from app.control_room.service import ControlRoomService
@@ -115,7 +115,7 @@ def blank(kind, opco, values):
     if kind == 'template':
         return {'flowName': ident, 'tenantId': opco, 'url': '', 'httpMethod': 'POST', 'connectionType': 'REST', 'status': 'ENABLED', 'headers': {},
                 'requestTransformationType': 'JSONTOJSON', 'requestTemplate': '', 'requestInput': '{}', 'idealRequestOutput': '',
-                'responseTransformationType': None, 'responseTemplate': None, 'requireValidation': False, 'downstreamName': 'Partner-aggregator',
+                'responseTransformationType': None, 'responseTemplate': None, 'responsePayload': None, 'responseIdealResponse': None, 'requireValidation': False, 'downstreamName': 'Partner-aggregator',
                 'serviceNames': [], 'namespace': 'Biller', 'application': [], 'connectionDetails': {}, 'reason': 'Created with Biller AI', 'version': '1.0'}
     return {'code': ident, 'name': '', 'categoryCode': '', 'routeId': '', 'formMappings': [], 'apiMappings': [], 'displayOrder': {}, 'acceptsAdhoc': False, 'catalogSupported': False,
             'childFlag': False, 'sendForApproval': False, 'dualPartnerFlag': False, 'customFlowSeqFlag': False, 'preCustomSeqApiFlag': False, 'popular': False,
@@ -160,8 +160,18 @@ def advice(kind, before, body):
 
 def draft_create(kind, opco, body):
     body = records.hide(body)
-    return {'action': 'create', 'kind': kind, 'opco': opco, 'params': {'id': body.get(KEY[kind]) or body.get('name') or '', 'routeId': body.get('routeId') or ''}, 'body': body,
-            'changes': [], 'fingerprint': '', 'missing': problems_in(kind, body, opco), 'warnings': advice(kind, None, body)}
+    return _tested(kind, body, {'action': 'create', 'kind': kind, 'opco': opco, 'params': {'id': body.get(KEY[kind]) or body.get('name') or '', 'routeId': body.get('routeId') or ''}, 'body': body,
+                                'changes': [], 'fingerprint': '', 'missing': problems_in(kind, body, opco), 'warnings': advice(kind, None, body)})
+
+
+def _tested(kind, body, draft):
+    """Templates are rendered with their own samples before anyone confirms them."""
+    if kind == 'template':
+        draft['tests'] = sculpt.test(body)
+        failing = [t['side'] for t in draft['tests'] if t['status'] in ('failed', 'different')]
+        if failing:
+            draft['warnings'] = [*draft['warnings'], f"The {' and '.join(failing)} template{'s do' if len(failing) > 1 else ' does'} not pass {'their' if len(failing) > 1 else 'its'} test. You can still save, but check it first."]
+    return draft
 
 
 def draft_update(kind, opco, params, body):
@@ -185,8 +195,8 @@ def draft_update(kind, opco, params, body):
     kept = shown
     for path in hidden:
         kept = records.put(kept, path, records.get(wanted, path))
-    return {'action': 'update', 'kind': kind, 'opco': opco, 'params': params, 'body': kept, 'changes': changes, 'fingerprint': records.fingerprint(live),
-            'missing': problems_in(kind, wanted, opco) if kind != 'passthrough' else [], 'warnings': advice(kind, live, wanted)}
+    return _tested(kind, wanted, {'action': 'update', 'kind': kind, 'opco': opco, 'params': params, 'body': kept, 'changes': changes, 'fingerprint': records.fingerprint(live),
+                                  'missing': problems_in(kind, wanted, opco) if kind != 'passthrough' else [], 'warnings': advice(kind, live, wanted)})
 
 
 def copy_of(kind, record, opco, ident):
