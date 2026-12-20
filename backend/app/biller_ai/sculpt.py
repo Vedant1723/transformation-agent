@@ -1,0 +1,190 @@
+"""Sculpt templates and the transformation agent: test a template with its own samples, and turn a transformation into template fields."""
+import json
+import re
+
+import httpx
+
+from app.biller_ai import records
+from app.transformations.json_validation import strict_json
+from app.transformations.payload_generator import generate_payload
+from app.transformations import template_tools
+from app.transformations.runtime_client import FreeMarkerRuntimeClient
+from app.transformations.workbench import leaves, normalize, path_name, xml_root
+
+# Field names of one side of a Sculpt template: template, sample input, expected output, transformation type.
+SIDES = {
+    'request': ('requestTemplate', 'requestInput', 'idealRequestOutput', 'requestTransformationType'),
+    'response': ('responseTemplate', 'responsePayload', 'responseIdealResponse', 'responseTransformationType'),
+}
+FORMATS = ('JSON', 'XML', 'ISO')
+NOT_CONTENT = re.compile(r'<#--[\s\S]*?-->|<#(?:assign|setting|import|include)\b[^>]*>|\s+')
+
+
+def formats(kind):
+    """JSONTOXML becomes ('JSON', 'XML'). Anything unknown is read as JSON to JSON."""
+    match = re.fullmatch(r'(JSON|XML|ISO)TO(JSON|XML|ISO)', str(kind or '').upper())
+    return (match[1], match[2]) if match else ('JSON', 'JSON')
+
+
+def kind_of(source, target):
+    return f'{source}TO{target}'
+
+
+def _text(value):
+    if value is None:
+        return ''
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
+
+
+def sides(record):
+    """The sides of a template that hold a template, with their samples."""
+    found = []
+    for side, (template, sample, ideal, kind) in SIDES.items():
+        text = _text(record.get(template))
+        if not text.strip():
+            continue
+        source, target = formats(record.get(kind))
+        found.append({'side': side, 'template': text, 'source': _text(record.get(sample)), 'expected': _text(record.get(ideal)),
+                      'sourceFormat': source, 'targetFormat': target, 'type': record.get(kind) or kind_of(source, target)})
+    return found
+
+
+def fields(side, part):
+    """Template fields for one side of a transformation."""
+    template, sample, ideal, kind = SIDES[side]
+    return {template: part['template'], sample: part.get('source') or '', ideal: part.get('target') or '',
+            kind: kind_of(part.get('sourceFormat') or 'JSON', part.get('targetFormat') or 'JSON')}
+
+
+def _parse(text, fmt):
+    """A sample as the renderer takes it: JSON and ISO as objects, XML as text."""
+    if fmt == 'XML':
+        xml_root(text)
+        return text
+    return normalize(text, fmt)
+
+
+def _empty(text, fmt):
+    return not text.strip() or (fmt != 'XML' and text.strip() in ('{}', '[]', 'null'))
+
+
+def _differences(output, expected, fmt):
+    """Field paths that differ, or the first line that differs for text that is not structured."""
+    try:
+        found = records.diff(normalize(expected, fmt), normalize(output, fmt))
+        return [c['path'] or '(whole output)' for c in found]
+    except (ValueError, TypeError, KeyError):
+        a, b = [line.strip() for line in expected.strip().splitlines()], [line.strip() for line in output.strip().splitlines()]
+        if a == b:
+            return []
+        line = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+        return [f'line {line + 1}']
+
+
+def test_side(part):
+    """Render one side with its saved sample and compare the result with the saved expected output."""
+    side, template, source_format, target_format = part['side'], part['template'], part['sourceFormat'], part['targetFormat']
+    result = {'side': side, 'type': part['type'], 'status': 'untested', 'note': '', 'error': '', 'input': part['source'], 'output': '', 'expected': part['expected'], 'differences': []}
+    if not NOT_CONTENT.sub('', template):
+        result['note'] = 'The template only sets up variables, so it sends no body. There is nothing to test.'
+        return result
+    sample = part['source']
+    if _empty(sample, source_format):
+        try:
+            made = generate_payload(template, source_format, side.upper())['input_payload']
+            # A request sample comes wrapped as Sculpt receives it; the renderer adds that wrapper itself.
+            made = made.get('inputRequest', made) if isinstance(made, dict) else made
+            sample = made if isinstance(made, str) else json.dumps(made, ensure_ascii=False, indent=2)
+            result['input'], result['note'] = sample, 'No sample is saved with this template, so I made one from the fields it reads.'
+        except (ValueError, KeyError, TypeError) as exc:
+            if re.search(r'\$\{|<#(?:list|if)\b', template):
+                result['note'] = f'No sample is saved with this template, and I could not make one: {exc}'
+                return result
+            # It reads nothing from the input, so any input will do.
+            sample = '<root/>' if source_format == 'XML' else '{}'
+            result['input'] = sample
+    try:
+        payload = _parse(sample, source_format)
+    except (ValueError, TypeError) as exc:
+        result.update(status='failed', error=f'The saved sample is not valid {source_format}: {exc}')
+        return result
+    try:
+        rendered = FreeMarkerRuntimeClient().execute(template, payload, side.upper(), source_format=source_format, target_format=target_format)
+    except (httpx.HTTPError, ValueError) as exc:
+        result['note'] = (result['note'] + ' ' if result['note'] else '') + f'The template could not be tested, because the renderer is not available ({type(exc).__name__}).'
+        return result
+    if not rendered.get('success'):
+        result.update(status='failed', error=str(rendered.get('validation_message') or rendered.get('error') or 'The renderer rejected the template.'))
+        return result
+    output = rendered.get('output', '')
+    result['output'] = output
+    try:
+        if target_format == 'JSON':
+            strict_json(output)
+        elif target_format == 'XML':
+            xml_root(output)
+        else:
+            normalize(output, 'ISO')
+    except (ValueError, TypeError) as exc:
+        result.update(status='failed', error=f'The output is not valid {target_format}: {exc}')
+        return result
+    if part['expected'].strip() and sample == part['source']:
+        result['differences'] = _differences(output, part['expected'], target_format)
+        result['status'] = 'different' if result['differences'] else 'passed'
+        if not result['differences']:
+            result['note'] = (result['note'] + ' ' if result['note'] else '') + 'The output matches the expected output saved with the template.'
+    else:
+        result['status'] = 'passed'
+        if not result['note']:
+            result['note'] = 'It renders valid output. No expected output is saved, so check the values yourself.'
+    return result
+
+
+def test(record):
+    """Test every side of a template. Never raises for a bad template; it reports it."""
+    if not isinstance(record, dict):
+        return []
+    return [test_side(part) for part in sides(record)]
+
+
+def summary(tests):
+    """One sentence for a reply."""
+    if not tests:
+        return 'It has no request or response template to test.'
+    words = {'passed': 'works', 'different': 'renders, but not as expected', 'failed': 'fails', 'untested': 'was not tested'}
+    return ' '.join(f"The {t['side']} template {words[t['status']]}." for t in tests)
+
+
+def _fields(text, fmt):
+    try:
+        value = normalize(text, fmt)
+    except (ValueError, TypeError, KeyError):
+        return []
+    return list(dict.fromkeys(re.sub(r'\.\d+(?=\.|$)', '', path_name(path)) for path, _ in leaves(value) if path))
+
+
+def _source_name(reference, fields):
+    """body.request.msisdn is the sample field msisdn."""
+    name = re.sub(r'^body\.(?:request\.)?', '', reference).replace('[', '.').replace(']', '').replace('"', '').replace("'", '')
+    return next((f for f in fields if f == name or f.endswith('.' + name)), name)
+
+
+def workbench(record):
+    """Each side of a template ready for the transformation workbench: samples, what the template maps, and its test."""
+    tests = {t['side']: t for t in test(record)}
+    opened = []
+    for part in sides(record):
+        result = tests[part['side']]
+        source = result['input'] or part['source']
+        target = part['expected'] or (result['output'] if result['status'] in ('passed', 'different') else '')
+        source_fields, target_fields = _fields(source, part['sourceFormat']), _fields(target, part['targetFormat'])
+        rows, seen = [], set()
+        for found in template_tools.inspect(part['template'])['mappings']:
+            if found['target'].startswith('(') or found['target'] in seen:
+                continue
+            seen.add(found['target'])
+            target_name = next((f for f in target_fields if f == found['target'] or f.endswith('.' + found['target'])), found['target'])
+            rows.append({'target_field': target_name, 'source_field': _source_name(found['sources'][0], source_fields) if found['sources'] else '',
+                         'confidence': 1, 'reason': 'In the live template' if found['sources'] else 'A value the template works out'})
+        opened.append({**part, 'source': source, 'target': target, 'rows': rows, 'sourceFields': source_fields, 'targetFields': target_fields, 'test': result})
+    return opened

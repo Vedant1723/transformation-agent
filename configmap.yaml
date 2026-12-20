@@ -10,6 +10,9 @@ data:
   INGRESS_SERVICE_ID: "REPLACE_SERVICE_ID"
   INGRESS_SHARED_SUBJECT: "transformation-service"
   LOG_LEVEL: "INFO"
+  # masked: field names only. full: real values and runnable curl commands, for UAT only. off: results only.
+  LOG_PAYLOADS: "masked"
+  LOG_FORMAT: "json"
   CORS_ORIGINS: "https://REPLACE_APPROVED_FRONTEND"
   # DATABASE_URL and JAVA_RUNTIME_BEARER_TOKEN belong in a Secret: see secret.example.yaml.
   JAVA_RUNTIME_URL: "http://REPLACE_JAVA_SERVICE:8080"
@@ -17,6 +20,30 @@ data:
   JAVA_RUNTIME_REQUEST_PATH: "/sculpt/template/validate/v3"
   JAVA_RUNTIME_RESPONSE_PATH: "/sculpt/template/validate/v2"
   JAVA_RUNTIME_TIMEOUT_SECONDS: "10"
+  # false skips the certificate check for the Java service. Short UAT tests only: prefer SSL_CERT_FILE with your CA.
+  JAVA_RUNTIME_TLS_VERIFY: "true"
+  # Biller AI, from the Biller Onboarding Collection. {opco} becomes the lower-case country code, such as tz.
+  # Token and x-channel-name come from the settings above. See docs/BILLER_AI.md.
+  ESB_BASE_URL: "https://apps.{opco}.uat.esb.k8s.africa.airtel.itm"
+  ESB_PATH_BILLER_LIST: "/abps/billers"
+  ESB_PATH_BILLER_CATEGORIES: "/arch-in/web/abps/biller-categories"
+  ESB_PATH_BILLER_GET: "/abps/billers/{code}"
+  ESB_PATH_BILLER_CREATE: "/arch-in/web/abps/api/v2/billers"
+  ESB_PATH_BILLER_UPDATE: "/arch-in/web/abps/api/v2/billers/{code}"
+  ESB_PATH_ROUTE_GET: "/arch/api/v1/gateway/route-urls"
+  ESB_PATH_ROUTE_CREATE: "/archway/arch/api/v2/gateway/route"
+  ESB_PATH_ROUTE_UPDATE: "/arch/api/v1/gateway/route-update"
+  ESB_PATH_PASSTHROUGH_GET: "/arch/api/v2/passthrough/urls-routeId"
+  ESB_PATH_PASSTHROUGH_CREATE: "/arch/api/v2/passthrough/url"
+  ESB_PATH_PASSTHROUGH_UPDATE: "/arch/api/v2/passthrough/updateurl/{id}"
+  ESB_PATH_TEMPLATE_GET: "/sculpt/v1/template"
+  ESB_PATH_TEMPLATE_CREATE: "/arch-in/web/sculpt/v1/create-template"
+  ESB_PATH_TEMPLATE_UPDATE: "/arch-in/web/sculpt/v1/update-template"
+  # New routes listen on this path followed by their ID.
+  ESB_ROUTE_PREFIX: "/arch/web"
+  ESB_SERVICE_ID: "integration_controlroom_web"
+  # Read-only until reads work on UAT. Set to "true" to allow confirmed changes.
+  ESB_ALLOW_WRITES: "false"
   FEEDBACK_AUTO_TRAIN: "false"
   FEEDBACK_TRAIN_STEPS: "50"
   TRAINING_OPERATOR_IDS: ""

@@ -6,7 +6,7 @@ from app.database.session import engine
 from app.transformations.local_model import status
 
 
-@_log_traced('app.services.readiness.readiness', level=20)
+@_log_traced('app.services.readiness.readiness', level=10)
 def readiness():
     checks = {'database': False, 'schema': False}
     try:

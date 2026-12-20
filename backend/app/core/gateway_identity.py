@@ -1,10 +1,12 @@
 """Trusted gateway bridge; not an end-user login or token issuer."""
 from app.core.observability import traced as _log_traced, exception_event as _log_exception
+import logging
 import os
 import secrets
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from app.core import activity
 from app.database.session import get_db
 from app.models.user import UserModel
 
@@ -21,6 +23,7 @@ def gateway_user(request: Request, db: Session = Depends(get_db)):
                 raise HTTPException(503, 'Ingress integration is not configured.')
             values = request.headers.getlist(header)
             if len(values) != 1 or values[0] != expected:
+                activity.step('auth.refused', f"Header {header} is {'missing' if not values else 'sent more than once' if len(values) > 1 else 'not the value in ' + setting}", logging.WARNING)
                 raise HTTPException(403, 'Expected ingress metadata required.')
         subject = os.getenv('INGRESS_SHARED_SUBJECT', '')
         if not subject:

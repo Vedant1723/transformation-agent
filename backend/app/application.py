@@ -1,4 +1,5 @@
 """Application composition; no transformation business logic belongs here."""
+import logging
 import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -8,22 +9,34 @@ from app.core.runtime_settings import RuntimeSettings
 
 def create_application() -> FastAPI:
     from app.core.observability import configure_logging, RequestLoggingMiddleware
+    from app.core.activity import payload_mode, step
     configure_logging()
+    payload_mode()
     # A standalone deployment never issues or accepts local login tokens.
     os.environ.setdefault('AUTH_MODE', 'gateway')
     validate_environment()
-    RuntimeSettings.from_environment()
+    runtime = RuntimeSettings.from_environment()
+    step('app.started', f"Starting: {os.environ['AUTH_MODE']} sign-in, templates rendered by {runtime.protocol} at {runtime.base_url}, "
+         f"{'token set' if runtime.bearer_token else 'no token set'}, payload logging {payload_mode()}")
+    if not runtime.tls_verify:
+        step('app.tls_verify_off', 'The certificate of the Java service is NOT checked, so its token and payloads could be intercepted. '
+             'Set JAVA_RUNTIME_TLS_VERIFY=true and SSL_CERT_FILE before production.', logging.WARNING)
+    if payload_mode() == 'full':
+        step('app.payload_logging', 'Payloads are logged with real customer values. Use LOG_PAYLOADS=masked in production.', logging.WARNING)
     # Validate configuration before importing database-dependent controllers.
     from app.api.contract_v2 import create_contract_app
     from app.api.transformation_handoff import router
+    from app.biller_ai import config as biller_ai
+    from app.biller_ai.api import router as biller_ai_router
+    biller_ai.validate()
 
     application = FastAPI(title='Transformation Agent', version='2.0.0')
     origins = [value.strip() for value in os.getenv('CORS_ORIGINS', '').split(',') if value.strip()]
     if origins:
         application.add_middleware(CORSMiddleware, allow_origins=origins,
                                    allow_credentials=True, allow_methods=['GET', 'POST'],
-                                   allow_headers=['Content-Type', 'X-Authenticated-User', 'X-Gateway-Key', 'x-channel-name', 'x-service-id'])
-    integration_api = create_contract_app([router])
+                                   allow_headers=['Content-Type', 'X-Authenticated-User', 'X-Gateway-Key', 'x-channel-name', 'x-service-id', 'x-auuid'])
+    integration_api = create_contract_app([router, biller_ai_router])
     application.state.integration_api = integration_api
     application.mount('/api/v2', integration_api)
 

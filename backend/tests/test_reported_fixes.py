@@ -74,7 +74,7 @@ def test_stop_message_requires_the_template_own_message():
 def test_sculpt_rejection_is_typed(monkeypatch):
     monkeypatch.setattr(httpx, 'post', lambda url, **k: httpx.Response(200, request=httpx.Request('POST', url),
                         json={'st': False, 'validationError': 'amount required'}))
-    runtime = FreeMarkerRuntimeClient(settings=RuntimeSettings(protocol='sculpt', base_url='https://example.test'))
+    runtime = FreeMarkerRuntimeClient(settings=RuntimeSettings(protocol='sculpt', request_path='/sculpt/template/validate/v3', response_path='/sculpt/template/validate/v2', base_url='https://example.test'))
     result = runtime.execute('<#stop "amount required">', {})
     assert result['success'] is False
     assert (result['error_kind'], result['validation_message']) == ('validation_stop', 'amount required')
@@ -87,8 +87,13 @@ def test_logged_route(monkeypatch, path, route):
     stream = io.StringIO()
     handler = logging.StreamHandler(stream)
     handler.setFormatter(obs.JsonFormatter())
+    # Successful health checks are logged at DEBUG only.
+    monkeypatch.setenv('LOG_LEVEL', 'DEBUG')
     monkeypatch.setattr(obs.logger, 'handlers', [handler])
+    obs.configure_logging()
     TestClient(app).get(CONTEXT_PATH + path)
+    monkeypatch.undo()
+    obs.configure_logging()
     rows = [json.loads(line) for line in stream.getvalue().splitlines()]
     assert {row['route'] for row in rows if row['event'].startswith('request.')} == {route}
 

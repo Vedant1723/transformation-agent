@@ -1,12 +1,14 @@
 from app.core.observability import traced as _log_traced, exception_event as _log_exception
 import json
 import hashlib
+import logging
 from datetime import datetime, timezone
 
 import httpx
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from app.core import activity
 from app.models.user import UserModel
 from app.control_room.postgres_repository import PostgresControlRoomRepository
 from app.control_room.service import ControlRoomService
@@ -26,7 +28,7 @@ from app.transformations.template_corrections import correct_bare_references
 
 
 
-@_log_traced('app.services.transformations.test_template', level=20)
+@_log_traced('app.services.transformations.test_template', level=10)
 def test_template(request: TransformationTestRequest,
                   current_user: UserModel, db: Session):
     """Return failed-test evidence as data; unavailable infrastructure stays an HTTP error."""
@@ -70,6 +72,13 @@ def test_template(request: TransformationTestRequest,
         # XML parsers expose their own syntax exceptions.
         _log_exception('app.services.transformations:58', handled=True)
         error = str(exc)
+    if stage == 'passed':
+        activity.step('template.tested', f'Test passed: the output is valid {request.target_format}', passed=True, stage=stage)
+    else:
+        activity.step('template.tested', 'Test did not pass: ' + {'input': 'the input could not be read', 'runtime': 'the template did not render',
+                      'output': f'the output is not valid {request.target_format}'}[stage], logging.WARNING, passed=False, stage=stage,
+                      # The renderer's own error is already in its log line.
+                      error=activity.reason(error) if stage != 'runtime' else None)
     data = {'passed': stage == 'passed', 'stage': stage, 'error': error, 'output': output,
             'suggestions': suggest(request.template, request.input_payload, request.source_format, request.target_format, error, request.direction, request.additionalProperties, request.headers) if error and stage in ('runtime','output') else [],
             'findings': findings(request.template,error,stage) if error else [],
@@ -85,7 +94,7 @@ def test_template(request: TransformationTestRequest,
     return {'success': True, 'data': data}
 
 
-@_log_traced('app.services.transformations.existing_template_tools', level=20)
+@_log_traced('app.services.transformations.existing_template_tools', level=10)
 def existing_template_tools(request: TemplateToolsRequest,
                             current_user: UserModel, db: Session):
     try:
@@ -135,7 +144,7 @@ def learning_feedback(item_id: int, request: TransformationFeedbackRequest,
     return {'success': True, 'message': 'Feedback saved. Rejected scenarios are excluded from reuse.'}
 
 
-@_log_traced('app.services.transformations.pattern_key', level=20)
+@_log_traced('app.services.transformations.pattern_key', level=10)
 def pattern_key(request):
     shape = [request.direction, request.source.format, request.target.format]
     for payload in (request.source, request.target):
@@ -146,7 +155,7 @@ def pattern_key(request):
     return 'workbench:' + hashlib.sha256(json.dumps(shape).encode()).hexdigest()
 
 
-@_log_traced('app.services.transformations.memory_context', level=20)
+@_log_traced('app.services.transformations.memory_context', level=10)
 def memory_context(request):
     return {'direction':request.direction.upper(), 'source_format':request.source.format.upper(),
             'target_format':request.target.format.upper(),
@@ -156,7 +165,7 @@ def memory_context(request):
                 for path,_ in leaves(normalize(request.target.payload,request.target.format))})}
 
 
-@_log_traced('app.services.transformations.select_memory', level=20)
+@_log_traced('app.services.transformations.select_memory', level=10)
 def select_memory(db, user_id, request):
     context, key = memory_context(request), pattern_key(request)
     rows = db.query(KnowledgeItemModel).filter_by(user_id=user_id,source='user-feedback',
@@ -177,7 +186,7 @@ def select_memory(db, user_id, request):
 SIMILAR_TARGETS = 0.5
 
 
-@_log_traced('app.services.transformations.select_similar', level=20)
+@_log_traced('app.services.transformations.select_similar', level=10)
 def select_similar(db, user_id, request):
     """Closest approved scenario with the same direction and formats, or None."""
     context = memory_context(request)
@@ -208,7 +217,7 @@ def merge_validations(remembered, explicit):
     return list(merged.values())
 
 
-@_log_traced('app.services.transformations.apply_learning', level=20)
+@_log_traced('app.services.transformations.apply_learning', level=10)
 def apply_learning(request, user_id, db):
     """Return the request with remembered rules, learned mappings and reuse details."""
     result = {'match': 'none', 'pattern_id': None, 'warnings': [],
@@ -276,7 +285,7 @@ def confirm_pattern(request: TransformationChatRequest,
     return {'success': True, 'message': 'Confirmed mappings and validation rules saved for this direction and payload shape.'}
 
 
-@_log_traced('app.services.transformations.save_run', level=20)
+@_log_traced('app.services.transformations.save_run', level=10)
 def save_run(db, user, event, message, data):
     return ControlRoomService(PostgresControlRoomRepository(db)).record_turn(
         user_id=user.id, message=message, agent_name='Transformation Agent',
@@ -285,7 +294,7 @@ def save_run(db, user, event, message, data):
     )
 
 
-@_log_traced('app.services.transformations.compose', level=20)
+@_log_traced('app.services.transformations.compose', level=10)
 def compose(request: TransformationChatRequest, current_user: UserModel, db: Session):
     """Generate with everything learned so far. Returns the effective request and the result."""
     repository = PostgresKnowledgeRepository(db)
@@ -316,6 +325,14 @@ def compose(request: TransformationChatRequest, current_user: UserModel, db: Ses
     except Exception as exc:
         _log_exception('app.services.transformations:207', handled=True)
         raise HTTPException(422, f'Could not parse the payload: {exc}') from exc
+    count = len(data['mappings'])
+    unmapped = len(data['unmapped_fields'])
+    activity.step('template.generated', f"Built a {request.source.format} to {request.target.format} {request.direction.lower()} template: "
+                  f"{count - unmapped} of {count} fields mapped, {data['learned_mapping_count']} from approvals, {data['model_mapping_count']} by the field model, "
+                  f"{len(data['validations'])} checks, {len(data['conditions'])} conditions",
+                  learned_match=learning['match'], mappings=activity.mapping_list(data['mappings']))
+    if unmapped:
+        activity.step('template.unmapped', f"No source found for: {', '.join(data['unmapped_fields'])}", logging.WARNING)
     return request, data
 
 
@@ -324,7 +341,7 @@ def preview(request: TransformationChatRequest, current_user: UserModel, db: Ses
     return compose(request, current_user, db)[1]
 
 
-@_log_traced('app.services.transformations.transformation_chat', level=20)
+@_log_traced('app.services.transformations.transformation_chat', level=10)
 def transformation_chat(request: TransformationChatRequest,
                         current_user: UserModel,
                         db: Session):
@@ -347,7 +364,7 @@ def transformation_chat(request: TransformationChatRequest,
             'data': data, 'conversation_id': conversation.id}
 
 
-@_log_traced('app.services.transformations.execute_approved_transformation', level=20)
+@_log_traced('app.services.transformations.execute_approved_transformation', level=10)
 def execute_approved_transformation(request: TransformationExecuteRequest,
                                    current_user: UserModel,
                                    db: Session):

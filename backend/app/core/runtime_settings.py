@@ -16,6 +16,7 @@ class RuntimeSettings:
     health_path: str = '/health'
     timeout_seconds: float = 10.0
     bearer_token: str = field(default='', repr=False)
+    tls_verify: bool = True
 
     def __post_init__(self):
         if self.protocol not in ('legacy', 'sculpt'):
@@ -38,7 +39,11 @@ class RuntimeSettings:
             timeout = float(env.get('JAVA_RUNTIME_TIMEOUT_SECONDS', '10'))
         except (ValueError, TypeError):
             raise ValueError('JAVA_RUNTIME_TIMEOUT_SECONDS must be numeric.') from None
+        verify = env.get('JAVA_RUNTIME_TLS_VERIFY', 'true').strip().lower()
+        if verify not in ('true', 'false'):
+            raise ValueError('JAVA_RUNTIME_TLS_VERIFY must be true or false.')
         return cls(
+            tls_verify=verify == 'true',
             protocol=env.get('JAVA_RUNTIME_PROTOCOL', 'legacy'),
             request_path=env.get('JAVA_RUNTIME_REQUEST_PATH', '/sculpt/template/validate/v3'),
             response_path=env.get('JAVA_RUNTIME_RESPONSE_PATH', '/sculpt/template/validate/v2'),

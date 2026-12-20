@@ -1,4 +1,4 @@
-"""Structured, payload-free operational logging to stderr."""
+"""Structured operational logging to stderr. Payload content only enters through app.core.activity."""
 import contextvars
 import functools
 import inspect
@@ -9,6 +9,8 @@ import sys
 import time
 from datetime import datetime, timezone
 from uuid import uuid4
+
+from app.core import person
 
 correlation_id = contextvars.ContextVar('correlation_id', default='')
 logger = logging.getLogger('transformation_agent')
@@ -22,13 +24,38 @@ class JsonFormatter(logging.Formatter):
             **getattr(record, 'safe_fields', {})}, ensure_ascii=True)
 
 
+class TextFormatter(logging.Formatter):
+    """One readable line per step, for a terminal. Set LOG_FORMAT=text."""
+    details = ('curl', 'body', 'output', 'error', 'hint', 'mappings')
+
+    def format(self, record):
+        fields = dict(getattr(record, 'safe_fields', {}))
+        name = record.getMessage()
+        message = fields.pop('message', None) or ' '.join(str(part) for part in (name, fields.get('operation'), fields.get('exception_type')) if part)
+        if fields.get('frames'):
+            last = fields['frames'][-1]
+            message += f" at {last['file']}:{last['line']}"
+        where = correlation_id.get() or os.getenv('TRANSFORMATION_TRACE_ID', '')
+        # A payload must not be able to fake a log line, so continuation lines are indented.
+        lines = [f"{datetime.now():%H:%M:%S} {record.levelname:<7} [{where[:8] or '-'}] " + ' '.join(message.split())]
+        for key in self.details:
+            if fields.get(key):
+                value = fields[key]
+                for line in (value if isinstance(value, list) else [f'{key}: {value}']):
+                    lines.append('         ' + '\n           '.join(str(line).splitlines()))
+        return '\n'.join(lines)
+
+
 def configure_logging():
     level = os.getenv('LOG_LEVEL', 'INFO').upper()
     if level not in ('DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'):
         raise ValueError('LOG_LEVEL must be DEBUG, INFO, WARNING, ERROR or CRITICAL.')
+    style = os.getenv('LOG_FORMAT', 'json').strip().lower()
+    if style not in ('json', 'text'):
+        raise ValueError('LOG_FORMAT must be json or text.')
     if not logger.handlers:
         handler = logging.StreamHandler(sys.stderr)
-        handler.setFormatter(JsonFormatter())
+        handler.setFormatter(TextFormatter() if style == 'text' else JsonFormatter())
         logger.addHandler(handler)
     logger.setLevel(level)
     logger.propagate = False
@@ -37,7 +64,7 @@ def configure_logging():
 def event(name, level=logging.INFO, **fields):
     # Never accept payloads, arbitrary objects, exception messages or credentials.
     allowed = {'operation', 'duration_ms', 'status_code', 'method', 'route', 'exception_type',
-               'frames', 'job_id', 'passed', 'stage', 'steps', 'outcome'}
+               'frames', 'job_id', 'message', 'passed', 'stage', 'steps', 'outcome'}
     logger.log(level, name, extra={'safe_fields': {k: v for k, v in fields.items() if k in allowed}})
 
 
@@ -123,10 +150,17 @@ class RequestLoggingMiddleware:
         # Do not log arbitrary paths or query strings: either may contain secrets.
         known = {'/health', '/ready', '/api/v2/health', '/api/v2/docs', '/api/v2/openapi.json'}
         known.update('/api/v2/transformations/' + action for action in ('mapping-fields', 'generate', 'test', 'tools', 'feedback', 'model', 'documents', 'presets', 'onboard'))
+        known.update('/api/v2/biller-ai/' + action for action in ('status', 'ask', 'read', 'new', 'draft', 'apply', 'history'))
         # Mounted applications receive the full path; compare without the context path.
         path = scope.get('path', '').removeprefix(scope.get('root_path', ''))
         route = path if path in known else 'unmatched'
-        event('request.started', method=scope['method'], route=route)
+        # Kubernetes probes call these every few seconds; show them only when they fail.
+        probe = route in ('/health', '/ready', '/api/v2/health')
+        shown = scope.get('root_path', '') + route if route != 'unmatched' else 'an unknown path'
+        # Which person used the UI, checked so that a header cannot write anything else into the log.
+        auuid = person.clean(dict(scope.get('headers', [])).get(b'x-auuid', b'').decode('latin-1'))
+        event('request.started', logging.DEBUG if probe else logging.INFO, method=scope['method'], route=route,
+              message=f"Received {scope['method']} {shown}" + (f" from {auuid}" if auuid else ''))
 
         async def wrapped_send(message):
             nonlocal status
@@ -141,8 +175,9 @@ class RequestLoggingMiddleware:
             exception_event('http.request', exc)
             raise
         finally:
-            event('request.completed', logging.ERROR if status >= 500 else logging.WARNING if status >= 400 else logging.INFO,
+            event('request.completed', logging.ERROR if status >= 500 else logging.WARNING if status >= 400 else logging.DEBUG if probe else logging.INFO,
                   method=scope['method'], route=route, status_code=status,
+                  message=f"Answered {scope['method']} {shown} with {status} in {round((time.monotonic()-started)*1000)} ms",
                   duration_ms=round((time.monotonic()-started)*1000, 2))
             correlation_id.reset(token)
 

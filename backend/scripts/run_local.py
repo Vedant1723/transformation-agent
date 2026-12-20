@@ -22,6 +22,9 @@ def main():
         with config_file.open('x',encoding='utf-8') as handle:
             json.dump({'gateway_key':secrets.token_urlsafe(48),'subject':'standalone_local','port':8020},handle)
     config=json.loads(config_file.read_text(encoding='utf-8'))
+    # Readable on one computer, with the full Sculpt call. Set LOG_PAYLOADS=masked for real customer data.
+    os.environ.setdefault('LOG_FORMAT','text')
+    os.environ.setdefault('LOG_PAYLOADS','full')
     os.environ.update(APP_ENV='production',AUTH_MODE='gateway',
         DATABASE_URL='sqlite:///'+str(private/'local.sqlite'),
         GATEWAY_SHARED_SECRET=config['gateway_key'],CORS_ORIGINS='http://127.0.0.1:8020')

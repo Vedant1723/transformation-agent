@@ -34,3 +34,10 @@ remain blocked until typed validation-rejection behavior is verified.
 Use app.main:app, not the limited anonymous preview. Keep legacy protocol only
 for the original local renderer. No calls to the organisation service were made
 during mocked contract tests. Rotate any bearer token pasted into chat.
+
+## HTTPS certificates
+
+If the log says the certificate was not accepted, mount your CA certificates as a PEM file and set `SSL_CERT_FILE` to its path.
+
+`JAVA_RUNTIME_TLS_VERIFY=false` skips the check for calls to the Java service only, and logs a warning at startup. Anyone able to
+intercept the traffic could then read the token and payloads, so use it for short UAT tests, never in production.
