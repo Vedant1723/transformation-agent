@@ -97,3 +97,10 @@ def test_payer_never_maps_from_payee(client):
                                               'target': {'payer': {'name': '', 'mobileNumber': ''}, 'amount': ''}}).json()['data']
     rows = {r['target_field']: r['source_field'] for r in made['mappings']}
     assert not rows['payer.name'].startswith('payee') and rows['payer.mobileNumber'] == 'payer.account.details.msisdn'
+
+
+def test_lookup_reference_fills_the_partners_account(client):
+    made = client.post(API + 'generate', json={'direction': 'REQUEST', 'type': 'JSONTOJSON', 'source': LOOKUP,
+                                              'target': {'meterNumber': '', 'mobile': ''}}).json()['data']
+    rows = {r['target_field']: r['source_field'] for r in made['mappings']}
+    assert rows == {'meterNumber': 'customerReferenceNo', 'mobile': 'msisdn'}

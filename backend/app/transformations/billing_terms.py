@@ -8,7 +8,7 @@ from app.transformations.structure import local_name
 
 TERMS = {
     'our reference': 'transactionid txnid transactionreference transactionref txnreference txnref transactionnumber requestid requestreference paymentreference paymentid externaltransactionid externalid externalreference clientreference clienttransactionid merchantreference originalreference messageid traceid referencenumber referenceid reference ref',
-    'account': 'accountnumber accountno acctnumber acctno accountid accountreference customeraccount customeraccountnumber meternumber meterno customernumber customerno customerreference customerref consumernumber subscriberid subscribernumber smartcardnumber smartcard decodernumber contractnumber policynumber studentid studentnumber registrationnumber billnumber billreference invoicenumber controlnumber customerid customercode',
+    'account': 'accountnumber accountno acctnumber acctno accountid accountreference customeraccount customeraccountnumber customerreferenceno customerreferencenumber meternumber meterno customernumber customerno customerreference customerref consumernumber subscriberid subscribernumber smartcardnumber smartcard decodernumber contractnumber policynumber studentid studentnumber registrationnumber billnumber billreference invoicenumber controlnumber customerid customercode',
     'phone': 'msisdn mobilenumber mobileno mobile phonenumber phoneno phone customermsisdn payermsisdn customerphone payerphone payermobile contactnumber telephone',
     'amount': 'amount paymentamount paidamount amountpaid transactionamount txnamount totalamount amt',
     'amount due': 'amountdue dueamount outstandingbalance outstandingamount billamount totaldue balancedue invoiceamount outstanding balance',

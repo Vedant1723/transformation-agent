@@ -185,6 +185,12 @@ def test_similar_payload_reuse_renders_then_becomes_exact(client):
 def test_partner_document_to_tested_transformations(client, name):
     import base64
     path = Path(__file__).resolve().parents[2] / 'sample-data' / 'partner-documents' / name
+    # The demo documents were written for these demo formats; the built-in ones are the real contracts, which lack some fields.
+    for preset, sent, back in (('LookupDetails', {'transactionId': 'TXN1000000001', 'channel': 'USSD', 'billerCode': 'DEMO_BILLER', 'customer': {'msisdn': '254700000000', 'accountNumber': '1234567890'}},
+                                {'status': 'SUCCESS', 'code': '200', 'message': 'Success', 'customer': {'name': 'Demo Customer', 'accountNumber': '1234567890'}, 'amountDue': 100.5}),
+                               ('ProcessTxn', {'transactionId': 'TXN1000000001', 'channel': 'USSD', 'billerCode': 'DEMO_BILLER', 'customer': {'name': 'Demo Customer', 'msisdn': '254700000000', 'accountNumber': '1234567890'}, 'payment': {'amount': 100.5, 'currency': 'KES'}},
+                                {'status': 'SUCCESS', 'code': '200', 'message': 'Success', 'partnerReference': 'REF0001', 'token': ''})):
+        post(client, 'presets', {'id': preset, 'name': preset, 'request': sent, 'response': back, 'status': {'field': 'status', 'success': 'SUCCESS', 'failure': 'FAILED'}})
     document = post(client, 'documents', {'filename': name, 'content': base64.b64encode(path.read_bytes()).decode()})
     for item in document['operations']:
         data = post(client, 'onboard', {'preset': item['preset'], **{k: item[k] for k in ('request', 'response', 'errorResponse') if item[k]}})
