@@ -276,7 +276,11 @@ def rules_of(mappings, rows):
             continue
         if not row.get('required'):
             continue
-        add = lambda kind, value=None: rules.append({'field': source, 'type': kind, 'value': value, 'evidence': row['evidence']})
+        def add(kind, value=None):
+            # No quote, no rule: a field taken from a schema is quoted by its definition, its required list for "required".
+            evidence = (row.get('required_evidence') if kind == 'required' else None) or row.get('evidence')
+            if evidence:
+                rules.append({'field': source, 'type': kind, 'value': value, 'evidence': evidence})
         add('required')
         for kind in ('length', 'min_length', 'max_length', 'min', 'max'):
             if row.get(kind) is not None:

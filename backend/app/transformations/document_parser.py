@@ -559,6 +559,28 @@ def ocr_repair(text):
     return '\n'.join(lines)
 
 
+def quote_schema_fields(operations, raw):
+    """A contract's fields come from schemas, not table rows: their quote is the property's own definition."""
+    def plain(text):
+        return re.sub(r'\s+', ' ', text).strip()
+    cache = {}
+    def snippet(leaf):
+        if leaf not in cache:
+            name = re.escape(leaf)
+            found = re.search(r'"' + name + r'"\s*:\s*\{[^{}]{0,400}\}', raw) or re.search(r'(?m)^([ \t]*)' + name + r':[ \t]*\n(?:\1[ \t]+\S.*\n?){1,8}', raw)
+            needed = re.search(r'"required"\s*:\s*\[[^\]]{0,300}"' + name + r'"[^\]]{0,300}\]', raw) or \
+                re.search(r'(?m)^[ \t]*required:[ \t]*\n(?:[ \t]*-[ \t]*\S+\n){0,30}?[ \t]*-[ \t]*' + name + r'[ \t]*$', raw)
+            cache[leaf] = (plain(found[0])[:200] if found else None, plain(needed[0])[:200] if needed else None)
+        return cache[leaf]
+    for item in operations:
+        for side in ('request', 'response'):
+            for row in (item.get(side) or {}).get('fields') or []:
+                if not row.get('evidence'):
+                    leaf = row['name'].split('.')[-1]
+                    if leaf and leaf != '0':
+                        row['evidence'], row['required_evidence'] = snippet(leaf)
+
+
 def confirm_names(payload, documented):
     """OCR misreads letters: a key one character away from a documented field name is that field.
 
@@ -685,6 +707,9 @@ def from_openapi(data):
         fields = []
         payload = build(schema, fields) if schema else None
         example = (chosen or {}).get('example') or next((resolve(e).get('value') for e in ((chosen or {}).get('examples') or {}).values()), None)
+        # Swagger 2.0 keeps examples under the response, by content type, or on the schema itself.
+        examples = content.get('examples') if isinstance(content.get('examples'), dict) else {}
+        example = example or next((examples[m] for m in examples if 'json' in m), None) or (resolve(schema).get('example') if schema else None)
         payload = example if isinstance(example, dict) else payload
         return ({'format': 'JSON', 'payload': payload, 'page': None}, fields) if isinstance(payload, dict) and payload else (None, [])
     operations = []
@@ -695,6 +720,8 @@ def from_openapi(data):
             item = new_operation(str(spec.get('summary') or spec.get('operationId') or f'{method.upper()} {path}')[:90])
             item['text'] = [str(spec[k]) for k in ('summary', 'description') if spec.get(k)]
             server = next((s.get('url', '') for s in data.get('servers') or [] if isinstance(s, dict)), '')
+            if not server and data.get('host'):  # Swagger 2.0
+                server = f"{(data.get('schemes') or ['https'])[0]}://{data['host']}{data.get('basePath') or ''}"
             item['method'], item['url'] = method.upper(), server.rstrip('/') + path
             parameters = [resolve(p) for p in spec.get('parameters') or []]
             content = resolve(spec.get('requestBody')) or next((p for p in parameters if p.get('in') == 'body'), {})
@@ -748,6 +775,8 @@ def parse_document(filename, data):
             name = ''  # No document title: the first heading is already an API.
     from app.transformations.document_plan import redact_text  # Quotes are checked against the text with its secrets removed.
     operations = finish(operations)
+    if kind in ('json', 'yaml', 'yml') and operations:
+        quote_schema_fields(operations, redact_text(data.decode('utf-8-sig', errors='replace')))
     left_out = []
     if kind in ('json', 'yaml', 'yml', 'postman_collection'):
         text = data.decode('utf-8-sig', errors='replace')

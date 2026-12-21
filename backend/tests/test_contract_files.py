@@ -1,0 +1,70 @@
+"""API contract files: OpenAPI 3 and Swagger 2.0, with examples or with schemas only."""
+import base64
+import json
+
+from app.services.presets import built_in
+from app.transformations import document_plan
+from app.transformations.document_parser import parse_document
+from test_generation_acceptance import client  # noqa: F401
+
+SCHEMAS = {'EnquiryRequest': {'type': 'object', 'required': ['meterNo'], 'properties': {
+               'meterNo': {'type': 'string', 'maxLength': 11, 'description': 'Customer meter number'}, 'phone': {'type': 'string'}}},
+           'EnquiryResponse': {'type': 'object', 'properties': {'respCode': {'type': 'string'}, 'custName': {'type': 'string'},
+                                                                'items': {'type': 'array', 'items': {'$ref': '#/components/schemas/Item'}}}},
+           'Item': {'type': 'object', 'properties': {'code': {'type': 'string'}, 'qty': {'type': 'integer'}}}}
+DOES = 'Validates the meter number and returns the customer name and outstanding balance.'
+
+
+def openapi3():
+    return {'openapi': '3.0.1', 'info': {'title': 'K', 'version': '1'}, 'components': {'schemas': SCHEMAS}, 'paths': {'/enquiry': {'post': {
+        'summary': 'Bill Enquiry', 'description': DOES,
+        'requestBody': {'content': {'application/json': {'schema': {'$ref': '#/components/schemas/EnquiryRequest'}}}},
+        'responses': {'200': {'description': 'OK', 'content': {'application/json': {'schema': {'$ref': '#/components/schemas/EnquiryResponse'}}}}}}}}}
+
+
+def swagger2(examples=False):
+    definitions = json.loads(json.dumps(SCHEMAS).replace('#/components/schemas/', '#/definitions/'))
+    body = {'$ref': '#/definitions/EnquiryRequest'}
+    answer = {'description': 'OK', 'schema': {'$ref': '#/definitions/EnquiryResponse'}}
+    if examples:
+        body = {'type': 'object', 'example': {'meterNo': '04123456789', 'phone': '255700000111'}}
+        answer = {'description': 'OK', 'examples': {'application/json': {'respCode': '00', 'custName': 'Juma'}}}
+    return {'swagger': '2.0', 'info': {'title': 'K', 'version': '1'}, 'host': 'api.kilima.example', 'basePath': '/v1', 'schemes': ['https'],
+            'definitions': definitions, 'paths': {'/enquiry': {'post': {'summary': 'Bill Enquiry', 'description': DOES,
+                'parameters': [{'in': 'body', 'name': 'body', 'required': True, 'schema': body}], 'responses': {'200': answer}}}}}
+
+
+def read(spec):
+    return parse_document('contract.json', json.dumps(spec, indent=2).encode())
+
+
+def test_schema_only_contracts_are_read_and_their_rules_quoted():
+    for spec in (openapi3(), swagger2()):
+        document = read(spec)
+        [op] = document['operations']
+        assert op['request']['payload'] == {'meterNo': '', 'phone': ''}
+        assert op['response']['payload'] == {'respCode': '', 'custName': '', 'items': [{'code': '', 'qty': 0}]}
+        [planned] = document_plan.build(document, built_in())['operations']
+        rules = {(r['field'], r['type'], r['value']): r['evidence'] for r in planned['request_plan']['rules']}
+        assert rules[('customerReferenceNo', 'required', None)] == '"required": [ "meterNo" ]'
+        assert rules[('customerReferenceNo', 'max_length', 11)].startswith('"meterNo": { "type": "string", "maxLength": 11')
+
+
+def test_swagger2_examples_and_address():
+    [op] = read(swagger2(examples=True))['operations']
+    assert op['url'] == 'https://api.kilima.example/v1/enquiry'
+    assert op['request']['payload'] == {'meterNo': '04123456789', 'phone': '255700000111'}
+    assert op['response']['payload'] == {'respCode': '00', 'custName': 'Juma'}
+
+
+def test_contract_upload_through_the_api(client):
+    for spec in (openapi3(), swagger2(), swagger2(examples=True)):
+        content = base64.b64encode(json.dumps(spec).encode()).decode()
+        response = client.post('/transformation-agent/api/v2/transformations/documents', json={'filename': 'contract.json', 'content': content})
+        assert response.status_code == 200, response.text
+        assert response.json()['data']['operations'][0]['plan']['category'] == 'LOOKUP'
+
+
+def test_a_rule_without_a_quote_is_dropped():
+    rules, _ = document_plan.rules_of({'a': 'b'}, [{'path': 'a', 'required': True, 'max_length': 5}])
+    assert rules == []
