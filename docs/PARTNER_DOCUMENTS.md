@@ -9,7 +9,7 @@ All paths are under `/transformation-agent/api/v2/transformations`. No new prope
 | `POST /onboard` | Build and test the request and response transformations for one operation |
 | `GET /model` | Now also returns `data.field_model`: what has been learned and how well it works |
 | `POST /contracts/classify` | Which contract up to 100 payloads are: `lookup`, `payment` (process transaction) or `other` |
-| `GET /contracts/presets`, `POST /contracts/presets` | Fields to add into `customerParameters` or `orderDetails`: built in, learned, and your own (save or delete) |
+| `GET /contracts/presets`, `POST /contracts/presets` | Fields to add into `customerParameters` or `orderDetails`: built in, learned, and saved ones (save or delete) |
 | `POST /contracts/append` | Add a preset's fields into a payload's `customerParameters` or `orderDetails` |
 
 ## Documents
@@ -79,7 +79,7 @@ Presets come in three kinds:
 
 - **Learned:** the `customerParameters` or `orderDetails` fields that appear together in your own transformations, most used first.
   Only field names are read, never values. Approved transformations count double, and rejected ones are ignored.
-- **Yours:** saved per person, up to 100.
+- **Saved:** presets people save, up to 100. Like the standard APIs and learned mappings, they are shared by everyone using this backend.
 - **Common:** a few built-in ones, such as `user_id`, `meterNumber` and `productCode`.
 
 Adding a preset creates `customerParameters` or `orderDetails` when it is missing. Fields that are already there keep their values.
