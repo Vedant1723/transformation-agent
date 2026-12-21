@@ -58,7 +58,9 @@ def plain(text):
 
 def redact_text(text):
     """Secrets written in prose or examples: tokens after Bearer/Basic, key=value pairs, long opaque strings."""
-    text = re.sub(r'(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}', r'\1 REDACTED', str(text or ''))
+    # What follows Bearer or Basic is a credential, unless it is one of the words people write about them.
+    text = re.sub(r'(?i)\b(bearer|basic)\s+(?!(?:tokens?|auth\w*|scheme|credentials?|header|access|http|over|in|with|and|or|the|a|an)\b)'
+                  r'[A-Za-z0-9._~+/=-]{3,}', r'\1 REDACTED', str(text or ''))
     text = re.sub(r'(?i)\b(password|passwd|pwd|secret|token|api[-_ ]?key|apikey|client[-_ ]?secret|pin|mpin|otp)(["\']?\s*[:=]\s*["\']?)([^\s"\',;&}<]{3,})',
                   r'\1\2REDACTED', text)
     return re.sub(r'(?<![A-Za-z0-9/+])[A-Za-z0-9+/_-]{32,}={0,2}(?![A-Za-z0-9/+])', 'REDACTED', text)
@@ -92,8 +94,17 @@ def redact(value):
 
 def sentences(lines, name):
     """Prose only: not the heading, not samples, not field-table rows."""
-    for line in lines:
-        for piece in re.split(r'(?<=[.!?])\s+|\n', str(line or '')):
+    # A PDF gives each printed line on its own. A long line that does not end a sentence wraps onto the next one.
+    joined = []
+    for row in '\n'.join(str(l or '') for l in lines).splitlines():
+        before = joined[-1] if joined else ''
+        if len(before) >= 50 and before.strip() != name and not re.search(r'[.!?:|}\]]\s*$', before) and re.match(r'\s*[A-Za-z(]', row) \
+                and ' | ' not in before and ' | ' not in row and not re.match(r'\s*[A-Z][\w ]{0,40}:', row):
+            joined[-1] = before.rstrip() + ' ' + row.strip()
+        else:
+            joined.append(row)
+    for line in ['\n'.join(joined)]:
+        for piece in re.split(r'(?<=[.!?])\s+|\n', line):
             piece = piece.strip(' \t-•*–')
             # The prompt forbids judging by URL or method, so their lines are not read.
             if len(piece) < 8 or piece == name or ' | ' in piece or re.match(r'\s*[{}<\["]', piece) or re.search(r'[{}<>]', piece) \
@@ -330,8 +341,19 @@ def build(document, presets):
                  'authentication': next((quote(s) for s in sentences(own['text'], item['name']) if AUTH.search(s)), None) or every_call(AUTH),
                  'encryption': next((quote(s) for s in sentences(own['text'], item['name']) if CRYPTO.search(s)), None) or every_call(CRYPTO),
                  'preset': preset_id, 'samples': samples, 'request_plan': None, 'response_plan': None}
+        for seen in item.get('pictures') or []:
+            where = f' on page {seen["page"]}' if seen.get('page') else ''
+            side = {'errorResponse': 'failure'}.get(seen['side'], seen['side'])
+            if not seen['read']:
+                review(item['name'], None, f'The {side} sample{where} is a picture that could not be read. Paste it into the document as text, then upload it again.')
+            else:
+                fixed = ', '.join(f'{a} → {b}' for a, b in seen['corrected'])
+                unsure = ', '.join(seen['unconfirmed'][:8])
+                review(item['name'], None, f'The {side} sample{where} was read from a picture. Check that its field names and values are right.'
+                       + (f' Corrected from the field table: {fixed}.' if fixed else '') + (f' No field table confirms: {unsure}.' if unsure else ''),
+                       bool(seen['unconfirmed']))
         for side, sample in (('request', request), ('response', response)):
-            if not sample:
+            if not sample and not any(p['side'] == side and not p['read'] for p in item.get('pictures') or []):
                 review(item['name'], None, f'The document has no {side} sample for this operation. Add one so the {side} can be mapped.')
         if preset_id is None:
             review(item['name'], None, f'No standard API has the same purpose as this operation: “{evidence.rstrip(".")}”. Add one under Standard APIs, or say which one to use.')

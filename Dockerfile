@@ -11,6 +11,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app/backend
 
+# Optional OCR, so samples printed as pictures in partner documents can be read: docker build --build-arg INSTALL_OCR=true .
+# Without it, such samples are reported page by page and never guessed. DOCUMENT_OCR=off turns it off at run time.
+ARG INSTALL_OCR=false
+RUN if [ "$INSTALL_OCR" = "true" ]; then \
+        apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng \
+        && rm -rf /var/lib/apt/lists/*; \
+    fi
+
 # CPU PyTorch supports the existing model and feedback-training worker.
 COPY backend/requirements.txt backend/requirements-training.txt ./
 RUN python -m pip install -r requirements.txt \

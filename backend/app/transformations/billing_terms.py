@@ -13,7 +13,7 @@ TERMS = {
     'amount': 'amount paymentamount paidamount amountpaid transactionamount txnamount totalamount amt',
     'amount due': 'amountdue dueamount outstandingbalance outstandingamount billamount totaldue balancedue invoiceamount outstanding balance',
     'currency': 'currency currencycode paymentcurrency curr ccy',
-    'customer name': 'customername accountname accountholdername subscribername consumername fullname payername beneficiaryname name',
+    'customer name': 'customername custname accountname accountholdername subscribername consumername fullname payername beneficiaryname name',
     'result code': 'responsecode resultcode statuscode respcode returncode code',
     'result text': 'responsemessage resultmessage statusmessage responsedescription resultdescription statusdescription resultdesc responsedesc message description',
     'partner reference': 'partnerreference providerreference billerreference receiptnumber receiptno receiptid receipt confirmationnumber confirmationcode billertransactionid partnertransactionid vendorreference',

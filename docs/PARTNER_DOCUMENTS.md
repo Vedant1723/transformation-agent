@@ -107,3 +107,25 @@ and `POST /onboard` with `plan` follows it.
 - **Final check** (`document_plan.check`), on every plan, including one a model writes from the prompt: paths not in their sample or
   standard API are removed, quotes not in the document are removed, only the documented keys are kept, and every target field appears
   exactly once, in mappings, conditions or unmapped.
+
+## Documents with pictures, tables and text
+
+Only what the plan needs is used. Everything else is left out, and the partner page lists the sections that gave nothing.
+
+- **Each API's own section** is kept, without figure captions and without lines that carry an email address.
+- **From everything else,** only what applies to every call is kept: authentication, encryption, base URLs and environments, and
+  result-code tables (such as an error-code appendix). Revision history, contents pages, contact lists, glossaries, introductions,
+  disclaimers and sign-offs are left out. This extract is all the plan reads, all quotes are checked against, and all a model is given
+  through the prompt. Personal contact details never reach any of them.
+- **Tables** are used when they document fields, headers or result codes. Others, such as revision history, contacts or sign-off
+  tables, are ignored.
+- **Pictures** count only when they hold a sample:
+  - With OCR (Tesseract) on the server, a picture's text is used only if it is valid JSON or XML after repairing the quote damage OCR
+    leaves. Logos, diagrams and photos are dropped.
+  - Field names read from a picture are checked against the operation's field table: a name one letter off a documented field is
+    corrected (`ramount` → `amount`), and the correction is reported.
+  - Every sample read from a picture becomes a review question naming its page. It is blocking when no field table confirms its names.
+  - Without OCR, or when a picture cannot be read, the sample is never guessed: a blocking question says which sample is a picture, on
+    which page, and asks for it as text.
+- **OCR is optional.** Build the image with `--build-arg INSTALL_OCR=true` to install Tesseract, and set `DOCUMENT_OCR=off` to turn it
+  off. It reads at most 25 pictures per document, each in its own process with a 20-second limit, and nothing leaves the server.

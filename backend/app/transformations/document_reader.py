@@ -6,6 +6,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 from lxml import etree
 
+from app.transformations import ocr
+
 MAX_BYTES = 10_000_000
 MAX_UNPACKED = 60_000_000
 MAX_PAGES = 150
@@ -16,7 +18,7 @@ RELATION = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships
 
 @dataclass
 class Block:
-    kind: str                     # heading, text or table
+    kind: str                     # heading, text, table or image (text is then what OCR read, if anything)
     text: str = ''
     rows: list = field(default_factory=list)
     page: int | None = None
@@ -43,8 +45,33 @@ def part(package, name):
         raise ValueError('This Office file is missing its main content. Save it again and retry.') from exc
 
 
+DRAWING = '{http://schemas.openxmlformats.org/drawingml/2006/main}blip'
+
+
 def read_docx(data):
-    body = part(archive(data), 'word/document.xml').find(WORD + 'body')
+    package = archive(data)
+    body = part(package, 'word/document.xml').find(WORD + 'body')
+    try:
+        links = {r.get('Id'): r.get('Target') for r in part(package, 'word/_rels/document.xml.rels')}
+    except (KeyError, ValueError, etree.XMLSyntaxError):
+        links = {}
+    pictures = [0]
+
+    def picture(node):
+        """The text OCR reads in a picture of the paragraph, or '' when there is none or it cannot be read."""
+        found = node.find('.//' + DRAWING)
+        if found is None:
+            return None
+        pictures[0] += 1
+        target = links.get(found.get(RELATION + 'embed'), '')
+        if pictures[0] > ocr.MAX_PICTURES or not target or not ocr.available():
+            return ''
+        name = 'word/' + target.lstrip('/').removeprefix('word/')
+        try:
+            info = package.getinfo(name)
+        except KeyError:
+            return ''
+        return ocr.read(package.read(name)) if info.file_size <= 8_000_000 else ''
     def words(node):
         out = []
         for item in node.iter(WORD + 't', WORD + 'br', WORD + 'cr', WORD + 'tab', WORD + 'p'):
@@ -64,6 +91,9 @@ def read_docx(data):
                 text = words(node)
                 if text.strip():
                     blocks.append(Block('heading' if re.match(r'(?i)heading|title', name) else 'text', text))
+                seen = picture(node)
+                if seen is not None:
+                    blocks.append(Block('image', seen))
             elif node.tag == WORD + 'tbl':
                 blocks.append(Block('table', rows=[[words(cell).strip() for cell in row.findall(WORD + 'tc')]
                                                    for row in node.findall(WORD + 'tr')]))
@@ -135,7 +165,7 @@ def read_pdf(data):
         document = pdfplumber.open(io.BytesIO(data))
     except (PdfminerException, ValueError, KeyError, TypeError) as exc:
         raise ValueError('This PDF is damaged or password protected. Save it again without a password.') from exc
-    pages = []
+    pages, pictures = [], 0
     with document:
         if len(document.pages) > MAX_PAGES:
             raise ValueError(f'This PDF has more than {MAX_PAGES} pages. Upload only the API sections.')
@@ -153,7 +183,25 @@ def read_pdf(data):
                 items.append((line['top'], 'line', (line['text'], round(size, 1), bold, mono)))
             for table in tables:
                 items.append((table.bbox[1], 'table', [[cell or '' for cell in row] for row in table.extract()]))
+            for picture in page.images:
+                # Pictures inside a table are part of the table; tiny ones are icons.
+                box = (max(picture['x0'], 0), max(picture['top'], 0), min(picture['x1'], page.width), min(picture['bottom'], page.height))
+                if box[2] - box[0] < 40 or box[3] - box[1] < 15 or not outside({'x0': box[0], 'x1': box[2], 'top': box[1], 'bottom': box[3]}):
+                    continue
+                items.append((box[1], 'image', (page, box)))
             pages.append((number, page.height, sorted(items, key=lambda item: item[0])))
+            # Pictures are read now, while the page is open; only as many as OCR will look at.
+            for index, (top, kind, value) in enumerate(items):
+                if kind == 'image':
+                    pictures += 1
+                    text = ''
+                    if pictures <= ocr.MAX_PICTURES and ocr.available():
+                        page_of, box = value
+                        png = io.BytesIO()
+                        page_of.crop(box).to_image(resolution=200).original.save(png, 'PNG')
+                        text = ocr.read(png.getvalue())
+                    items[index] = (top, 'image', text)
+            pages[-1] = (number, page.height, sorted(items, key=lambda item: item[0]))
             page.close()
     # Samples are often printed smaller than the prose, so they must not define the body size.
     sizes = Counter(value[1] for _, _, items in pages for _, kind, value in items if kind == 'line' and not value[3] for _ in value[0]) or \
@@ -178,6 +226,9 @@ def read_pdf(data):
                     previous.page = number
                 else:
                     blocks.append(Block('table', rows=value, page=number))
+                continue
+            if kind == 'image':
+                blocks.append(Block('image', value, page=number))
                 continue
             text, size, bold, mono = value
             if edge(top, height) and (repeated[re.sub(r'\d+', '#', text)] > 1 or re.fullmatch(r'(?i)(page\s*)?\d+(\s*(of|/)\s*\d+)?', text.strip())):

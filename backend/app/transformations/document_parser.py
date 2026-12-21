@@ -168,6 +168,32 @@ def is_required(text, heading):
     return True if yes else False if no else None
 
 
+CAPTION = re.compile(r'(?i)^\s*(?:figure|fig\.|diagram|image|screenshot|picture|illustration)\s*\d*\s*[:.-]')
+EMAIL = re.compile(r'[\w.+-]+@[\w-]+\.[\w.-]+')
+GENERAL = re.compile(r'(?i)\b(?:auth\w*|bearer|basic|oauth\w*|api[- ]?key|token|signature|hmac|encrypt\w*|aes|rsa|tls|certificate|'
+                     r'base url|host ?name|endpoint|environment|sandbox|uat|production|result codes?|response codes?|status codes?|error codes?|timeout|retry)\b')
+CODE_TABLE = re.compile(r'(?i)^(?:[\w ]*\b(?:code|status|result|error|response)\b[\w ]*) \| [\w ]*\b(?:desc\w*|meaning|message|text|reason|explanation)\b')
+
+
+def useful(block):
+    """An API section without captions and contact lines: what classification and evidence read."""
+    for line in str(block).splitlines():
+        if not CAPTION.match(line) and not (EMAIL.search(line) and not GENERAL.search(line)):
+            yield line
+
+
+def relevant(block):
+    """From outside the API sections, only what applies to every call: security, addresses and result codes.
+
+    Revision history, contents, contacts, glossaries, disclaimers and sign-offs are left out.
+    """
+    lines = str(block).splitlines()
+    if len(lines) > 1 and ' | ' in lines[0]:
+        return lines if CODE_TABLE.search(lines[0]) else []
+    return [line for line in lines if GENERAL.search(line) and not EMAIL.search(line) and not CAPTION.match(line)
+            and not re.search(r'\.{4,}\s*\d+\s*$', line)]
+
+
 def header_label(text):
     """“Request headers” or “Headers:” label a headers table; a sentence that mentions a header does not."""
     return bool(HEADERS.search(text)) and len(text.strip()) <= 40 and not re.search(r'[.!?]\s*$', text.strip())
@@ -288,7 +314,7 @@ def attach(fields, payload, fmt):
 
 def new_operation(name, page=None):
     return {'name': name, 'page': page, 'method': '', 'url': '', 'request': None, 'response': None, 'errorResponse': None,
-            'headers': [], 'tables': {'request': [], 'response': []}, 'warnings': []}
+            'headers': [], 'tables': {'request': [], 'response': []}, 'warnings': [], 'pictures': []}
 
 
 def title(text):
@@ -321,6 +347,7 @@ def looks_failed(payload, fmt):
 def parse_blocks(blocks):
     operations, problems = [], []
     current, role, failed, in_headers, document = None, None, False, False, ''
+    preamble = []            # what comes before the first heading
     run = []                 # consecutive text lines, searched together for payloads
 
     def operation(page=None):
@@ -365,11 +392,28 @@ def parse_blocks(blocks):
             kind = 'response' if looks_like_response(payload, fmt) or item['request'] else 'request'
         record = {'format': fmt, 'payload': payload, 'page': page}
         if kind == 'response' and (failed or (item['response'] and looks_failed(payload, fmt))):
+            kind = 'errorResponse'
             item['errorResponse'] = item['errorResponse'] or record
         elif item[kind] is None:
             item[kind] = record
         if repairs:
             item['warnings'].append(f'Page {page}: ' * bool(page) + f'Repaired the {kind} sample: {", ".join(repairs)}.')
+        return kind, record
+
+    def picture(block):
+        """A picture counts only when it holds a sample. Logos, diagrams and photos are left out."""
+        flush()
+        found = next(((fmt, payload, repairs) for _, fmt, payload, repairs, problem in find_payloads(ocr_repair(block.text)) if not problem), None) if block.text else None
+        if found and current is not None:
+            side, record = add(found[0], found[1], found[2], block.page)
+            if record is current.get(side):
+                record['picture'] = True
+                current['pictures'].append({'side': side, 'page': block.page, 'read': True, 'corrected': [], 'unconfirmed': []})
+        elif current is not None and role:
+            side = 'errorResponse' if failed and role == 'response' else role
+            if current.get(side) is None:
+                # A sample label was followed by a picture nobody can read here.
+                current['pictures'].append({'side': side, 'page': block.page, 'read': False, 'corrected': [], 'unconfirmed': []})
 
     def flush():
         nonlocal role
@@ -402,6 +446,9 @@ def parse_blocks(blocks):
 
     for block in blocks:
         for _ in (1,):  # One pass; `continue` below ends the pass, then the text is kept.
+            if block.kind == 'image':
+                picture(block)
+                continue
             if block.kind == 'text':
                 numbered = re.match(r'\s*\d+(\.\d+)*[.)]?\s+[A-Z][\w /&()-]{2,70}$', block.text)
                 if not (numbered and not any(c in block.text for c in '{}<>"=')):
@@ -445,10 +492,10 @@ def parse_blocks(blocks):
             role, failed, in_headers = None, False, False
             labels(name) if bare != name else None
             endpoint(block.text, block.page)
-        if current is not None:
-            current.setdefault('text', []).append(render(block))
+        if block.kind != 'image':
+            (current.setdefault('text', []) if current is not None else preamble).append(render(block))
     flush()
-    return operations, problems, document
+    return operations, problems, document, preamble
 
 
 def finish(operations):
@@ -458,10 +505,14 @@ def finish(operations):
         tables = item.pop('tables')
         for side in ('request', 'response'):
             fields = tables[side]
+            record = item[side]
+            if record and record.get('picture') and record['format'] == 'JSON':
+                notes = next((p for p in item['pictures'] if p['side'] == side and p['read']), None)
+                record['payload'], notes['corrected'], notes['unconfirmed'] = confirm_names(record['payload'], [f['name'] for f in fields])
             if item[side] is None and fields:
                 payload = sample_from_fields(fields)
                 if payload:
-                    item[side] = {'format': 'JSON', 'payload': payload, 'page': item['page']}
+                    item[side] = {'format': 'JSON', 'payload': payload, 'page': item['page'], 'built': True}
                     item['warnings'].append(f'No {side} sample was found, so one was built from its field table. Check the structure.')
             if item[side] is None:
                 continue
@@ -474,9 +525,68 @@ def finish(operations):
             if query:
                 item['request'] = {'format': 'JSON', 'payload': query, 'page': item['page'], 'fields': []}
                 item['warnings'].append('This request sends query parameters. They are shown as a JSON object; your connector must place them in the URL.')
+        for seen in item['pictures']:
+            page = f'Page {seen["page"]}: t' if seen['page'] else 'T'
+            side = {'errorResponse': 'failure'}.get(seen['side'], seen['side'])
+            if not seen['read']:
+                if item.get(seen['side']) is None or item[seen['side']].get('built'):
+                    from app.transformations import ocr
+                    why = 'could not be read' if ocr.available() else 'cannot be read on this server, which has no OCR'
+                    item['warnings'].append(f'{page}he {side} sample is a picture that {why}. Paste it into the document as text.')
+                continue
+            fixed = ', '.join(f'{a} → {b}' for a, b in seen['corrected'])
+            item['warnings'].append(f'{page}he {side} sample was read from a picture.' + (f' Field names corrected from the field table: {fixed}.' if fixed else '')
+                                    + (f' Not in any field table, so check these names: {", ".join(seen["unconfirmed"][:8])}.' if seen['unconfirmed'] else '')
+                                    + ' Check its values.')
         if item['request'] or item['response']:
             ready.append(item)
     return ready
+
+
+def ocr_repair(text):
+    """Quote damage OCR leaves in a JSON sample: doubled, curly or missing opening quotes around a key.
+
+    A stray letter before a key is kept (ramount → "ramount"); confirm_names then checks it against the field table.
+    """
+    text = text.translate({0x201c: '"', 0x201d: '"', 0x201e: '"', 0x2018: "'", 0x2019: "'", 0x60: "'", 0xab: '"', 0xbb: '"'})
+    lines = []
+    for line in text.splitlines():
+        line = re.sub(r'^(\s*)(?:"\s*){2,}', r'\1"', line)
+        line = re.sub(r'^(\s*)[\'|!](?=[A-Za-z_][\w.-]*"\s*:)', r'\1"', line)
+        line = re.sub(r'^(\s*)(?=[A-Za-z_][\w.-]*"\s*:)', r'\1"', line)
+        line = re.sub(r'^(\s*"[A-Za-z_][\w.-]*)\s*:', r'\1":', line) if not re.match(r'^\s*"[A-Za-z_][\w.-]*"\s*:', line) else line
+        lines.append(line)
+    return '\n'.join(lines)
+
+
+def confirm_names(payload, documented):
+    """OCR misreads letters: a key one character away from a documented field name is that field.
+
+    Returns (payload, [(read, corrected)], [names no field table confirms]).
+    """
+    known = {name for name in documented if name}
+    corrected, unconfirmed = [], []
+
+    def close(name):
+        if name in known or not known:
+            return None
+        hits = [k for k in known if len(k) > 2 and (k in (name[1:], name[:-1]) or (len(k) == len(name) and sum(a != b for a, b in zip(k, name)) == 1))]
+        return hits[0] if len(hits) == 1 else None
+
+    def walk(node):
+        if isinstance(node, dict):
+            out = {}
+            for key, value in node.items():
+                better = close(key)
+                if better and better not in node:
+                    corrected.append((key, better))
+                    key = better
+                elif key not in known:
+                    unconfirmed.append(key)
+                out[key] = walk(value)
+            return out
+        return [walk(v) for v in node] if isinstance(node, list) else node
+    return walk(payload), corrected, list(dict.fromkeys(unconfirmed))
 
 
 def from_postman(data):
@@ -630,14 +740,25 @@ def parse_document(filename, data):
         else:
             raise ValueError('Upload a Postman collection, an OpenAPI file, or a JSON sample that starts with {.')
     else:
-        operations, problems, name = parse_blocks(blocks)
+        operations, problems, name, preamble = parse_blocks(blocks)
+        sections = list(operations)
         if kind == 'xlsx':
             name = ''  # The first sheet names an operation, not the partner.
         elif any(item['name'] == name and (item['request'] or item['response']) for item in operations):
             name = ''  # No document title: the first heading is already an API.
     from app.transformations.document_plan import redact_text  # Quotes are checked against the text with its secrets removed.
-    text = data.decode('utf-8-sig', errors='replace') if kind in ('json', 'yaml', 'yml', 'postman_collection') else '\n'.join(render(b) for b in blocks)
     operations = finish(operations)
+    left_out = []
+    if kind in ('json', 'yaml', 'yml', 'postman_collection'):
+        text = data.decode('utf-8-sig', errors='replace')
+    else:
+        # Only what the plan needs: each API's own section, and from the rest only what applies to every call.
+        kept = {id(item) for item in operations}
+        others = [section for section in sections if id(section) not in kept]
+        # Sections that gave nothing; one that only holds, say, the authentication line was used.
+        left_out = [section['name'] for section in others if section.get('text') and not any(line for t in section['text'] for line in relevant(t))]
+        general = [line for block in preamble + [t for section in others for t in section.get('text') or []] for line in relevant(block)]
+        text = '\n'.join(general + [line for item in operations for block in item.get('text') or [] for line in useful(block)])
     if len(operations) > 60:
         operations = operations[:60]
         problems.append('Only the first 60 operations are shown.')
@@ -654,4 +775,5 @@ def parse_document(filename, data):
     partner = re.sub(r'(?i)\b(api|rest|soap|integration|specifications?|specs?|documents?|documentation|docs?|guide|manual|technical|interface|collection|postman|v?\d+(\.\d+)*|final|draft|partners?)\b', ' ',
                      re.sub(r'[_\-.]+', ' ', name if name and not is_generic(name) else filename.rsplit('.', 1)[0]))
     return {'partner': re.sub(r'\s+', ' ', partner).strip(' -–:')[:60] or filename.rsplit('.', 1)[0][:60],
-            'filename': filename, 'kind': kind, 'operations': copy.deepcopy(operations), 'warnings': list(dict.fromkeys(problems)), 'text': redact_text(text[:2_000_000])}
+            'filename': filename, 'kind': kind, 'operations': copy.deepcopy(operations), 'warnings': list(dict.fromkeys(problems)), 'text': redact_text(text[:2_000_000]),
+            'leftOut': left_out[:40]}
