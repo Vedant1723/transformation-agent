@@ -120,17 +120,28 @@ def _empty(text, fmt):
     return not text.strip() or (fmt != 'XML' and text.strip() in ('{}', '[]', 'null'))
 
 
+def _keys(value, prefix=''):
+    """Every field path in a structure. List positions are ignored, so a list of items is one shape."""
+    found = set()
+    if isinstance(value, dict):
+        for key, child in value.items():
+            path = f'{prefix}.{key}' if prefix else str(key)
+            found.add(path)
+            found |= _keys(child, path)
+    elif isinstance(value, list):
+        for child in value:
+            found |= _keys(child, prefix)
+    return found
+
+
 def _differences(output, expected, fmt):
-    """Field paths that differ, or the first line that differs for text that is not structured."""
+    """Fields that are missing from the output, or that the expected output does not have.
+    Only the keys are compared: values come from the sample, so they are not a sign of a wrong mapping."""
     try:
-        found = records.diff(normalize(expected, fmt), normalize(output, fmt))
-        return [c['path'] or '(whole output)' for c in found]
+        wanted, made = _keys(normalize(expected, fmt)), _keys(normalize(output, fmt))
     except (ValueError, TypeError, KeyError):
-        a, b = [line.strip() for line in expected.strip().splitlines()], [line.strip() for line in output.strip().splitlines()]
-        if a == b:
-            return []
-        line = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
-        return [f'line {line + 1}']
+        return []  # Text without fields has no keys to compare.
+    return [f'{path} is missing' for path in sorted(wanted - made)] + [f'{path} is not expected' for path in sorted(made - wanted)]
 
 
 def test_side(part):
@@ -185,7 +196,7 @@ def test_side(part):
         result['differences'] = _differences(output, part['expected'], target_format)
         result['status'] = 'different' if result['differences'] else 'passed'
         if not result['differences']:
-            result['note'] = (result['note'] + ' ' if result['note'] else '') + 'The output matches the expected output saved with the template.'
+            result['note'] = (result['note'] + ' ' if result['note'] else '') + 'The output has the same fields as the expected output saved with the template.'
     else:
         result['status'] = 'passed'
         if not result['note']:

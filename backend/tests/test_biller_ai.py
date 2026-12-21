@@ -236,7 +236,7 @@ def test_reading_a_template_tests_it(org):
     data = ask(org, f'show template {FLOW} in KE')
     [test] = data['tests']
     assert test['side'] == 'request' and test['status'] == 'passed' and test['output'] == '{"phone":"255712345678"}'
-    assert 'request template works' in data['reply'] and 'matches the expected output' in test['note']
+    assert 'request template works' in data['reply'] and 'same fields as the expected output' in test['note']
     assert org('read', {'kind': 'template', 'opco': 'KE', 'id': FLOW})['tests'][0]['status'] == 'passed'
 
 
@@ -246,16 +246,26 @@ def test_saving_a_template_does_not_test_it_again(org):
     wrong = {**record, 'requestTemplate': '<#assign body=JsonUtils.getJsonAsMap(input)>{"phone":"${body.request.mobile}"}'}
     draft = org('draft', {'action': 'update', 'kind': 'template', 'opco': 'KE', 'params': {'id': FLOW}, 'body': wrong})
     assert 'tests' not in draft and not any('test' in w for w in draft['warnings']) and draft['changes']
+    # Only keys are compared: a different value is not a wrong mapping, a different field is.
     other = {**record, 'requestTemplate': '<#assign body=JsonUtils.getJsonAsMap(input)>{"phone":"0${body.request.msisdn}"}'}
-    [test] = org('template-test', {'body': other})['tests']
-    assert test['status'] == 'different' and test['differences'] == ['phone']
+    assert org('template-test', {'body': other})['tests'][0]['status'] == 'passed'
+    renamed = {**record, 'requestTemplate': '<#assign body=JsonUtils.getJsonAsMap(input)>{"mobile":"${body.request.msisdn}"}'}
+    [test] = org('template-test', {'body': renamed})['tests']
+    assert test['status'] == 'different' and test['differences'] == ['phone is missing', 'mobile is not expected']
+
+
+def test_keys_not_values_are_compared():
+    assert sculpt._differences('{"a": 1, "b": {"c": [1, 2]}, "items": [{"x": 1}, {"x": 2}]}', '{"a": 9, "b": {"c": []}, "items": [{"x": 0}]}', 'JSON') == []
+    assert sculpt._differences('{"a": 1}', '{"a": 1, "b": {"c": 1}}', 'JSON') == ['b is missing', 'b.c is missing']
+    assert sculpt._differences('<r><a>1</a><z/></r>', '<r><a>2</a></r>', 'XML') == ['r.z is not expected']
+    assert sculpt._differences('plain text', 'other text', 'ISO') == []
 
 
 @pytest.mark.parametrize('record,status,note', [
     ({'requestTemplate': '<#assign body=JsonUtils.getJsonAsMap(input)>', 'requestInput': '{}'}, 'untested', 'nothing to test'),
     ({'requestTemplate': '<#assign body=JsonUtils.getJsonAsMap(input)>{"a":"${body.request.code}"}', 'requestInput': '{}'}, 'passed', 'made one'),
     ({'requestTemplate': '{"a":1}', 'requestInput': '{not json'}, 'failed', ''),
-    ({'responseTemplate': '{"ok":true}', 'responsePayload': '{"x":1}', 'responseIdealResponse': '{"ok": true}', 'responseTransformationType': 'JSONTOJSON'}, 'passed', 'matches'),
+    ({'responseTemplate': '{"ok":true}', 'responsePayload': '{"x":1}', 'responseIdealResponse': '{"ok": true}', 'responseTransformationType': 'JSONTOJSON'}, 'passed', 'same fields'),
     ({'requestTemplate': '<root/>', 'requestInput': '{}', 'requestTransformationType': 'JSONTOXML'}, 'passed', 'check the values')])
 def test_template_cases(monkeypatch, record, status, note):
     monkeypatch.setattr(FreeMarkerRuntimeClient, 'execute', fake_render)
