@@ -224,13 +224,40 @@ def _fields(text, fmt):
         value = normalize(text, fmt)
     except (ValueError, TypeError, KeyError):
         return []
-    return list(dict.fromkeys(re.sub(r'\.\d+(?=\.|$)', '', path_name(path)) for path, _ in leaves(value) if path))
+    # The names the transformation workbench uses: a list's first item is items.0.code.
+    return list(dict.fromkeys(path_name(path) for path, _ in leaves(value) if path and all(not isinstance(p, int) or p == 0 for p in path)))
 
 
 def _source_name(reference, fields):
-    """body.request.msisdn is the sample field msisdn."""
+    """body.request.msisdn is the sample field msisdn; a list field items.code is items.0.code."""
     name = re.sub(r'^body\.(?:request\.)?', '', reference).replace('[', '.').replace(']', '').replace('"', '').replace("'", '')
-    return next((f for f in fields if f == name or f.endswith('.' + name)), name)
+    bare = lambda f: re.sub(r'\.\d+(?=\.|$)', '', f)
+    return next((f for f in fields if f == name or f.endswith('.' + name)), None) \
+        or next((f for f in fields if bare(f) == bare(name) or bare(f).endswith('.' + bare(name))), name)
+
+
+LOOP = re.compile(r'<#list\s+(.+?)\s+as\s+([A-Za-z_]\w*)\s*>')
+
+
+def _loops(template):
+    """Loop variables and the list they walk, so it.code inside <#list body.items as it> is body.items.0.code."""
+    names = {}
+    for found in LOOP.finditer(template):
+        listed = re.sub(r'[()!\[\]\s]+$', '', re.sub(r'^\(+', '', found[1].split('?')[0]))
+        root, _, rest = listed.partition('.')
+        listed = names[root] + ('.' + rest if rest else '') if root in names else listed
+        names[found[2]] = listed + '.0'
+    return names
+
+
+def _resolve(expression, loops):
+    """The source field an expression reads, following loop variables."""
+    for variable, listed in loops.items():
+        match = re.search(r'(?<![\w.])' + variable + r'((?:\.[A-Za-z_]\w*)+)', expression)
+        if match:
+            return listed + match[1]
+    found = template_tools.REFERENCE.findall(expression)
+    return found[0] if found else None
 
 
 def workbench(record):
@@ -243,13 +270,15 @@ def workbench(record):
         target = part['expected'] or (result['output'] if result['status'] in ('passed', 'different') else '')
         source_fields, target_fields = _fields(source, part['sourceFormat']), _fields(target, part['targetFormat'])
         rows, seen = [], set()
+        loops = _loops(part['template'])
         for found in template_tools.inspect(part['template'])['mappings']:
             if found['target'].startswith('(') or found['target'] in seen:
                 continue
             seen.add(found['target'])
-            target_name = next((f for f in target_fields if f == found['target'] or f.endswith('.' + found['target'])), found['target'])
-            rows.append({'target_field': target_name, 'source_field': _source_name(found['sources'][0], source_fields) if found['sources'] else '',
-                         'confidence': 1, 'reason': 'In the live template' if found['sources'] else 'A value the template works out'})
+            target_name = next((f for f in target_fields if f == found['target'] or re.sub(r'\.\d+(?=\.|$)', '', f).endswith('.' + found['target'])), found['target'])
+            reads = _resolve(found['expression'], loops)
+            rows.append({'target_field': target_name, 'source_field': _source_name(reads, source_fields) if reads else '',
+                         'confidence': 1, 'reason': 'In the live template' if reads else 'A value the template works out'})
         opened.append({**part, 'source': source, 'target': target, 'headers': json.dumps(headers, indent=2) if headers else '',
                        'properties': json.dumps(properties, indent=2) if properties else '', 'rows': rows, 'sourceFields': source_fields, 'targetFields': target_fields, 'test': result})
     return opened

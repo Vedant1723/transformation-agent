@@ -271,6 +271,17 @@ def generate(request, learned=None, similar=(), model=None):
     from app.transformations.generation_instructions import apply_instructions
     request = apply_instructions(request, sources, targets)
     overrides = request.mappings or {}
+    # A list field may be named without its index (items.code); it means the first item (items.0.code).
+    def first_item(names):
+        found = {}
+        for name, (path, _) in names.items():
+            if all(not isinstance(p, int) or p == 0 for p in path) and any(isinstance(p, int) for p in path):
+                found.setdefault('.'.join(str(p) for p in path if not isinstance(p, int)), name)
+        return found
+    short_sources, short_targets = first_item(sources), first_item(targets)
+    overrides = {(key if key in targets else short_targets.get(key, key)):
+                 (value if not isinstance(value, str) or value in sources or value.startswith(('@', '=')) else short_sources.get(value, value))
+                 for key, value in overrides.items()}
     if set(overrides) - set(targets):
         raise ValueError('A mapping refers to a target field that no longer exists. Regenerate mappings.')
     mapped, rows, warnings, computed, constants = {}, [], list(loop_warnings), {}, {}
