@@ -101,6 +101,22 @@ for _group in ({'msisdn','mobilenumber','mobileno','phonenumber','phone','mobile
         ALIASES[_name] = ALIASES.get(_name, set()) | _group
 
 
+# Opposite parties of one payment. Their names differ by a letter or two, but they are never the same field.
+OPPOSITES = {'payer': 'payee', 'payee': 'payer', 'sender': 'receiver', 'receiver': 'sender',
+             'debit': 'credit', 'credit': 'debit', 'debtor': 'creditor', 'creditor': 'debtor',
+             'source': 'destination', 'destination': 'source'}
+
+
+def _roles(path):
+    return {re.sub(r'[^a-z]', '', local_name(str(p)).lower()) for p in path if not isinstance(p, int)} & set(OPPOSITES)
+
+
+def opposite(target_path, source_path):
+    """True when the target belongs to one party and the source to the other, such as payer and payee."""
+    mine, theirs = _roles(target_path), _roles(source_path)
+    return any(OPPOSITES[role] in theirs and role not in theirs for role in mine)
+
+
 @_log_traced('app.transformations.structure.choose', level=10)
 def choose(target_path, candidates):
     # Partner contracts often vary only in casing and separators.

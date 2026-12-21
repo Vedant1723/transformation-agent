@@ -8,6 +8,9 @@ All paths are under `/transformation-agent/api/v2/transformations`. No new prope
 | `GET /presets`, `POST /presets` | The organisation's standard API formats (list; save or delete) |
 | `POST /onboard` | Build and test the request and response transformations for one operation |
 | `GET /model` | Now also returns `data.field_model`: what has been learned and how well it works |
+| `POST /contracts/classify` | Which contract up to 100 payloads are: `lookup`, `payment` (process transaction) or `other` |
+| `GET /contracts/presets`, `POST /contracts/presets` | Fields to add into `customerParameters` or `orderDetails`: built in, learned, and your own (save or delete) |
+| `POST /contracts/append` | Add a preset's fields into a payload's `customerParameters` or `orderDetails` |
 
 ## Documents
 
@@ -63,3 +66,24 @@ which still trains only when `FEEDBACK_AUTO_TRAIN` is enabled and is never activ
 Approvals are shared by everyone using the same backend identity. In ingress mode that is every caller, across countries and partners.
 
 Synthetic examples: `sample-data/partner-documents/`. Tests: `backend/tests/test_onboarding.py` and `backend/tests/test_end_to_end.py`.
+
+## Contracts: lookup and process transaction
+
+Each field name is reduced to what it means (`msisdn`, `mobileNumber` and `phone` are all a phone number), and each contract type is
+known by its own fields: `customerParameters`, `customerReferenceNo` and `tenantId` for a lookup; `payer`, `payee`, `txn`, `txnAmount`
+and `orderDetails` for a process transaction. A payload that fits neither clearly is `other`. The gateway envelope (`inputRequest`) is
+looked inside. `generate` now returns `data.contract`, judged on the organisation's side: the source of a request, the target of a
+response.
+
+Presets come in three kinds:
+
+- **Learned:** the `customerParameters` or `orderDetails` fields that appear together in your own transformations, most used first.
+  Only field names are read, never values. Approved transformations count double, and rejected ones are ignored.
+- **Yours:** saved per person, up to 100.
+- **Common:** a few built-in ones, such as `user_id`, `meterNumber` and `productCode`.
+
+Adding a preset creates `customerParameters` or `orderDetails` when it is missing. Fields that are already there keep their values.
+JSON keeps every digit of long numbers and its key order. XML is supported too.
+
+Matching never connects one party of a payment to the other: `payer.name` is not filled from `payee.name`, and likewise for sender and
+receiver, debit and credit.

@@ -7,8 +7,8 @@ from app.database.session import get_db
 from app.models.user import UserModel
 from app.schemas.feedback import Feedback
 from app.schemas.transformations import TransformationChatRequest, TransformationTestRequest, TemplateToolsRequest, MappingDiscoveryRequest
-from app.schemas.onboarding import DocumentRequest, OnboardRequest, PresetRequest
-from app.services import onboarding, presets, transformations
+from app.schemas.onboarding import AppendRequest, ClassifyRequest, DocumentRequest, FieldPresetRequest, OnboardRequest, PresetRequest
+from app.services import contract_presets, onboarding, presets, transformations
 from app.services.feedback import submit_feedback
 from app.transformations import local_model
 
@@ -77,6 +77,30 @@ def list_presets(user: UserModel = Depends(get_current_user), db: Session = Depe
 @_log_traced('app.api.transformation_handoff.save_preset', level=10)
 def save_preset(request: PresetRequest, user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
     return presets.save(request, user, db)
+
+
+@router.post('/contracts/classify')
+@_log_traced('app.api.transformation_handoff.classify_contracts', level=10)
+def classify_contracts(request: ClassifyRequest, user: UserModel = Depends(get_current_user)):
+    return contract_presets.classify(request)
+
+
+@router.get('/contracts/presets')
+@_log_traced('app.api.transformation_handoff.field_presets', level=10)
+def field_presets(kind: str | None = None, user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
+    return contract_presets.listing(user, db, kind if kind in ('lookup', 'payment') else None)
+
+
+@router.post('/contracts/presets')
+@_log_traced('app.api.transformation_handoff.save_field_preset', level=10)
+def save_field_preset(request: FieldPresetRequest, user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
+    return contract_presets.save(request, user, db)
+
+
+@router.post('/contracts/append')
+@_log_traced('app.api.transformation_handoff.append_preset', level=10)
+def append_preset(request: AppendRequest, user: UserModel = Depends(get_current_user)):
+    return contract_presets.append(request)
 
 
 @router.post('/onboard')

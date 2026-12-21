@@ -22,9 +22,20 @@ BUILT_IN = {
 
 # Example formats with realistic values. Replace them with the organisation's real contracts in the UI.
 FORMATS = {
-    'LookupDetails': ({'transactionId': 'TXN1000000001', 'channel': 'USSD', 'billerCode': 'DEMO_BILLER', 'customer': {'msisdn': '254700000000', 'accountNumber': '1234567890'}},
+    # The organisation's lookup contract, with made-up values.
+    'LookupDetails': ({'channel': 'leap', 'msisdn': '0788000000', 'tenantId': 'RW', 'customerReferenceNo': '0788000000',
+                       'customerParameters': {'user_id': '0788000000'}},
                       {'status': 'SUCCESS', 'code': '200', 'message': 'Success', 'customer': {'name': 'Demo Customer', 'accountNumber': '1234567890'}, 'amountDue': 100.5}),
-    'ProcessTxn': ({'transactionId': 'TXN1000000001', 'channel': 'USSD', 'billerCode': 'DEMO_BILLER', 'customer': {'name': 'Demo Customer', 'msisdn': '254700000000', 'accountNumber': '1234567890'}, 'payment': {'amount': 100.5, 'currency': 'KES'}},
+    # The organisation's process-transaction contract, with made-up values. The PIN block is a placeholder.
+    'ProcessTxn': ({'meta': {'channel': 'selfcare', 'keyId': '45'},
+                    'payer': {'account': {'addrType': 'MOBILE', 'details': {'msisdn': '0788000000'}}, 'countryCode': 'KE',
+                              'credentials': [{'data': 'ENCRYPTED-PIN-BLOCK', 'subType': 'MPIN', 'type': 'PIN'}], 'seq': 0,
+                              'txnAmount': {'currency': 'KES', 'total': '10'}, 'type': 'INDIVIDUAL'},
+                    'payee': {'code': 'demo_biller', 'countryCode': 'KE', 'name': 'demo_biller', 'payAddrType': 'ALIAS',
+                              'payAddress': 'demo_biller', 'seq': 0, 'type': 'PARTNER'},
+                    'txn': {'ref': '00000000-0000-0000-0000-000000000001', 'countryCode': 'KE', 'externalId': 'EXT-0001',
+                            'note': 'Bill payment', 'td': 'PUSH', 'ts': '2026-01-01T00:00:00.000Z', 'txnType': 'TXN_MERCHPAY'},
+                    'orderDetails': {}},
                    {'status': 'SUCCESS', 'code': '200', 'message': 'Success', 'partnerReference': 'REF0001', 'token': ''}),
     'TxnStatus': ({'transactionId': 'TXN1000000001', 'billerCode': 'DEMO_BILLER'},
                   {'status': 'SUCCESS', 'code': '200', 'message': 'Success', 'transactionStatus': 'COMPLETED', 'partnerReference': 'REF0001'}),
@@ -132,7 +143,13 @@ def suggest_by_fields(payload, fmt, presets, model):
         scores.append((len({found[0] if isinstance(found, tuple) else found for target in targets
                             if (found := model.best(target, pool) or billing_terms.suggest(target, pool))}), preset['id']))
     scores.sort(reverse=True)
-    return scores[0][1] if scores and scores[0][0] >= 2 and (len(scores) == 1 or scores[0][0] > scores[1][0]) else None
+    if scores and scores[0][0] >= 2 and (len(scores) == 1 or scores[0][0] > scores[1][0]):
+        return scores[0][1]
+    # No clear overlap of fields: fall back on what the fields mean (a lookup or a process transaction).
+    from app.transformations import contracts
+    kind = contracts.classify(payload, fmt)['kind']
+    preset = {'lookup': 'LookupDetails', 'payment': 'ProcessTxn'}.get(kind)
+    return preset if preset in presets else None
 
 
 def copy_of(preset, side):

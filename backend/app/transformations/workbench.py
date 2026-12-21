@@ -8,7 +8,7 @@ from collections import Counter
 
 from lxml import etree
 
-from app.transformations.structure import collections, plan_loops, choose
+from app.transformations.structure import collections, plan_loops, choose, opposite
 from app.transformations.request_context import setup
 from app.transformations.json_validation import strict_json, finite_values
 
@@ -307,6 +307,7 @@ def generate(request, learned=None, similar=(), model=None):
                 chosen = None  # The list structure differs here; match this field afresh.
             if chosen != '' and chosen not in sources and not (isinstance(chosen,str) and chosen.startswith(('@','='))):
                 pool = {n:pair for n,pair in sources.items() if owner(pair[0]) == target_owner(path) and not n.startswith('@') and not any(isinstance(p,int) and p>0 for p in pair[0])
+                        and not opposite(path, pair[0])
                         # header is a legacy alias of headers; offering both makes every header match ambiguous.
                         and not (request.direction == 'REQUEST' and request.headers and pair[0][0] == 'header')}
                 chosen, confidence, reason = choose(path, pool)

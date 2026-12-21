@@ -333,6 +333,10 @@ def compose(request: TransformationChatRequest, current_user: UserModel, db: Ses
                   learned_match=learning['match'], mappings=activity.mapping_list(data['mappings']))
     if unmapped:
         activity.step('template.unmapped', f"No source found for: {', '.join(data['unmapped_fields'])}", logging.WARNING)
+    # The organisation's side says which contract this is: the source of a request, the target of a response.
+    from app.transformations import contracts
+    ours = request.source if request.direction.upper() == 'REQUEST' else request.target
+    data['contract'] = contracts.classify(ours.payload, ours.format)
     return request, data
 
 

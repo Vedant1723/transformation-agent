@@ -100,6 +100,12 @@ def test_onboarding_builds_both_directions_without_a_renderer(client, monkeypatc
     def down(*a, **k):
         raise httpx.ConnectError('down')
     monkeypatch.setattr(FreeMarkerRuntimeClient, 'execute', down)
+    # Pin the organisation side to a fixed shape: this test is about onboarding, not the built-in contract.
+    post(client, 'presets', {'id': 'ProcessTxn', 'name': 'Process transaction', 'request': {
+        'transactionId': 'TXN1000000001', 'channel': 'USSD', 'billerCode': 'DEMO_BILLER',
+        'customer': {'name': 'Demo Customer', 'msisdn': '254700000000', 'accountNumber': '1234567890'}, 'payment': {'amount': 100.5, 'currency': 'KES'}},
+        'response': {'status': 'SUCCESS', 'code': '200', 'message': 'Success', 'partnerReference': 'REF0001', 'token': ''},
+        'status': {'field': 'status', 'success': 'SUCCESS', 'failure': 'FAILED'}})
     data = post(client, 'onboard', {'preset': 'ProcessTxn', **operation()})
     sent = data['request']
     assert {r['target_field']: r['source_field'] for r in sent['result']['mappings']} == {

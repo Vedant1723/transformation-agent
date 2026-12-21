@@ -52,3 +52,36 @@ class OnboardRequest(BaseModel):
     errorResponse: PartnerSide | None = None
     use_learned: bool = True
     run_tests: bool = True
+
+
+ContractKind = Literal['lookup', 'payment']
+
+
+class ClassifyItem(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: str = Field(default='', max_length=80)
+    payload: Any
+    format: Literal['JSON', 'XML', 'ISO'] | None = None
+
+
+class ClassifyRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    items: list[ClassifyItem] = Field(min_length=1, max_length=100)
+
+
+class FieldPresetRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    action: Literal['save', 'delete'] = 'save'
+    id: str | None = Field(default=None, max_length=80)
+    name: str = Field(default='', max_length=60)
+    kind: ContractKind = 'lookup'
+    fields: Any = None
+
+
+class AppendRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    payload: str = Field(min_length=1, max_length=500_000)
+    format: Literal['JSON', 'XML'] = 'JSON'
+    kind: ContractKind
+    bag: str | None = Field(default=None, max_length=80, pattern=r'^[A-Za-z_][\w-]*$')
+    fields: dict[str, Any] = Field(min_length=1, max_length=50)
