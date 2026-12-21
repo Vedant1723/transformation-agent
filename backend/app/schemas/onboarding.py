@@ -9,6 +9,12 @@ class DocumentRequest(BaseModel):
     content: str = Field(min_length=1, max_length=13_400_000, description='The file, base64 encoded. At most 10 MB before encoding.')
 
 
+class PlanRequest(DocumentRequest):
+    # A plan written elsewhere, for instance by a model from prompts/document_plan.md, to put through the final check.
+    plan: dict[str, Any] | None = None
+    include_prompt: bool = False
+
+
 class StatusValues(BaseModel):
     field: str = Field(default='', max_length=200)
     success: str | int | float | bool = 'SUCCESS'
@@ -52,6 +58,8 @@ class OnboardRequest(BaseModel):
     errorResponse: PartnerSide | None = None
     use_learned: bool = True
     run_tests: bool = True
+    # This operation's part of the document plan. When given, it is followed: nothing else is matched or guessed.
+    plan: dict[str, Any] | None = None
 
 
 ContractKind = Literal['lookup', 'payment']

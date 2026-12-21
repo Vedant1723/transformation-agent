@@ -193,7 +193,10 @@ def test_partner_document_to_tested_transformations(client, name):
         post(client, 'presets', {'id': preset, 'name': preset, 'request': sent, 'response': back, 'status': {'field': 'status', 'success': 'SUCCESS', 'failure': 'FAILED'}})
     document = post(client, 'documents', {'filename': name, 'content': base64.b64encode(path.read_bytes()).decode()})
     for item in document['operations']:
-        data = post(client, 'onboard', {'preset': item['preset'], **{k: item[k] for k in ('request', 'response', 'errorResponse') if item[k]}})
+        # A document without descriptions is skipped by the plan; a person then chooses the standard API, as here.
+        preset = item['preset'] or {'Account Validation API': 'LookupDetails', 'Bill Payment API': 'ProcessTxn', 'Payment Status API': 'TxnStatus'}[item['name']]
+        assert item['plan'] or item['skipped']['category'] == 'UNCERTAIN'
+        data = post(client, 'onboard', {'preset': preset, **{k: item[k] for k in ('request', 'response', 'errorResponse') if item[k]}})
         assert data['problems'] == {}
         for side in ('request', 'response'):
             assert data[side]['result']['unmapped_fields'] == []
@@ -203,3 +206,19 @@ def test_partner_document_to_tested_transformations(client, name):
         if item['errorResponse']:
             failed = next(t for t in data['response']['tests'] if t['name'] == 'Partner failure')
             assert json.loads(failed['result']['output'])['status'] == 'FAILED'
+
+
+def test_building_from_the_document_plan_renders(client):
+    """The plan is followed: unmapped fields stay unmapped, and what it fixes still renders and reports failures."""
+    import base64
+    path = Path(__file__).resolve().parents[2] / 'sample-data' / 'partner-documents' / 'demo-power.pdf'
+    document = post(client, 'documents', {'filename': 'demo-power.pdf', 'content': base64.b64encode(path.read_bytes()).decode()})
+    for item in document['operations']:
+        assert item['plan'], item['skipped']
+        data = post(client, 'onboard', {'preset': item['preset'], 'plan': item['plan'], **{k: item[k] for k in ('request', 'response', 'errorResponse') if item[k]}})
+        assert data['problems'] == {}
+        for side in ('request', 'response'):
+            plan = item['plan'][side + '_plan']
+            rows = {r['target_field']: r['source_field'] for r in data[side]['result']['mappings']}
+            assert all(rows[t] == '' for t in plan['unmapped'] if t in rows)
+            assert data[side]['tests'] and all(t['ok'] for t in data[side]['tests']), [(t['name'], t['result']['error']) for t in data[side]['tests']]

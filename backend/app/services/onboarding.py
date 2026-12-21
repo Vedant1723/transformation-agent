@@ -9,6 +9,7 @@ from app.schemas.onboarding import OnboardRequest
 from app.schemas.transformations import TransformationChatRequest, TransformationTestRequest
 from app.services import presets, transformations
 from app.services.field_learning import current_model
+from app.transformations import document_plan
 from app.transformations.document_parser import STATUS_NAMES, canonical, parse_document
 from app.transformations.payload_generator import generate_payload
 from app.transformations.workbench import leaves, normalize, path_name, xml_root
@@ -31,13 +32,47 @@ def read_document(request, user, db):
         exception_event('app.services.onboarding.read_document', exc, handled=True)
         raise HTTPException(422, 'This document could not be read. Save it again, or upload it in another format.') from exc
     available = presets.all_presets(user, db)
-    for item in result['operations']:
-        item['preset'] = presets.suggest(item['name'], available)
-        if item['preset'] is None and item['request']:
-            item['preset'] = presets.suggest_by_fields(item['request']['payload'], item['request']['format'], available, current_model(user.id, db))
+    plan = document_plan.build(result, available)
+    attach_plan(result, plan)
     found = len(result['operations'])
-    activity.step('document.read', f"Read the document: {found} API{'' if found == 1 else 's'} found, {sum(1 for o in result['operations'] if o['preset'])} matched to a standard API")
+    activity.step('document.read', f"Read the document: {found} API{'' if found == 1 else 's'} found, {len(plan['operations'])} planned, "
+                  f"{len(plan['skipped'])} skipped, {sum(r['blocking'] for r in plan['review'])} questions that need an answer")
     return {'success': True, 'data': result}
+
+
+def attach_plan(result, plan):
+    """Each operation gets its part of the plan. The document's own text is not sent back: it can hold secrets."""
+    planned = {op['name']: op for op in plan['operations']}
+    skipped = {op['name']: op for op in plan['skipped']}
+    for item in result['operations']:
+        mine = planned.pop(item['name'], None)
+        item['plan'] = {'category': mine['category'], 'evidence': mine['evidence'], 'authentication': mine['authentication'],
+                        'encryption': mine['encryption'], 'request_plan': mine['request_plan'], 'response_plan': mine['response_plan']} if mine else None
+        item['skipped'] = None if mine else skipped.pop(item['name'], None)
+        item['review'] = [r for r in plan['review'] if r['operation'] == item['name']]
+        item['preset'] = mine['preset'] if mine else None
+        item.pop('text', None)
+    result.pop('text', None)
+    result['plan'] = plan
+
+
+@traced('app.services.onboarding.plan_document', level=10)
+def plan_document(request, user, db):
+    """The plan alone, in the prompt's format. With `plan`, a plan written elsewhere is put through the prompt's final check."""
+    import base64
+    try:
+        result = parse_document(re.split(r'[\\/]', request.filename)[-1], base64.b64decode(request.content, validate=True))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc) or 'The file did not arrive intact. Upload it again.') from exc
+    available = presets.all_presets(user, db)
+    if request.plan is not None:
+        plan, notes = document_plan.check(request.plan, result['text'], available)
+    else:
+        plan, notes = document_plan.build(result, available), []
+    data = {'plan': plan, 'notes': notes}
+    if request.include_prompt:
+        data['prompt'] = document_plan.prompt(available, result['text'])
+    return {'success': True, 'data': data}
 
 
 def fields_of(payload, fmt):
@@ -199,12 +234,33 @@ def run_tests(data, context, source, failure, preset, user, db):
     return results, ''
 
 
+def planned(direction, side, preset, context):
+    """What the document plan fixes for one side: mappings (unmapped fields stay empty), rules and conditions. Nothing is guessed."""
+    mappings = {**side['mappings'], **{name: '' for name in side['unmapped']}}
+    changes = {'mappings': mappings, 'use_learned': False}
+    if direction == 'REQUEST':
+        rules = [{'field': r['field'], 'type': r['type'], **({'value': r['value']} if r['value'] is not None else {}),
+                  'message': f"{r['field']}: {r['evidence']}"[:200], 'on_failure': 'stop'} for r in side['rules']]
+        needed = {r['field'] for r in rules}
+        rules += [{'field': f, 'type': 'required', 'on_failure': 'fallback', 'fallback_value': ''} for f in side['optional'] if f not in needed]
+        changes['validations'] = rules
+    else:
+        changes['conditions'] = [{k: c[k] for k in ('target', 'branches', 'else')} for c in side['conditions']]
+        lists = {s for s in side['mappings'].values() if re.search(r'\.\d+(\.|$)', s)}
+        changes['validations'] = [{'field': s, 'type': 'required', 'on_failure': 'fallback', 'fallback_value': ''}
+                                  for s in side['mappings'].values() if s and s[0] not in '@=' and s not in lists]
+    return context.model_copy(update=changes)
+
+
 def build(direction, ours, partner, preset, failure, request, user, db):
     sent = direction == 'REQUEST'
     fmt = 'XML' if isinstance(ours, str) else 'JSON'
     source, target = ((fmt, ours), (partner.format, partner.payload)) if sent else ((partner.format, partner.payload), (fmt, ours))
     context = TransformationChatRequest(direction=direction, use_learned=request.use_learned,
         source={'format': source[0], 'payload': source[1]}, target={'format': target[0], 'payload': target[1]})
+    side = (request.plan or {}).get('request_plan' if sent else 'response_plan')
+    if side:
+        return finish_build(direction, planned(direction, side, preset, context), partner, failure, preset, request, user, db, [])
     first, notes = transformations.preview(context, user, db), []
     changes = {}
     payload = context.source.payload
@@ -232,6 +288,20 @@ def build(direction, ours, partner, preset, failure, request, user, db):
         inside_lists = {r['source_field'] for r in first['mappings'] if re.search(r'\.\d+(\.|$)', r['source_field'])}
         changes['validations'] = blank_when_missing(first['mappings'], inside_lists)
     context = context.model_copy(update={**changes, 'source': context.source.model_copy(update={'payload': payload})})
+    return finish_build(direction, context, partner, failure, preset, request, user, db, notes)
+
+
+def finish_build(direction, context, partner, failure, preset, request, user, db, notes):
+    sent = direction == 'REQUEST'
+    if sent and context.source.format == 'JSON' and context.mappings:
+        # Realistic input: the partner's own sample values, in our fields.
+        wanted = fields_of(partner.payload, partner.format)
+        payload = json.loads(json.dumps(context.source.payload))
+        for target, source in context.mappings.items():
+            if source and not source.startswith(('@', '=', 'header')):
+                put(payload, source, wanted.get(target))
+        context = context.model_copy(update={'source': context.source.model_copy(update={'payload': payload})})
+    payload = context.source.payload
     data = transformations.transformation_chat(context, user, db)['data']
     data['warnings'] += notes
     tests, problem = run_tests(data, context, payload, failure, preset, user, db) if request.run_tests else ([], '')

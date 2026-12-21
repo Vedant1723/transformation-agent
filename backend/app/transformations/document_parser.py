@@ -168,6 +168,21 @@ def is_required(text, heading):
     return True if yes else False if no else None
 
 
+def header_label(text):
+    """“Request headers” or “Headers:” label a headers table; a sentence that mentions a header does not."""
+    return bool(HEADERS.search(text)) and len(text.strip()) <= 40 and not re.search(r'[.!?]\s*$', text.strip())
+
+
+def row_text(row):
+    """A table row as one line of text, the same way document_text() writes it."""
+    return ' | '.join(re.sub(r'\s+', ' ', cell).strip() for cell in row if cell and cell.strip())
+
+
+def render(block):
+    """A block as text: what evidence quotes are checked against."""
+    return '\n'.join(row_text(row) for row in block.rows) if block.kind == 'table' else block.text
+
+
 def read_fields(rows):
     header = columns(rows[0]) if rows else {}
     if 'name' not in header or len(header) < 2:
@@ -178,7 +193,8 @@ def read_fields(rows):
         name = re.sub(r'\s+', '', cell(row, 'name')).strip('"\'`*').replace('[]', '.0').replace('/', '.').strip('.')
         if not re.fullmatch(r'[A-Za-z_@][\w.:@-]{0,120}', name) and not re.fullmatch(r'\d{1,3}', name):
             continue
-        item = {'name': name}
+        # The row as it reads in the document: evidence for every rule taken from it.
+        item = {'name': name, 'evidence': row_text(row)}
         kind = cell(row, 'type').lower()
         if re.search(r'bool', kind):
             item['type'] = 'boolean'
@@ -205,6 +221,10 @@ def read_fields(rows):
         description = re.sub(r'\s+', ' ', cell(row, 'description'))
         if description:
             item['description'] = description[:300]
+            # “max 13”, “maximum length 20”, “up to 30 characters” written in the description.
+            limit = re.search(r'(?i)\b(?:max(?:imum)?|up to|at most)(?:\s+length)?(?:\s+of)?\s*[:=]?\s*(\d{1,4})\b', description)
+            if limit and not any(k in item for k in ('length', 'max_length')) and item.get('type') not in ('array', 'object', 'number'):
+                item['max_length'] = int(limit[1])
             choice = re.search(r'(?i)(?:possible|allowed|accepted|valid)\s+values?(?:\s+(?:are|is))?\s*[:=-]?\s*(.+)|one of\s*[:(]?\s*(.+)', description)
             if choice:
                 text = re.split(r'\.\s|[;)]', choice[1] or choice[2])[0]
@@ -317,10 +337,10 @@ def parse_blocks(blocks):
             # “Response to a payment request” is about the response.
             role = 'request' if asked and (not answered or asked.start() < answered.start()) else 'response'
             failed = bool(FAILED.search(text)) and role == 'response'
-            in_headers = bool(HEADERS.search(text))
+            in_headers = header_label(text)
         elif FAILED.search(text):
             failed = role == 'response'
-        elif HEADERS.search(text):
+        elif header_label(text):
             in_headers = True
 
     def endpoint(text, page):
@@ -381,49 +401,52 @@ def parse_blocks(blocks):
         run.clear()
 
     for block in blocks:
-        if block.kind == 'text':
-            numbered = re.match(r'\s*\d+(\.\d+)*[.)]?\s+[A-Z][\w /&()-]{2,70}$', block.text)
-            if not (numbered and not any(c in block.text for c in '{}<>"=')):
-                run.append((block.text, block.page))
-                continue
-        if block.kind == 'table':
-            texts = [cell for row in block.rows for cell in row if cell]
-            # Samples are often pasted into a one-cell box.
-            if any(re.search(r'\{\s*["“”]|<[A-Za-z_][\w:.-]*[\s>]', cell) for cell in texts):
-                for row in block.rows:
-                    run.append(('\n'.join(cell for cell in row if cell), block.page))
+        for _ in (1,):  # One pass; `continue` below ends the pass, then the text is kept.
+            if block.kind == 'text':
+                numbered = re.match(r'\s*\d+(\.\d+)*[.)]?\s+[A-Z][\w /&()-]{2,70}$', block.text)
+                if not (numbered and not any(c in block.text for c in '{}<>"=')):
+                    run.append((block.text, block.page))
+                    continue
+            if block.kind == 'table':
+                texts = [cell for row in block.rows for cell in row if cell]
+                # Samples are often pasted into a one-cell box.
+                if any(re.search(r'\{\s*["“”]|<[A-Za-z_][\w:.-]*[\s>]', cell) for cell in texts):
+                    for row in block.rows:
+                        run.append(('\n'.join(cell for cell in row if cell), block.page))
+                    continue
+                flush()
+                fields = read_fields(block.rows)
+                if fields:
+                    item = operation(block.page)
+                    if in_headers:
+                        item['headers'] += fields
+                        in_headers = False
+                    else:
+                        item['tables'][role or 'request'] += fields
+                else:
+                    for row in block.rows:
+                        labels(' '.join(row)) if len(row) < 3 and not any(len(c) > 60 for c in row) else None
+                        endpoint(' '.join(row), block.page)
                 continue
             flush()
-            fields = read_fields(block.rows)
-            if fields:
-                item = operation(block.page)
-                if in_headers:
-                    item['headers'] += fields
-                    in_headers = False
-                else:
-                    item['tables'][role or 'request'] += fields
-            else:
-                for row in block.rows:
-                    labels(' '.join(row)) if len(row) < 3 and not any(len(c) > 60 for c in row) else None
-                    endpoint(' '.join(row), block.page)
-            continue
-        flush()
-        name = title(block.text)
-        if is_generic(name):
-            labels(name)
-            continue
-        document = document or name
-        bare = re.sub(r'(?i)\b(sample|example|request|response|success(ful)?|failure|failed|error|json|xml|payload|body)\b', '', name).strip(' -–:')
-        # “Payment request” and “Payment response” are two halves of one operation.
-        if current and bare and canonical(bare) == canonical(current['base']):
-            labels(name)
-            continue
-        current = new_operation(name, block.page)
-        current['base'] = bare or name
-        operations.append(current)
-        role, failed, in_headers = None, False, False
-        labels(name) if bare != name else None
-        endpoint(block.text, block.page)
+            name = title(block.text)
+            if is_generic(name):
+                labels(name)
+                continue
+            document = document or name
+            bare = re.sub(r'(?i)\b(sample|example|request|response|success(ful)?|failure|failed|error|json|xml|payload|body)\b', '', name).strip(' -–:')
+            # “Payment request” and “Payment response” are two halves of one operation.
+            if current and bare and canonical(bare) == canonical(current['base']):
+                labels(name)
+                continue
+            current = new_operation(name, block.page)
+            current['base'] = bare or name
+            operations.append(current)
+            role, failed, in_headers = None, False, False
+            labels(name) if bare != name else None
+            endpoint(block.text, block.page)
+        if current is not None:
+            current.setdefault('text', []).append(render(block))
     flush()
     return operations, problems, document
 
@@ -473,6 +496,8 @@ def from_postman(data):
             if not isinstance(request, dict):
                 continue
             item = new_operation(str(entry.get('name') or 'Request')[:90])
+            described = request.get('description')
+            item['text'] = [item['name']] + ([str(described.get('content') if isinstance(described, dict) else described)] if described else [])
             url = request.get('url')
             item['url'] = fill(url.get('raw') if isinstance(url, dict) else url)
             item['method'] = str(request.get('method') or '').upper()
@@ -558,6 +583,7 @@ def from_openapi(data):
             if method not in ('get', 'post', 'put', 'patch', 'delete') or not isinstance(spec, dict):
                 continue
             item = new_operation(str(spec.get('summary') or spec.get('operationId') or f'{method.upper()} {path}')[:90])
+            item['text'] = [str(spec[k]) for k in ('summary', 'description') if spec.get(k)]
             server = next((s.get('url', '') for s in data.get('servers') or [] if isinstance(s, dict)), '')
             item['method'], item['url'] = method.upper(), server.rstrip('/') + path
             parameters = [resolve(p) for p in spec.get('parameters') or []]
@@ -609,6 +635,8 @@ def parse_document(filename, data):
             name = ''  # The first sheet names an operation, not the partner.
         elif any(item['name'] == name and (item['request'] or item['response']) for item in operations):
             name = ''  # No document title: the first heading is already an API.
+    from app.transformations.document_plan import redact_text  # Quotes are checked against the text with its secrets removed.
+    text = data.decode('utf-8-sig', errors='replace') if kind in ('json', 'yaml', 'yml', 'postman_collection') else '\n'.join(render(b) for b in blocks)
     operations = finish(operations)
     if len(operations) > 60:
         operations = operations[:60]
@@ -626,4 +654,4 @@ def parse_document(filename, data):
     partner = re.sub(r'(?i)\b(api|rest|soap|integration|specifications?|specs?|documents?|documentation|docs?|guide|manual|technical|interface|collection|postman|v?\d+(\.\d+)*|final|draft|partners?)\b', ' ',
                      re.sub(r'[_\-.]+', ' ', name if name and not is_generic(name) else filename.rsplit('.', 1)[0]))
     return {'partner': re.sub(r'\s+', ' ', partner).strip(' -–:')[:60] or filename.rsplit('.', 1)[0][:60],
-            'filename': filename, 'kind': kind, 'operations': copy.deepcopy(operations), 'warnings': list(dict.fromkeys(problems))}
+            'filename': filename, 'kind': kind, 'operations': copy.deepcopy(operations), 'warnings': list(dict.fromkeys(problems)), 'text': redact_text(text[:2_000_000])}

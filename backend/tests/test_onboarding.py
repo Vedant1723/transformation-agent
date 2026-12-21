@@ -202,9 +202,13 @@ def test_conditions_filters_and_fixed_values_are_remembered(client, monkeypatch)
     assert changed['conditions'] == []
 
 
-def test_standard_api_can_be_suggested_from_fields_alone(client):
-    def suggested(payload):
-        text = f'# X\n## Operacion\nRequest\n{json.dumps(payload)}'
-        return post(client, 'documents', {'filename': 'x.md', 'content': base64.b64encode(text.encode()).decode()})['operations'][0]['preset']
-    assert suggested({'txnRef': '1', 'acctNo': '2', 'paidAmount': 5, 'ccy': 'KES'}) == 'ProcessTxn'
-    assert suggested({'foo': '1', 'bar': '2'}) is None
+def test_operations_are_classified_by_what_the_document_says_they_do(client):
+    def read(description):
+        text = f'# X\n## Operacion\n{description}\nRequest\n{json.dumps({"txnRef": "1", "acctNo": "2", "paidAmount": 5, "ccy": "KES"})}'
+        return post(client, 'documents', {'filename': 'x.md', 'content': base64.b64encode(text.encode()).decode()})
+    paid = read('Posts a bill payment to the customer account.')['operations'][0]
+    assert paid['preset'] == 'ProcessTxn' and paid['plan']['category'] == 'PROCESS_TRANSACTION'
+    assert paid['plan']['evidence'] == 'Posts a bill payment to the customer account.'
+    # The prompt: never by name, URL or method. With no description there is not enough information.
+    unknown = read('')['operations'][0]
+    assert unknown['preset'] is None and unknown['skipped']['category'] == 'UNCERTAIN'
