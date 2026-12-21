@@ -70,6 +70,13 @@ def parse(prompt, opco='', context=None):
     if tenant:
         text = ' '.join((text[:tenant.start()] + ' ' + text[tenant.end():]).split())
     places, rest = _countries(text)
+    # “find templates acme”, “search template pay in Kenya”, “list templates”: a search by flow name.
+    search = re.match(r'\s*(?:(?:find|search(?:\s+for)?|look\s+for)\s+(?:sculpt\s+)?templates?|(?:list|show)\s+(?:all\s+)?(?:sculpt\s+)?templates)\b(.*)$', rest.replace('\0', ' '), re.I)
+    if search:
+        words = re.sub(r'^\s*(?:named|called|matching|like|with|for|containing)\b', '', search[1].strip(), flags=re.I)
+        words = re.sub(r'(?:^|\s+)(?:in|from|for|of|on)\s*$', '', words.strip(), flags=re.I).strip(' "“”.?')
+        return complete({'action': 'search', 'kind': 'template', 'id': words, 'owner': None, 'opcos': places or ([opco] if opco else []), 'changes': [],
+                         'category': '', 'copyId': '', 'routeId': '', 'tenantId': ''})
     quoted = re.findall(r'"([^"]+)"|“([^”]+)”', rest)
     names = [a or b for a, b in quoted]
     tokens = re.findall(r'"[^"]+"|“[^”]+”|https?://\S+|[^\s,;()?!“”"]+', rest.replace('\0', ' '))
@@ -173,7 +180,7 @@ def complete(intent):
         return question('Which country?', 'opco', intent, [f'{name} ({code})' for code, (name, _, _) in OPCOS.items()])
     if action == 'list' and kind == 'biller' and not intent['category']:
         return question('Which category of billers?', 'category', intent)
-    if kind == 'category' or action == 'list' and kind == 'biller':
+    if kind == 'category' or action == 'list' and kind == 'biller' or action == 'search':
         return intent
     if action == 'compare' and len(set(intent['opcos'])) < 2:
         return question('Compare with which country?', 'opco2', intent, [f'{name} ({code})' for code, (name, _, _) in OPCOS.items() if code != intent['opcos'][0]])

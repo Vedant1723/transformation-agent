@@ -61,6 +61,7 @@ Addresses are only in configuration, never in the code. The UI lists any that ar
 | `ESB_PATH_PASSTHROUGH_UPDATE` | must contain `{id}` |
 | `ESB_PATH_TEMPLATE_GET` | `?flowName=` and `&tenantId=` |
 | `ESB_PATH_TEMPLATE_CREATE`, `ESB_PATH_TEMPLATE_UPDATE` | |
+| `ESB_PATH_TEMPLATE_LIST` | `?name=&flowName=&paged=true&page=&size=&sort=`, plus an `opco` header as in its contract |
 
 The timeout and certificate settings are shared with Sculpt: `JAVA_RUNTIME_TIMEOUT_SECONDS`, `JAVA_RUNTIME_TLS_VERIFY` and `SSL_CERT_FILE`.
 

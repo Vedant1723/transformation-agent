@@ -36,6 +36,21 @@ def listing(kind, opco, params):
         return []
 
 
+def search_templates(opco, query, page=0, size=10):
+    """Templates whose flow name or name contains the words, a page at a time, newest contract first as Sculpt returns them."""
+    query = ' '.join(str(query or '').split())[:120]
+    try:
+        # The listing API also takes the country in an “opco” header, as in its contract.
+        data = call('template.list', opco, params={'name': query, 'flowName': query, 'paged': 'true', 'page': page, 'size': size, 'sort': ''}, extra={'opco': opco})
+    except NotFound:
+        data = {}
+    page_of = data if isinstance(data, dict) else {}
+    rows = page_of['content'] if isinstance(page_of.get('content'), list) else records.rows(data)
+    items = [sculpt.summary_of(row) for row in rows if isinstance(row, dict)]
+    return {'items': items, 'total': int(page_of.get('totalElements') or len(items)), 'page': int(page_of.get('number') or page),
+            'pages': int(page_of.get('totalPages') or 1), 'last': bool(page_of.get('last', True)), 'query': query}
+
+
 def fetch(kind, opco, params):
     """One live record, with nothing hidden. Only for use inside the backend."""
     ident = params.get('id', '')

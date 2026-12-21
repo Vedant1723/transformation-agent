@@ -33,7 +33,7 @@ class Context(BaseModel):
 
 
 class Intent(BaseModel):
-    action: Literal['read', 'list', 'create', 'update', 'enable', 'disable', 'compare', 'copy']
+    action: Literal['read', 'list', 'search', 'create', 'update', 'enable', 'disable', 'compare', 'copy']
     kind: Literal['biller', 'route', 'passthrough', 'template', 'category'] | None = None
     id: str = Field(default='', max_length=200)
     owner: str | None = None
@@ -158,6 +158,20 @@ class TemplateTestRequest(BaseModel):
 def template_test(request: TemplateTestRequest, user: UserModel = Depends(get_current_user)):
     """Render each side of a template, as it is being edited, with its own samples. Nothing is saved."""
     return {'success': True, 'data': {'tests': sculpt.test(request.body)}}
+
+
+class TemplateSearch(BaseModel):
+    opco: str
+    query: str = Field(default='', max_length=120)
+    page: int = Field(default=0, ge=0, le=10000)
+    size: int = Field(default=10, ge=1, le=50)
+    _opco = field_validator('opco')(known)
+
+
+@router.post('/templates')
+def templates(request: TemplateSearch, user: UserModel = Depends(get_current_user)):
+    """Find templates by part of their flow name, a page at a time."""
+    return {'success': True, 'data': service.search_templates(request.opco, request.query, request.page, request.size)}
 
 
 @router.post('/template-open')

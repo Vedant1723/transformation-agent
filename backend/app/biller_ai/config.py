@@ -11,7 +11,7 @@ OPERATIONS = {
     'biller.list': (), 'biller.categories': (), 'biller.get': ('code',), 'biller.create': (), 'biller.update': ('code',),
     'route.get': (), 'route.create': (), 'route.update': (),
     'passthrough.get': (), 'passthrough.create': (), 'passthrough.update': ('id',),
-    'template.get': (), 'template.create': (), 'template.update': (),
+    'template.get': (), 'template.create': (), 'template.update': (), 'template.list': (),
 }
 TEST_LABELS = {'uat', 'dev', 'sit', 'qa', 'test', 'staging', 'localhost', '127'}
 

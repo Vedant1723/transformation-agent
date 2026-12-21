@@ -39,6 +39,7 @@ data:
   ESB_PATH_TEMPLATE_GET: "/sculpt/v1/template"
   ESB_PATH_TEMPLATE_CREATE: "/arch-in/web/sculpt/v1/create-template"
   ESB_PATH_TEMPLATE_UPDATE: "/arch-in/web/sculpt/v1/update-template"
+  ESB_PATH_TEMPLATE_LIST: "/sculpt/v1/template-listing"
   # New routes listen on this path followed by their ID.
   ESB_ROUTE_PREFIX: "/arch/web"
   ESB_SERVICE_ID: "integration_controlroom_web"

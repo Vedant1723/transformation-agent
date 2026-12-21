@@ -309,6 +309,40 @@ def test_find_a_template_by_flow_name_and_tenant(org):
     assert data['kind'] == 'draft' and data['draft']['params']['tenantId'] == 'MW'
 
 
+def test_search_templates_by_flow_name(org):
+    found = org('templates', {'opco': 'KE', 'query': 'cards'})
+    assert found['total'] >= 1 and found['page'] == 0 and found['items'][0]['flowName'] == FLOW
+    item = found['items'][0]
+    assert item['tenantId'] == 'KE' and item['hasRequest'] is True and item['requestType'] == 'JSONTOJSON' and 'headers' not in item and 'requestTemplate' not in item
+    assert org('templates', {'opco': 'KE', 'query': 'nothing-like-this'})['items'] == []
+    assert org('templates', {'opco': 'KE', 'query': '', 'size': 1})['items'].__len__() == 1
+
+
+@pytest.mark.parametrize('prompt,words', [('find templates cards in Kenya', 'cards'), ('list templates in KE', ''), ('search template "CreateAccount" in Kenya', 'CreateAccount')])
+def test_ask_to_search_templates(org, prompt, words):
+    data = ask(org, prompt)
+    assert data['kind'] == 'list' and data['of'] == 'template' and data['query'] == words and data['items'][0]['flowName'] == FLOW
+
+
+def test_request_samples_use_sculpts_structure(monkeypatch):
+    seen = {}
+    def render(self, template, payload, direction='REQUEST', additionalProperties=None, headers=None, **kw):
+        seen.update(payload=payload, headers=headers, properties=additionalProperties)
+        return {'success': True, 'output': '{"a":"1"}'}
+    monkeypatch.setattr(FreeMarkerRuntimeClient, 'execute', render)
+    wrapped = '{"inputRequest": {"msisdn": "1"}, "inputHeaders": {"x-id": "7"}, "additionalProperties": {"lang": "en"}}'
+    [test] = sculpt.test({'requestTemplate': '{"a":"${body.request.msisdn}"}', 'requestInput': wrapped, 'idealRequestOutput': '{"a":"1"}'})
+    assert test['status'] == 'passed' and seen == {'payload': {'msisdn': '1'}, 'headers': {'x-id': '7'}, 'properties': {'lang': 'en'}}
+    [side] = sculpt.workbench({'requestTemplate': '{"a":"${body.request.msisdn}"}', 'requestInput': wrapped})
+    assert json.loads(side['source']) == {'msisdn': '1'} and json.loads(side['headers']) == {'x-id': '7'} and json.loads(side['properties']) == {'lang': 'en'}
+    sent = json.loads(sculpt.fields('request', {'template': 't', 'source': '{"msisdn": "1"}', 'headers': '{"x-id": "7"}', 'properties': '', 'sourceFormat': 'JSON', 'targetFormat': 'XML'})['requestInput'])
+    assert sent == {'inputRequest': {'msisdn': '1'}, 'inputHeaders': {'x-id': '7'}, 'additionalProperties': {}}
+    assert 'inputRequest' not in sculpt.fields('response', {'template': 't', 'source': '<a/>', 'sourceFormat': 'XML', 'targetFormat': 'JSON'})['responsePayload']
+    # A sample made from the template is kept in Sculpt's structure.
+    [made] = sculpt.test({'requestTemplate': '{"a":"${body.request.code}"}', 'requestInput': ''})
+    assert set(json.loads(made['input'])) == {'inputRequest', 'inputHeaders', 'additionalProperties'}
+
+
 def test_transformation_types():
     assert sculpt.formats('XMLTOJSON') == ('XML', 'JSON') and sculpt.formats(None) == ('JSON', 'JSON') and sculpt.formats('odd') == ('JSON', 'JSON')
     assert sculpt.fields('response', {'template': 't', 'source': 's', 'target': 'x', 'sourceFormat': 'XML', 'targetFormat': 'JSON'}) == {

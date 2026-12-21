@@ -30,6 +30,54 @@ def kind_of(source, target):
     return f'{source}TO{target}'
 
 
+def has_body(template):
+    """More than the standard setup lines."""
+    return bool(NOT_CONTENT.sub('', _text(template)))
+
+
+def summary_of(record):
+    """What a search result needs, without headers or other settings that may hold secrets."""
+    return {'flowName': record.get('flowName') or '', 'tenantId': record.get('tenantId') or '', 'status': record.get('status') or '',
+            'httpMethod': record.get('httpMethod') or '', 'url': _text(record.get('url'))[:200], 'namespace': record.get('namespace') or '',
+            'requestType': record.get('requestTransformationType') or '', 'responseType': record.get('responseTransformationType') or '',
+            'hasRequest': has_body(record.get('requestTemplate')), 'hasResponse': has_body(record.get('responseTemplate')),
+            'updatedAt': record.get('updatedAt') or '', 'updatedBy': record.get('updatedBy') or ''}
+
+
+def unwrap(text):
+    """A request sample as Sculpt keeps it, {inputRequest, inputHeaders, additionalProperties}, split into its parts.
+    Anything else is the request itself."""
+    try:
+        value = json.loads(text) if isinstance(text, str) and text.strip().startswith('{') else None
+    except ValueError:
+        value = None
+    if isinstance(value, dict) and 'inputRequest' in value:
+        body = value['inputRequest']
+        return (body if isinstance(body, str) else json.dumps(body, ensure_ascii=False, indent=2),
+                value.get('inputHeaders') if isinstance(value.get('inputHeaders'), dict) else {},
+                value.get('additionalProperties') if isinstance(value.get('additionalProperties'), dict) else {})
+    return _text(text), {}, {}
+
+
+def wrap(source, headers=None, properties=None, fmt='JSON'):
+    """A request sample in Sculpt's structure."""
+    body = source
+    if fmt != 'XML' and isinstance(source, str):
+        try:
+            body = json.loads(source) if source.strip() else {}
+        except ValueError:
+            body = source
+    return json.dumps({'inputRequest': body, 'inputHeaders': headers or {}, 'additionalProperties': properties or {}}, ensure_ascii=False, indent=2)
+
+
+def _object(text):
+    try:
+        value = json.loads(text) if isinstance(text, str) and text.strip() else text
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def _text(value):
     if value is None:
         return ''
@@ -52,7 +100,11 @@ def sides(record):
 def fields(side, part):
     """Template fields for one side of a transformation."""
     template, sample, ideal, kind = SIDES[side]
-    return {template: part['template'], sample: part.get('source') or '', ideal: part.get('target') or '',
+    source = part.get('source') or ''
+    if side == 'request':
+        # Sculpt keeps the request sample as {inputRequest, inputHeaders, additionalProperties}.
+        source = wrap(source, _object(part.get('headers')), _object(part.get('properties')), part.get('sourceFormat') or 'JSON')
+    return {template: part['template'], sample: source, ideal: part.get('target') or '',
             kind: kind_of(part.get('sourceFormat') or 'JSON', part.get('targetFormat') or 'JSON')}
 
 
@@ -88,14 +140,14 @@ def test_side(part):
     if not NOT_CONTENT.sub('', template):
         result['note'] = 'The template only sets up variables, so it sends no body. There is nothing to test.'
         return result
-    sample = part['source']
+    sample, headers, properties = unwrap(part['source']) if side == 'request' else (part['source'], {}, {})
     if _empty(sample, source_format):
         try:
             made = generate_payload(template, source_format, side.upper())['input_payload']
-            # A request sample comes wrapped as Sculpt receives it; the renderer adds that wrapper itself.
-            made = made.get('inputRequest', made) if isinstance(made, dict) else made
-            sample = made if isinstance(made, str) else json.dumps(made, ensure_ascii=False, indent=2)
-            result['input'], result['note'] = sample, 'No sample is saved with this template, so I made one from the fields it reads.'
+            # A request sample comes in Sculpt's structure; the renderer takes its parts separately.
+            result['input'] = made if isinstance(made, str) else json.dumps(made, ensure_ascii=False, indent=2)
+            sample, headers, properties = unwrap(result['input']) if side == 'request' else (result['input'], {}, {})
+            result['note'] = 'No sample is saved with this template, so I made one from the fields it reads.'
         except (ValueError, KeyError, TypeError) as exc:
             if re.search(r'\$\{|<#(?:list|if)\b', template):
                 result['note'] = f'No sample is saved with this template, and I could not make one: {exc}'
@@ -109,7 +161,8 @@ def test_side(part):
         result.update(status='failed', error=f'The saved sample is not valid {source_format}: {exc}')
         return result
     try:
-        rendered = FreeMarkerRuntimeClient().execute(template, payload, side.upper(), source_format=source_format, target_format=target_format)
+        rendered = FreeMarkerRuntimeClient().execute(template, payload, side.upper(), additionalProperties=properties, headers=headers,
+                                                     source_format=source_format, target_format=target_format)
     except (httpx.HTTPError, ValueError) as exc:
         result['note'] = (result['note'] + ' ' if result['note'] else '') + f'The template could not be tested, because the renderer is not available ({type(exc).__name__}).'
         return result
@@ -128,7 +181,7 @@ def test_side(part):
     except (ValueError, TypeError) as exc:
         result.update(status='failed', error=f'The output is not valid {target_format}: {exc}')
         return result
-    if part['expected'].strip() and sample == part['source']:
+    if part['expected'].strip() and not result['note'].startswith('No sample'):
         result['differences'] = _differences(output, part['expected'], target_format)
         result['status'] = 'different' if result['differences'] else 'passed'
         if not result['differences']:
@@ -175,7 +228,7 @@ def workbench(record):
     opened = []
     for part in sides(record):
         result = tests[part['side']]
-        source = result['input'] or part['source']
+        source, headers, properties = unwrap(result['input'] or part['source']) if part['side'] == 'request' else (result['input'] or part['source'], {}, {})
         target = part['expected'] or (result['output'] if result['status'] in ('passed', 'different') else '')
         source_fields, target_fields = _fields(source, part['sourceFormat']), _fields(target, part['targetFormat'])
         rows, seen = [], set()
@@ -186,5 +239,6 @@ def workbench(record):
             target_name = next((f for f in target_fields if f == found['target'] or f.endswith('.' + found['target'])), found['target'])
             rows.append({'target_field': target_name, 'source_field': _source_name(found['sources'][0], source_fields) if found['sources'] else '',
                          'confidence': 1, 'reason': 'In the live template' if found['sources'] else 'A value the template works out'})
-        opened.append({**part, 'source': source, 'target': target, 'rows': rows, 'sourceFields': source_fields, 'targetFields': target_fields, 'test': result})
+        opened.append({**part, 'source': source, 'target': target, 'headers': json.dumps(headers, indent=2) if headers else '',
+                       'properties': json.dumps(properties, indent=2) if properties else '', 'rows': rows, 'sourceFields': source_fields, 'targetFields': target_fields, 'test': result})
     return opened
