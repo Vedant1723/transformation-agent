@@ -6,7 +6,8 @@ All paths are under `/transformation-agent/api/v2/transformations`. No new prope
 |---|---|
 | `POST /documents` | Read a partner document and return its operations, samples and field rules |
 | `GET /presets`, `POST /presets` | The organisation's standard API formats (list; save or delete) |
-| `POST /onboard` | Build and test the request and response transformations for one operation |
+| `POST /documents/plan` | The document's mapping plan in the planning prompt's format; with `plan`, runs the prompt's final check on a plan written elsewhere; with `include_prompt`, returns the filled-in prompt |
+| `POST /onboard` | Build and test the request and response transformations for one operation; with `plan`, follow that operation's plan |
 | `GET /model` | Now also returns `data.field_model`: what has been learned and how well it works |
 | `POST /contracts/classify` | Which contract up to 100 payloads are: `lookup`, `payment` (process transaction) or `other` |
 | `GET /contracts/presets`, `POST /contracts/presets` | Fields to add into `customerParameters` or `orderDetails`: built in, learned, and saved ones (save or delete) |
@@ -87,3 +88,22 @@ JSON keeps every digit of long numbers and its key order. XML is supported too.
 
 Matching never connects one party of a payment to the other: `payer.name` is not filled from `payee.name`, and likewise for sender and
 receiver, debit and credit.
+
+## The document plan
+
+`backend/app/transformations/prompts/document_plan.md` is the planning prompt, kept word for word. `document_plan.py` applies its
+rules by fixed code, so no outside model is needed. `POST /documents` returns the plan with each operation (`plan`, `skipped`, `review`),
+and `POST /onboard` with `plan` follows it.
+
+- **Classification** uses what the document says an operation does: never its name, URL or method. LOOKUP reads or validates (a
+  status check is a lookup). PROCESS_TRANSACTION pays, posts, confirms, reverses or records. OTHER and UNCERTAIN are listed in `skipped`
+  with a reason; an operation the document never describes is UNCERTAIN. In the UI a person can still choose a standard API for it.
+- **Evidence:** each operation, rule and result code carries an exact quote from the document. A result code with no quote gives no
+  condition, and our status is then a question.
+- **Never guessed:** a field is mapped only when the name is the same, a known alias, or the same billing meaning, from the field's
+  name or its description ("your unique transaction reference"), and exactly one field fits. Anything else goes to `unmapped` with a
+  question; mandatory ones are `blocking`. When the plan is followed, unmapped fields stay empty instead of being filled by matching.
+- **Secrets:** passwords, tokens, keys, PINs and credentials are `REDACTED` in samples, quotes, the prompt and the returned text.
+- **Final check** (`document_plan.check`), on every plan, including one a model writes from the prompt: paths not in their sample or
+  standard API are removed, quotes not in the document are removed, only the documented keys are kept, and every target field appears
+  exactly once, in mappings, conditions or unmapped.
