@@ -41,6 +41,12 @@ def run(intent):
         return {**HELP, 'reply': 'I did not understand that. Name a biller, route, pass-through or template and a country, such as “fetch biller demo-power from Kenya”.'}
     opco, ident = intent['opcos'][0], intent['id']
     place = countries.name(opco)
+    if action == 'search':
+        found = service.search_templates(opco, ident)
+        words = f' matching “{ident}”' if ident else ''
+        return {'kind': 'list', 'agent': 'template', 'of': 'template', 'opco': opco, 'items': found['items'], 'routeId': '', 'total': found['total'], 'query': ident,
+                'reply': (f"{found['total']} template{'' if found['total'] == 1 else 's'}{words} in {place}" + (f", showing the first {len(found['items'])}." if found['total'] > len(found['items']) else '.'))
+                if found['items'] else f'No templates{words} were found in {place}.'}
     if kind == 'category':
         items = service.listing('category', opco, {})
         return {'kind': 'list', 'agent': 'biller', 'of': 'category', 'opco': opco, 'items': records.hide(items), 'reply': f"{len(items)} biller categor{'y' if len(items) == 1 else 'ies'} in {place}." if items else f'No biller categories were found in {place}.'}

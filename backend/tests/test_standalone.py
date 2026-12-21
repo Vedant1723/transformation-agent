@@ -8,7 +8,7 @@ from app.transformations.payload_generator import generate_payload
 def test_minimal_public_surface():
     client=TestClient(app)
     paths=client.get('/transformation-agent/api/v2/openapi.json').json()['paths']
-    assert len(paths)==19
+    assert len(paths)==20
     assert client.post('/api/v1/auth/login').status_code==404
     assert client.get('/transformation-agent/api/v2/health').json()['st'] is True
 

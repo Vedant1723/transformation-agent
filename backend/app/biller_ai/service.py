@@ -36,6 +36,21 @@ def listing(kind, opco, params):
         return []
 
 
+def search_templates(opco, query, page=0, size=10):
+    """Templates whose flow name or name contains the words, a page at a time, newest contract first as Sculpt returns them."""
+    query = ' '.join(str(query or '').split())[:120]
+    try:
+        # The listing API also takes the country in an “opco” header, as in its contract.
+        data = call('template.list', opco, params={'name': query, 'flowName': query, 'paged': 'true', 'page': page, 'size': size, 'sort': ''}, extra={'opco': opco})
+    except NotFound:
+        data = {}
+    page_of = data if isinstance(data, dict) else {}
+    rows = page_of['content'] if isinstance(page_of.get('content'), list) else records.rows(data)
+    items = [sculpt.summary_of(row) for row in rows if isinstance(row, dict)]
+    return {'items': items, 'total': int(page_of.get('totalElements') or len(items)), 'page': int(page_of.get('number') or page),
+            'pages': int(page_of.get('totalPages') or 1), 'last': bool(page_of.get('last', True)), 'query': query}
+
+
 def fetch(kind, opco, params):
     """One live record, with nothing hidden. Only for use inside the backend."""
     ident = params.get('id', '')
@@ -163,8 +178,8 @@ def advice(kind, before, body, opco=''):
 
 def draft_create(kind, opco, body):
     body = records.hide(body)
-    return _tested(kind, body, {'action': 'create', 'kind': kind, 'opco': opco, 'params': _params(kind, body), 'body': body,
-                                'changes': [], 'fingerprint': '', 'missing': problems_in(kind, body, opco), 'warnings': advice(kind, None, body, opco)})
+    return {'action': 'create', 'kind': kind, 'opco': opco, 'params': _params(kind, body), 'body': body,
+            'changes': [], 'fingerprint': '', 'missing': problems_in(kind, body, opco), 'warnings': advice(kind, None, body, opco)}
 
 
 def _params(kind, body):
@@ -173,16 +188,6 @@ def _params(kind, body):
     if kind == 'template' and body.get('tenantId'):
         params['tenantId'] = str(body['tenantId'])
     return params
-
-
-def _tested(kind, body, draft):
-    """Templates are rendered with their own samples before anyone confirms them."""
-    if kind == 'template':
-        draft['tests'] = sculpt.test(body)
-        failing = [t['side'] for t in draft['tests'] if t['status'] in ('failed', 'different')]
-        if failing:
-            draft['warnings'] = [*draft['warnings'], f"The {' and '.join(failing)} template{'s do' if len(failing) > 1 else ' does'} not pass {'their' if len(failing) > 1 else 'its'} test. You can still save, but check it first."]
-    return draft
 
 
 def draft_update(kind, opco, params, body):
@@ -206,8 +211,8 @@ def draft_update(kind, opco, params, body):
     kept = shown
     for path in hidden:
         kept = records.put(kept, path, records.get(wanted, path))
-    return _tested(kind, wanted, {'action': 'update', 'kind': kind, 'opco': opco, 'params': params, 'body': kept, 'changes': changes, 'fingerprint': records.fingerprint(live),
-                                  'missing': problems_in(kind, wanted, opco) if kind != 'passthrough' else [], 'warnings': advice(kind, live, wanted, opco)})
+    return {'action': 'update', 'kind': kind, 'opco': opco, 'params': params, 'body': kept, 'changes': changes, 'fingerprint': records.fingerprint(live),
+            'missing': problems_in(kind, wanted, opco) if kind != 'passthrough' else [], 'warnings': advice(kind, live, wanted, opco)}
 
 
 def copy_of(kind, record, opco, ident):

@@ -16,7 +16,7 @@ class NotFound(Exception):
     """The organisation API answered, and there is no such record."""
 
 
-def call(operation, opco, *, ids=None, params=None, body=None):
+def call(operation, opco, *, ids=None, params=None, body=None, extra=None):
     base = config.address()
     if not base:
         raise HTTPException(503, 'The address of the organisation APIs is not set. Set ESB_BASE_URL, with {opco} where the country code goes.')
@@ -26,7 +26,7 @@ def call(operation, opco, *, ids=None, params=None, body=None):
     path = re.sub(r'\{(\w+)\}', lambda m: quote(str((ids or {})[m[1]]), safe=''), path)
     url = base.replace('{opco}', opco.lower()) + path
     method = 'GET' if body is None else 'POST'
-    settings, headers = RuntimeSettings.from_environment(), config.headers(opco)
+    settings, headers = RuntimeSettings.from_environment(), {**config.headers(opco), **(extra or {})}
     shown = url + ('?' + urlencode(params) if params else '')
     where = f'{operation} in {countries.name(opco)}'
     activity.step('esb.request', f'Calling {where}: {method} {shown}', method=method, url=shown,

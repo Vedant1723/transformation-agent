@@ -16,7 +16,7 @@ PATHS = {
     'BILLER_LIST': '/billers', 'BILLER_CATEGORIES': '/biller-categories', 'BILLER_GET': '/billers/{code}', 'BILLER_CREATE': '/billers', 'BILLER_UPDATE': '/billers/{code}',
     'ROUTE_GET': '/routes', 'ROUTE_CREATE': '/routes', 'ROUTE_UPDATE': '/routes/update',
     'PASSTHROUGH_GET': '/pass-throughs', 'PASSTHROUGH_CREATE': '/pass-throughs', 'PASSTHROUGH_UPDATE': '/pass-throughs/{id}',
-    'TEMPLATE_GET': '/templates', 'TEMPLATE_CREATE': '/templates', 'TEMPLATE_UPDATE': '/templates/update',
+    'TEMPLATE_GET': '/templates', 'TEMPLATE_CREATE': '/templates', 'TEMPLATE_UPDATE': '/templates/update', 'TEMPLATE_LIST': '/templates/search',
 }
 HEADERS = ('authorization', 'x-service-id', 'x-channel-name', 'x-app-version', 'x-opco-id', 'x-country')
 
@@ -101,6 +101,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(found) if found else self.reply(status=404, message='Record not found')
             if path == '/biller-categories':
                 return self.reply(here.categories())
+            if path == '/templates/search':
+                # Like the real listing: a page without a data wrapper, and the country also in an “opco” header.
+                if self.headers.get('opco') != code:
+                    return self.reply(status=400, message='opco header is required')
+                words = (query.get('flowName') or query.get('name') or '').lower()
+                rows = sorted((t for t in here.templates.values() if words in t['flowName'].lower()), key=lambda t: t['flowName'])
+                page, size = int(query.get('page', 0)), int(query.get('size', 10))
+                chunk = rows[page * size:(page + 1) * size]
+                body = json.dumps({'st': True, 'msgid': 'SPINE_200', 'msg': 'SPINE_200.SUCCESS', 'totalElements': len(rows), 'totalPages': max(1, -(-len(rows) // size)),
+                                   'size': size, 'numberOfElements': len(chunk), 'number': page, 'last': (page + 1) * size >= len(rows), 'first': page == 0, 'content': chunk}).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                return self.wfile.write(body)
             if path == '/routes':
                 found = here.routes.get(query.get('routeId'))
                 found = [found] if found else None
