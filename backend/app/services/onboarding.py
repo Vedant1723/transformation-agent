@@ -52,6 +52,10 @@ def attach_plan(result, plan):
         item['review'] = [r for r in plan['review'] if r['operation'] == item['name']]
         item['preset'] = mine['preset'] if mine else None
         item.pop('text', None)
+        # Samples travel to the browser and into test inputs: their passwords, tokens, keys and PINs do not.
+        for side in ('request', 'response', 'errorResponse'):
+            if item.get(side):
+                item[side]['payload'] = document_plan.redact(item[side]['payload'])
     result.pop('text', None)
     result['plan'] = plan
 

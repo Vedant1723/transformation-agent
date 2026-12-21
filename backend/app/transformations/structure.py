@@ -17,6 +17,27 @@ def tokens(value):
     return {synonyms.get(word, word) for word in words}
 
 
+def plural_wrapper(parent, child):
+    """Items around Item, Bills around BillDetail, ItemList around Item: a wrapper whose last word is the child's, in the plural.
+
+    Sharing any word is not enough: PaymentResult does not hold a list of ResultCode.
+    """
+    if local_name(parent).lower() == local_name(child).lower():
+        return False
+    words = re.sub(r'([a-z])([A-Z])', r'\1 \2', str(local_name(parent))).replace('_', ' ').replace('-', ' ').lower().split()
+    if not words:
+        return False
+    last = words[-1]
+    if last in ('list', 'array', 'collection', 'set') and len(words) > 1:
+        head = words[-2]
+    elif re.search(r'(?<![sui])s$', last):  # Not status, address or analysis.
+        head = last[:-3] + 'y' if last.endswith('ies') else last[:-2] if last.endswith(('ses', 'xes', 'ches', 'shes')) else last[:-1]
+    else:
+        return False
+    synonyms = {'line': 'item', 'entry': 'item', 'record': 'item', 'product': 'item'}
+    return synonyms.get(head, head) in tokens(child)
+
+
 @_log_traced('app.transformations.structure.collections', level=10)
 def collections(value, xml=False, path=()):
     found = {}
@@ -29,7 +50,7 @@ def collections(value, xml=False, path=()):
         for key, child in value.items():
             child_path = path + (key,)
             # XML can show only one item in a plural wrapper; DOM still exposes a sequence.
-            if xml and path and isinstance(child, (dict,str)) and tokens(key) & tokens(path[-1]) and local_name(path[-1]).lower() != local_name(key).lower():
+            if xml and path and isinstance(child, (dict,str)) and plural_wrapper(path[-1], key):
                 found[child_path] = child_path
             found.update(collections(child, xml, child_path))
     return found

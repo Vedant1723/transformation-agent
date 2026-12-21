@@ -160,10 +160,16 @@ def preset_category(preset):
     return {'lookup': 'LOOKUP', 'payment': 'PROCESS_TRANSACTION'}.get(kind)
 
 
+UNDOES = re.compile(r'(?i)\b(?:revers\w*|refund\w*|cancel\w*|void\w*|roll ?back)\b')
+
+
 def choose_preset(item, category, evidence, presets):
     """The standard API with the same business purpose, by its keywords. None when nothing fits."""
     from app.services.presets import suggest
     fitting = {key: p for key, p in presets.items() if preset_category(p) == category}
+    # Undoing a transaction is its own purpose: only a standard API made for that fits.
+    if evidence and UNDOES.search(evidence):
+        fitting = {key: p for key, p in fitting.items() if UNDOES.search(p.get('name', '') + ' ' + (p.get('keywords') or ''))}
     if not fitting:
         return None
     # The operation's own description says its purpose; its name is a hint only when the description agrees.
@@ -270,6 +276,7 @@ def rules_of(mappings, rows):
 
 
 def result_code(item, success, failure, preset, document_lines):
+    own = [plain(line) for text in item.get('text') or [] for line in str(text).splitlines() if plain(line)]
     """Our status from the partner's result code, with the line of the document that says so."""
     from app.services.onboarding import status_condition
     status = preset.get('status') or {}
@@ -281,13 +288,17 @@ def result_code(item, success, failure, preset, document_lines):
         return None
     branch = condition['branches'][0]
     name, value = local_name(branch['field'].split('.')[-1]), re.escape(str(branch['value']))
-    said = [line for line in document_lines if re.search(rf'(?<![\w.]){value}(?![\w.])', line)
-            and (re.search(re.escape(name), line, re.I) or re.search(r'(?i)\b(success\w*|approved|ok|completed?)\b', line))
-            and not re.search(r'[{}<>]', line)]
+    says = lambda line, named: re.search(rf'(?<![\w.]){value}(?![\w.])', line) and not re.search(r'[{}<>]', line) \
+        and (re.search(rf'(?<![\w]){re.escape(name)}(?![\w])', line, re.I) or (not named and re.search(r'(?i)\b(success\w*|approved|ok|completed?)\b', line)))
+    # Its own text may describe success in words; another operation's text counts only where it names the same field.
+    sample = lambda line: bool(re.search(r'"\s*:|^\s*["”“]', line))
+    # Words beat a line of a sample: the operation's own, then the document's where they name the same field.
+    tiers = ([l for l in own if says(l, False) and not sample(l)], [l for l in document_lines if says(l, True) and not sample(l)],
+             [l for l in own if says(l, False)], [l for l in document_lines if says(l, True)])
+    said = next((tier for tier in tiers if tier), None)
     if not said:
         return None
-    # A sentence or table row says it better than a line of the sample.
-    best = sorted(said, key=lambda line: (bool(re.search(r'"\s*:', line)), len(line)))[0]
+    best = sorted(said, key=lambda line: (not re.search(re.escape(name), line, re.I), len(line)))[0]
     return {**condition, 'evidence': quote(best)}
 
 
@@ -299,6 +310,9 @@ def build(document, presets):
     lines = [plain(line) for line in text.splitlines() if plain(line)]
     plan = {'operations': [], 'skipped': [], 'review': []}
     review = lambda name, field, question, blocking=True: plan['review'].append({'operation': name, 'field': field, 'question': question, 'blocking': blocking})
+    inside = {plain(line) for item in document['operations'] for t in item.get('text') or [] for line in redact_text(t).splitlines()}
+    general = [s for s in sentences([line for line in text.splitlines() if plain(line) not in inside], '')]
+    every_call = lambda pattern: next((quote(s) for s in general if pattern.search(s)), None)
     for item in document['operations']:
         own = {**item, 'text': [redact_text(t) for t in item.get('text') or []]}
         category, evidence, reason = classify(own)
@@ -313,14 +327,14 @@ def build(document, presets):
         entry = {'name': item['name'], 'category': category, 'evidence': evidence,
                  'method': item.get('method') or None, 'url': redact_text(item.get('url')) or None,
                  'headers': [h['name'] for h in item.get('headers') or [] if h.get('name')],
-                 'authentication': next((quote(s) for s in sentences(own['text'], item['name']) if AUTH.search(s)), None),
-                 'encryption': next((quote(s) for s in sentences(own['text'], item['name']) if CRYPTO.search(s)), None),
+                 'authentication': next((quote(s) for s in sentences(own['text'], item['name']) if AUTH.search(s)), None) or every_call(AUTH),
+                 'encryption': next((quote(s) for s in sentences(own['text'], item['name']) if CRYPTO.search(s)), None) or every_call(CRYPTO),
                  'preset': preset_id, 'samples': samples, 'request_plan': None, 'response_plan': None}
         for side, sample in (('request', request), ('response', response)):
             if not sample:
                 review(item['name'], None, f'The document has no {side} sample for this operation. Add one so the {side} can be mapped.')
         if preset_id is None:
-            review(item['name'], None, f'No standard API has the same purpose as this operation ({evidence}). Add one under Standard APIs, or say which one to use.')
+            review(item['name'], None, f'No standard API has the same purpose as this operation: “{evidence.rstrip(".")}”. Add one under Standard APIs, or say which one to use.')
             plan['operations'].append(entry)
             continue
         preset = presets[preset_id]
@@ -333,8 +347,8 @@ def build(document, presets):
             mappings, unmapped, _ = plan_side(request['payload'], request['format'], *ours('request'), target_rows=rows)
             rules, optional = rules_of(mappings, rows)
             entry['request_plan'] = {'mappings': mappings, 'unmapped': unmapped, 'optional': optional, 'rules': rules}
-            required = {r['path'] for r in rows if r.get('required')}
-            known_optional = {r['path'] for r in rows if r.get('required') is False}
+            # A row the sample lacks has no path; it is already reported as a conflict.
+            known_optional = {r.get('path') for r in rows if r.get('required') is False and r.get('path')}
             pool = fields(*ours('request'))
             for name in unmapped:
                 options = candidates(fields(request['payload'], request['format'])[name], pool, next((r.get('description') for r in rows if r.get('path') == name), None))
