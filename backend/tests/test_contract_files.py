@@ -68,3 +68,24 @@ def test_contract_upload_through_the_api(client):
 def test_a_rule_without_a_quote_is_dropped():
     rules, _ = document_plan.rules_of({'a': 'b'}, [{'path': 'a', 'required': True, 'max_length': 5}])
     assert rules == []
+
+
+def test_compressed_uploads(client):
+    import gzip
+    spec = json.dumps({**openapi3(), 'info': {'title': 'K', 'version': '1', 'description': 'meter token payment ' * 60_000}}).encode()
+    assert len(spec) > 1_000_000
+    packed = gzip.compress(spec)
+    assert len(packed) < 100_000  # What travels: well under a 1 MB proxy limit.
+    def send(data, encoding='gzip'):
+        return client.post('/transformation-agent/api/v2/transformations/documents',
+                           json={'filename': 'contract.json', 'content': base64.b64encode(data).decode(), 'encoding': encoding})
+    response = send(packed)
+    assert response.status_code == 200 and response.json()['data']['operations'][0]['name'] == 'Bill Enquiry'
+    # Unzipped past 10 MB is refused without unzipping it all; damaged data is refused too.
+    bomb = gzip.compress(b' ' * 50_000_000)
+    refused = send(bomb)
+    assert refused.status_code == 422 and 'larger than 10 MB' in refused.text
+    assert send(b'not gzip').status_code == 422
+    plan = client.post('/transformation-agent/api/v2/transformations/documents/plan',
+                       json={'filename': 'contract.json', 'content': base64.b64encode(packed).decode(), 'encoding': 'gzip'})
+    assert plan.status_code == 200

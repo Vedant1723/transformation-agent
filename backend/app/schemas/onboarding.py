@@ -7,6 +7,8 @@ class DocumentRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
     filename: str = Field(min_length=1, max_length=255)
     content: str = Field(min_length=1, max_length=13_400_000, description='The file, base64 encoded. At most 10 MB before encoding.')
+    # gzip: the browser compressed the file first, so a contract fits under a proxy's request limit. At most 10 MB once unzipped.
+    encoding: Literal['gzip'] | None = None
 
 
 class PlanRequest(DocumentRequest):

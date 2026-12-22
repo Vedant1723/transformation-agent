@@ -17,13 +17,33 @@ from app.transformations.workbench import leaves, normalize, path_name, xml_root
 MAX_TESTS = 8
 
 
+MAX_DOCUMENT = 10_000_000
+
+
+def uploaded(request):
+    """The file's bytes: base64 decoded, and unzipped when the browser compressed it, never past 10 MB."""
+    import base64
+    import zlib
+    data = base64.b64decode(request.content, validate=True)
+    if request.encoding == 'gzip':
+        unzip = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        try:
+            data = unzip.decompress(data, MAX_DOCUMENT + 1)
+        except zlib.error as exc:
+            raise HTTPException(422, 'The file did not arrive intact. Upload it again.') from exc
+        if len(data) > MAX_DOCUMENT or unzip.unconsumed_tail or not unzip.eof:
+            raise HTTPException(422, 'The file is larger than 10 MB. Upload only the API sections.')
+    return data
+
+
 @traced('app.services.onboarding.read_document', level=10)
 def read_document(request, user, db):
-    import base64
     import binascii
     try:
-        data = base64.b64decode(request.content, validate=True)
+        data = uploaded(request)
         result = parse_document(re.split(r'[\\/]', request.filename)[-1], data)
+    except HTTPException:
+        raise
     except binascii.Error as exc:
         raise HTTPException(422, 'The file did not arrive intact. Upload it again.') from exc
     except ValueError as exc:
@@ -63,9 +83,8 @@ def attach_plan(result, plan):
 @traced('app.services.onboarding.plan_document', level=10)
 def plan_document(request, user, db):
     """The plan alone, in the prompt's format. With `plan`, a plan written elsewhere is put through the prompt's final check."""
-    import base64
     try:
-        result = parse_document(re.split(r'[\\/]', request.filename)[-1], base64.b64decode(request.content, validate=True))
+        result = parse_document(re.split(r'[\\/]', request.filename)[-1], uploaded(request))
     except ValueError as exc:
         raise HTTPException(422, str(exc) or 'The file did not arrive intact. Upload it again.') from exc
     available = presets.all_presets(user, db)
