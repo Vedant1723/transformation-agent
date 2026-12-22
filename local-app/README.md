@@ -17,7 +17,7 @@ JAVA_RUNTIME_RESPONSE_PATH=/YOUR/RESPONSE/PATH
 JAVA_RUNTIME_BEARER_TOKEN=YOUR-TOKEN
 ```
 
-Billers, routes, pass-throughs and templates come from `org_simulator.py`, with about 250 partner templates in 14 countries from `org_templates.py` to learn from: invented records, kept in memory until you close the window. It is used
+Billers, routes, pass-throughs and templates come from `org_simulator.py`, with about 470 templates in 14 countries from `org_templates.py` to learn from: invented records, kept in memory until you close the window. It is used
 only while `JAVA_RUNTIME_URL` and `ESB_BASE_URL` are not set. To use your own systems here, put the settings in
 `runtime-private/settings.env`, one `NAME=value` per line. Git ignores that folder. Confirmed changes then reach your real systems.
 

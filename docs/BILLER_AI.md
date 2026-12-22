@@ -114,7 +114,7 @@ can be read and learned from. All of these do the same:
 | In the UI | **Transform**, **What it has learned**: all countries, or one |
 | Over HTTP | `POST /biller-ai/learning` with `{"opcos": ["KE", "UG"], "again": false}`. No `opcos` means every country. `GET /biller-ai/learning` shows how far it is, `POST /biller-ai/learning/stop` stops after the current page |
 | In a terminal | in `backend`: `python -m scripts.learn_from_templates --countries KE,UG`. It ends with 1 when a country failed |
-| By itself | every `TEMPLATE_LEARNING_EVERY_HOURS` hours |
+| By itself | every `TEMPLATE_LEARNING_EVERY_HOURS` hours, and within a minute of deploying a version that reads templates better |
 
 **What happens**
 
@@ -125,12 +125,19 @@ can be read and learned from. All of these do the same:
 4. `requestTransformationType` and `responseTransformationType` give the formats. `requestTemplate` and `responseTemplate` are read, not
    run, to see which input field fills each output field. `requestInput` and `responsePayload` say which other fields there were to choose
    from; a template without one gets a sample made from the fields it reads.
+   A template that cannot be read this way is run in Sculpt instead, once or twice: every input field gets a different made-up number, and
+   where each number comes out shows the mapping. Sculpt only gets those numbers and texts that the template itself compares with, never a
+   saved sample. When running fails five times in a row, the rest of that country is only read, and the others are tried again next time.
 5. Six templates of each country are rendered once with made-up numbers, to confirm that they were read correctly. When more than a
    quarter come out differently, that country is not used and the page says so.
 6. The patterns and the model are rebuilt from everything that was read. The previous ones stay in use until then.
 
 **What is learned:** a field that is passed on, also when it is formatted on the way. A value that depends on a condition, is joined from
-several fields, or is fixed teaches nothing. Templates that are disabled, empty or cannot be followed are listed with the reason.
+several fields, or is fixed teaches nothing.
+
+**Why a template is not used:** the page lists the reasons in two groups. Most have *nothing to learn from*: no request or response template,
+only fixed values, values that depend on conditions, the input passed on as it is, plain text, or disabled in Sculpt. The others *could not be
+read*: neither reading nor running shows what they map.
 
 **What is kept:** field names, formats, the flow name and tenant, how often a mapping is used, and a fingerprint that shows whether a template
 changed. Not kept, and never logged in any `LOG_PAYLOADS` mode: sample values, fixed values, headers, addresses and template text.

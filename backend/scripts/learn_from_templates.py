@@ -32,8 +32,10 @@ def report(country):
     print(f'{name} {text}' if state == 'done' else f"{name} {state} after {country['read']} of {country['total']}", flush=True)
     if country['problem']:
         print(f"{'':18} {country['problem']}")
-    for skipped in country['skipped']:
-        print(f"{'':18} not used: {skipped['count']} × {skipped['reason']}, such as {skipped['example']}", flush=True)
+    for title, unread in (('nothing to learn from', False), ('not used', True)):
+        for skipped in country['skipped']:
+            if skipped['unread'] == unread:
+                print(f"{'':18} {title}: {skipped['count']} × {skipped['reason']}, such as {', '.join(skipped['examples'])}", flush=True)
 
 
 def summary(state):

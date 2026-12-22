@@ -32,7 +32,7 @@ def mapping(i, name, seq, url, passthrough=None, flow=None, status='ENABLED'):
 
 @functools.lru_cache(maxsize=1)
 def partner_templates():
-    return org_templates.templates()
+    return org_templates.templates() + org_templates.everyday()
 
 
 class Country:

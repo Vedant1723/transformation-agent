@@ -19,8 +19,9 @@ from sqlalchemy import delete, insert, select
 
 from app.core.observability import traced
 from app.knowledge.db_models import KnowledgeItemModel as Item
+from app.services import template_check
 from app.transformations import contracts, field_model
-from app.transformations.payload_generator import generate_payload
+from app.transformations.payload_generator import generate_payload, referenced
 from app.transformations.template_reader import read_template
 from app.transformations.workbench import leaves, normalize, path_name
 
@@ -45,18 +46,22 @@ def _is_name(path):
     return all(isinstance(p, int) or p and not re.search(r'\d{6}|[\s@]', re.sub(r'^\{[^}]*\}', '', p)) for p in path)
 
 
-def names_of(payload, fmt):
-    """{name: shape} of a payload's fields. Of a list, only the first item."""
+def values_of(payload, fmt):
+    """{name: (shape, value)} of a payload's fields. Of a list, only the first item."""
     if isinstance(payload, str):
         if not payload.strip() or len(payload) > MAX_SAMPLE:
             return {}
         fmt = 'XML' if payload.lstrip().startswith('<') else 'JSON' if payload.lstrip().startswith('{') and fmt == 'XML' else fmt
     try:
-        found = {path_name(path): _shape(path) for path, _ in leaves(normalize(payload, fmt))
+        found = {path_name(path): (_shape(path), value) for path, value in leaves(normalize(payload, fmt))
                  if path and _is_name(path) and not any(isinstance(p, int) and p for p in path)}
     except (ValueError, TypeError, KeyError, RecursionError, etree.XMLSyntaxError):
         return {}
     return dict(list(found.items())[:MAX_FIELDS])
+
+
+def names_of(payload, fmt):
+    return {name: shape for name, (shape, _) in values_of(payload, fmt).items()}
 
 
 def _parts(name):
@@ -82,22 +87,41 @@ def _in_sample(name, sample, fmt):
     return None if any(s.startswith(name + '.') for s in sample) else name
 
 
-def example(direction, template, source_format, target_format, sample='', expected='', headers=None, properties=None):
-    """The names one side of a template maps. Raises Unreadable, with the reason, when it cannot be followed."""
-    read = read_template(template, direction, target_format)
+def _input(direction, template, source_format, sample, headers, properties):
+    """(format, {name: value} of the fields a template can choose from, is that from a saved sample)."""
     if re.search(r"<#assign\s+\w+\s*=\s*xml\s*\[", template):
         source_format = 'XML'
-    given = names_of(sample, source_format)
+    given, more = values_of(sample, source_format), {'headers': headers, 'addProps': properties}
     saved = bool(given)
     if not given:
         # No sample is saved with this template, so one is made from the fields it reads.
         try:
             made = generate_payload(template, source_format, direction)['input_payload']
-            given = names_of(made['inputRequest'] if direction == 'REQUEST' else made, source_format)
+            if direction == 'REQUEST':
+                more = {'headers': headers or made['inputHeaders'], 'addProps': properties or made['additionalProperties']}
+                made = made['inputRequest']
+            given = values_of(made, source_format)
         except (ValueError, KeyError, TypeError):
-            pass
-    given |= names_of({k: v for k, v in (('headers', headers), ('addProps', properties)) if v}, 'JSON')
-    fields = {}
+            names = [re.sub(r'\["([^"]*)"\]', r'.\1', re.sub(r'\[(\d+)\]', r'.\1', name[5:])) for name in referenced(template)]
+            names = [re.sub(r'^request\.', '', name) if direction == 'REQUEST' else name for name in names]
+            given = {name: (name, '') for name in names[:MAX_FIELDS] if source_format != 'XML' and _is_name(name.split('.'))}
+    given |= values_of({k: v for k, v in more.items() if v}, 'JSON')
+    return source_format, {name: value for name, (_, value) in given.items()}, saved
+
+
+def by_running(direction, template, source_format, target_format, sample='', headers=None, properties=None):
+    """The same as example(), for a template that cannot be read: it is run, and what comes out is compared with what went in. None when that shows nothing."""
+    source_format, given, saved = _input(direction, template, source_format, sample, headers, properties)
+    found = template_check.trace(template, direction, source_format, target_format, given) if given else None
+    return found and {'direction': direction, 'source_format': source_format, 'target_format': found['format'], 'fields': dict(list(found['fields'].items())[:MAX_FIELDS]),
+                      'sources': sorted(given)[:MAX_FIELDS], 'shape': found['shape'][:MAX_FIELDS] if saved or source_format != 'XML' else [], 'how': {'traced': len(found['fields'])}}
+
+
+def example(direction, template, source_format, target_format, sample='', expected='', headers=None, properties=None):
+    """The names one side of a template maps. Raises Unreadable, with the reason, when it cannot be followed."""
+    read = read_template(template, direction, target_format)
+    source_format, given, saved = _input(direction, template, source_format, sample, headers, properties)
+    fields, how = {}, Counter(read['how'])
     for target, source in read['fields'].items():
         if source.startswith('@'):
             kind, _, parts = source.partition(':')
@@ -107,13 +131,15 @@ def example(direction, template, source_format, target_format, sample='', expect
             source = _in_sample(source, given, source_format)
         if source:
             fields[target] = source
+        else:
+            how['unknown'] += 1  # The sample has a whole object there, so something in it is used, and reading does not say what.
     shape = sorted(set(names_of(expected, read['format']).values())) or (read['shape'] if read['whole'] else [])
     sources = set(given) | {s for s in fields.values() if s[0] != '@'}
     objects = {name[:dot.start()] for name in sources for dot in re.finditer(r'\.', name)}
     return {'direction': direction, 'source_format': source_format, 'target_format': read['format'],
             'fields': dict(list(fields.items())[:MAX_FIELDS]), 'sources': sorted(sources - objects)[:MAX_FIELDS],
             # Only with these can the same output be recognised later. An XML reply needs its sample for the name of the document element.
-            'shape': shape[:MAX_FIELDS] if saved or source_format != 'XML' else [], 'how': read['how']}
+            'shape': shape[:MAX_FIELDS] if saved or source_format != 'XML' else [], 'how': dict(how)}
 
 
 # ------------------------------------------------------------------ all of them together

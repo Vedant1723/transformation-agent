@@ -11,6 +11,8 @@ from app.transformations.payload_scenarios import build_scenarios
 NAMING=re.compile(r'<#(?:assign|global|local)\s+(?P<set>[A-Za-z_]\w*\s*=[^<>]*?)\s*/?>|<#list\s[^<>]*?\sas\s+(?P<item>\w+)\s*>')
 SETS=re.compile(r'([A-Za-z_]\w*)(\s*=\s*)(.+?)(?=\s+[A-Za-z_]\w*\s*=[^=]|$)',re.S)
 # A path, perhaps with a default: body.request.txn, (txn.payer)!{}
+# A word that can be a short name: not a property, a string, a built-in, a parameter's name or a new loop variable.
+SHORT=re.compile(r'''(?<![\w.$?"'</-])(?<!\bas\s)([A-Za-z_]\w*)\b(?!\s*=[^=]|["'(])''')
 STANDS_FOR=re.compile(r'''[(\s]*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[(?:\d+|"[^"\n]*"|'[^'\n]*')\])*)[)\s]*(?:!\s*(?:\{\s*\}|\[\s*\]|"[^"]*"|'[^']*')?)?[)\s]*''')
 
 
@@ -19,8 +21,7 @@ def written_out(template):
     names={};done=[];at=0
     def expand(text):
         if not names:return text
-        # Not where the word is a property, a string, a built-in, a parameter's name or a new loop variable.
-        return re.sub(r'''(?<![\w.$?"'</-])(?<!\bas\s)('''+'|'.join(names)+r''')\b(?!\s*=[^=]|["'(])''',lambda m:names[m[1]],text)
+        return SHORT.sub(lambda m:names.get(m[1],m[0]),text)
     def assign(match):
         name,equals,value=match[1],match[2],expand(match[3])
         found=STANDS_FOR.fullmatch(value)
@@ -38,6 +39,14 @@ def written_out(template):
             done.append(expand(text));names.pop(tag['item'],None)
         at=tag.end()
     return ''.join(done)+expand(template[at:])
+
+
+def referenced(template):
+    """The input fields a template names, as body.a.b. For templates that generate_payload does not follow."""
+    text=written_out(re.sub(r'<#--[\s\S]*?-->','',correct_bare_references(template)[0]))
+    found={r for r in REFERENCE.findall(text) if r.startswith('body.')}
+    objects={r[:at.start()] for r in found for at in re.finditer(r'[.\[]',r)}
+    return sorted(found-objects)
 
 
 @_log_traced('app.transformations.payload_generator.generate_payload', level=10)

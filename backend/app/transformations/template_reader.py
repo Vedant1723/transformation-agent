@@ -14,7 +14,7 @@ from app.transformations.template_corrections import correct_bare_references
 from app.transformations.workbench import path_name
 
 # Part of a template's fingerprint: raise it when reading improves, and templates that did not change are read again.
-VERSION = 1
+VERSION = 2
 MAX_TEMPLATE = 300_000
 MAX_WRITTEN = 1_000_000
 MAX_VARIANTS = 4
@@ -31,6 +31,14 @@ class Unreadable(ValueError):
 
 class TooDeep(Unreadable):
     pass
+
+
+class NoFields(Unreadable):
+    """It was understood, and there is nothing in it to learn from. The message is the whole reason."""
+
+
+PASSED_ON = 'Passes its input on as it is'
+PLAIN_TEXT = 'Writes plain text, not fields'
 
 
 # ------------------------------------------------------------------ splitting the text
@@ -211,7 +219,9 @@ class _Tree:
             return 'nested',
         if name in ('include', 'import'):
             return 'elsewhere',
-        return None  # setting, ftl, stop, return, t, break and the like write nothing.
+        if name == 'return':
+            return 'return', code
+        return None  # setting, ftl, stop, t, break and the like write nothing.
 
 
 # ------------------------------------------------------------------ expressions
@@ -226,16 +236,18 @@ FORMATS = set('string json_string js_string j_string c cn number boolean trim xm
 TESTS = set('has_content exists is_string is_number is_boolean is_hash is_hash_ex is_sequence is_enumerable is_date is_method is_node contains starts_with ends_with seq_contains matches_any '
             'index_of last_index_of seq_index_of is_first is_last has_next is_even_item is_odd_item index counter'.split())
 # Take something else out of a value: the amount in a message is not the message.
-TAKES = set('matches groups split word_list keep_after keep_after_last keep_before keep_before_last keys values first last chunk join min max'.split())
+TAKES = set('matches groups split word_list keep_after keep_after_last keep_before keep_before_last keys values chunk join min max'.split())
 SELECTS = ('filter', 'take_while', 'drop_while', 'map', 'sort_by')
 WORDS = {'true': False, 'false': False, 'null': False, 'as': False, 'in': False, 'using': False, 'gt': True, 'gte': True, 'lt': True, 'lte': True}
 NO_PATH = {'child::node()', '*', '/*', '.', '/'}
+# JsonUtils.toJson(...), getJsonString(...) and the like write a whole object. getJsonAsMap(...) reads one.
+WRITES_OBJECT = re.compile(r'(?i)(?:to|as|write|get)?_?(?:json|xml)_?(?:string|str|text)?|stringify|serialize|(?:map|object|list|bean)_?to_?(?:json|xml)(?:_?string)?')
 
 
 class Value:
     """What an expression gives: the input fields it reads and how it uses them.
 
-    how: direct, changed (one field, altered), taken (cut out of a field), combined, conditional, fixed or unknown.
+    how: direct, changed (one field, altered), taken (cut out of a field), combined, conditional, passed (a whole object), fixed or unknown.
     """
     __slots__ = ('paths', 'how', 'text')
 
@@ -245,6 +257,7 @@ class Value:
 
 INPUT = Value([()], 'direct')
 UNKNOWN = Value((), 'unknown')
+INDEX = Value((), 'fixed')  # i in <#list 0..5 as i>
 
 
 def _tokens(code):
@@ -274,8 +287,15 @@ def _closing(tokens, at):
     raise Unreadable('a bracket is not closed')
 
 
+STEP = re.compile(r'\s*([\w@$]+|"[^"]*")\s*(?:(\+\+|--)|([-+*/%])=(?!=)(.+))$', re.S)
+
+
 def _assignments(code):
     """[(name, expression)] of <#assign a = 1 b = 2>; nothing when it captures a block."""
+    step = STEP.match(code.rstrip())
+    if step:  # n++ and total += x
+        name = step[1].strip('"')
+        return [(name, f'{name} {step[3] or step[2][0]} ({step[4] or 1})')]
     tokens, depth, starts = _tokens(code), 0, []
     positions = [(match.start(), match.end()) for match in TOKEN.finditer(code) if not match[0].isspace()]
     for i, token in enumerate(tokens):
@@ -293,7 +313,14 @@ def _assignments(code):
     return found
 
 
-def _reference(tokens, at):
+def _is_index(tokens, env):
+    """i, i + 1, item_index or item?index: some position in a list."""
+    if len(tokens) > 2 and tokens[-2:] == ['?', 'index']:
+        return True
+    return bool(tokens) and all(t.isdigit() or t in ('+', '-') or t.endswith('_index') or env.get(t) is INDEX for t in tokens)
+
+
+def _reference(tokens, at, env):
     """(parts, next position, is it a call) of body.a["b"][0].c. A part that is worked out at run time is None."""
     parts, i = [], at + 1
     while i < len(tokens):
@@ -308,7 +335,7 @@ def _reference(tokens, at):
                 if key not in NO_PATH:
                     parts.append(key)
             else:
-                parts.append(int(inner[0]) if len(inner) == 1 and inner[0].isdigit() else None)
+                parts.append(int(inner[0]) if len(inner) == 1 and inner[0].isdigit() else 0 if _is_index(inner, env) else None)
             i = end + 1
         else:
             break
@@ -323,8 +350,8 @@ def _read(code, env, free=False):
     if len(tokens) == 1 and tokens[0] in env:
         return env[tokens[0]]
     own = {t for t, after in zip(tokens, tokens[1:]) if after == '->'}  # x in ?filter(x -> x.active)
-    found, asked, chosen = [], [], False
-    plain, taken, tested, unknown = True, False, False, False
+    found, asked, chosen, passed = [], [], False, False
+    plain, taken, tested, unknown, evaluated = True, False, False, False, False
     default, i = False, 0
     while i < len(tokens):
         token, before = tokens[i], tokens[i - 1] if i else ''
@@ -345,24 +372,32 @@ def _read(code, env, free=False):
                     plain, taken, i = False, taken or token == 'map', _closing(tokens, i) + 1
                 elif token in TESTS:
                     tested = True
+                elif token in ('first', 'last'):
+                    if len(found) == 1 and not taken:
+                        found[0] = found[0] + (0,)  # Which item it is does not change what the field means.
+                    else:
+                        taken = True
                 elif token in TAKES:
                     taken = True
                 elif token not in FORMATS:
                     plain = False
+                evaluated = evaluated or token in ('eval', 'interpret')
                 continue
             if before == '.' and i > 2:
                 # (body.request!{}).msisdn goes on from the brackets.
-                if len(found) == 1 and tokens[i - 3] in (')', ']', '!'):
-                    parts, i, _ = _reference(tokens, i - 1)
+                if len(found) == 1 and tokens[i - 3] in (')', ']', '!', 'first', 'last'):
+                    parts, i, _ = _reference(tokens, i - 1, env)
                     found[0] = found[0] + (token, *parts)
                     unknown = unknown or None in parts
                 continue
             if before == '.':
-                continue  # .now and the like: made at run time.
+                # .now and the like are made at run time; .vars and .data_model hold what the reader cannot see.
+                unknown = unknown or token in ('data_model', 'vars', 'globals', 'locals', 'main')
+                continue
             if token in WORDS:
                 tested = tested or WORDS[token]
                 continue
-            parts, i, call = _reference(tokens, i - 1)
+            parts, i, call = _reference(tokens, i - 1, env)
             if token in own:
                 continue
             value = env.get(token)
@@ -371,6 +406,9 @@ def _read(code, env, free=False):
             if value is None:
                 if call:
                     plain = False  # A helper such as DateUtils.format(...): what it is given is read next.
+                    passed = passed or WRITES_OBJECT.fullmatch(str(parts[-1] if parts else token)) is not None or token in env.get('#printers', ())
+                    # A function of the template that is given a name, as in pick(body.txn, "ref"), can take any field out of what it gets.
+                    unknown = unknown or token in env.get('#functions', ()) and any(_quoted(t) and re.fullmatch(r'[A-Za-z_][\w.]*', _unquoted(t)) for t in tokens[i:_closing(tokens, i)])
                 elif free:
                     found.append((token, *parts))
                 else:
@@ -389,6 +427,7 @@ def _read(code, env, free=False):
                 plain = False
             if value.how == 'taken':
                 taken = True
+            passed = passed or value.how == 'passed'
             if parts and len(value.paths) != 1:
                 unknown = True
                 continue
@@ -398,6 +437,17 @@ def _read(code, env, free=False):
                 continue
             if not as_default:  # In a!b, b only stands in when a is missing.
                 found += paths
+        elif token == '[' and before == ')' and len(found) == 1 and not taken:
+            # (body.items![])[0] and body.items?filter(...)[0] go on from the brackets.
+            end = _closing(tokens, i - 1)
+            inner = tokens[i:end]
+            if len(inner) == 1 and _quoted(inner[0]):
+                found[0] = found[0] + (_unquoted(inner[0]),)
+            elif _is_index(inner, env):
+                found[0] = found[0] + (0,)
+            else:
+                unknown = True
+            i = end + 1
         elif token == '!':
             if before and (before in (')', ']') or NAME.match(before) or _quoted(before)) and before not in WORDS:
                 default = True
@@ -419,8 +469,8 @@ def _read(code, env, free=False):
     if unknown:
         return Value(found, 'unknown')
     if not found:
-        return Value((), 'fixed')
-    return Value(found, 'taken' if taken else 'direct' if plain else 'changed')
+        return Value((), 'unknown' if evaluated else 'fixed')
+    return Value(found, 'passed' if passed else 'taken' if taken else 'direct' if plain else 'changed')
 
 
 # ------------------------------------------------------------------ writing the output once
@@ -430,7 +480,7 @@ class _Writer:
 
     def __init__(self, env, macros, free):
         self.env, self.macros, self.free = env, macros, free
-        self.values, self.size, self.partly = [], 0, False
+        self.values, self.size, self.partly, self.running = [], 0, False, ()
 
     def read(self, code):
         return _read(code, self.env, self.free)
@@ -467,10 +517,16 @@ class _Writer:
                 self.env[node[1]] = Value((), 'fixed', self.write(node[2], choice, depth + 1, nested))
             elif kind == 'macro':
                 self.macros[_macro(node[1])[0]] = (_macro(node[1])[1], node[2])
+                if _prints_any(node):
+                    self.env['#printers'] = self.env.get('#printers', frozenset()) | {_macro(node[1])[0]}
             elif kind == 'call':
-                out.append(self.call(node, choice, depth))
+                out.append(self.call(node, choice, depth, nested))
             elif kind == 'nested' and nested:
-                out.append(self.write(nested, choice, depth + 1))
+                # What stands between <@m> and </@m> belongs to where it was written, not to the macro.
+                inner, around, running = nested
+                here, self.running = self.running, running
+                out.append(self.write(inner, choice, depth + 1, around))
+                self.running = here
             elif kind == 'elsewhere':
                 self.partly = True
         text = ''.join(out)
@@ -506,15 +562,17 @@ class _Writer:
             text = self.write(body, choice, depth + 1, nested)
             self.restore('#items', before)
             return text
-        return self.each(found[2], value, body, choice, depth, nested)
+        return self.each(found[2], value, body, choice, depth, nested, '..' in found[1])
 
-    def each(self, name, value, body, choice, depth, nested):
+    def each(self, name, value, body, choice, depth, nested, counted=False):
         if value.how == 'direct' and len(value.paths) == 1:
             value = Value([value.paths[0] + (0,)], 'direct')
+        elif counted:
+            value = INDEX  # <#list 0..<body.items?size as i>
         elif value.how not in ('taken', 'fixed'):
             value = UNKNOWN
         elif value.how == 'fixed':
-            value = Value((), 'fixed')
+            value = INDEX if counted else Value((), 'fixed')
         before = self.env.get(name)
         self.env[name] = value
         text = self.write(body, choice, depth + 1, nested)
@@ -527,11 +585,15 @@ class _Writer:
         else:
             self.env[name] = before
 
-    def call(self, node, choice, depth):
+    def call(self, node, choice, depth, around):
         _, name, code, inner = node
         if name not in self.macros:
             self.partly = True
             return ''
+        if name in self.running:
+            # It calls itself to print a whole object, whose names are only known when it runs.
+            self.partly = True
+            return self.mark(UNKNOWN)
         names, body = self.macros[name]
         given = {n: self.read(c) for n, c in _assignments(code)}
         if not given and code:
@@ -539,10 +601,32 @@ class _Writer:
             self.partly = self.partly or not given
         before = {n: self.env.get(n) for n in names}
         self.env.update({n: given.get(n, UNKNOWN if n not in given and not given else Value((), 'fixed', '')) for n in names})
-        text = self.write(body, choice, depth + 1, inner)
+        outside, self.running = self.running, (*self.running, name)
+        if name in self.env.get('#printers', ()):
+            self.partly = True
+            whole = [v for v in given.values() if v.paths and v.how in ('direct', 'changed', 'passed')]
+            text = self.mark(Value(whole[0].paths, 'passed') if whole else UNKNOWN)
+        else:
+            text = self.write(body, choice, depth + 1, (inner, around, outside))
+        self.running = outside
         for n, value in before.items():
             self.restore(n, value)
         return text
+
+
+def _prints_any(node):
+    """Does this macro or function print whatever object it is given: it asks what kind of value it has, and calls itself for what is inside?"""
+    name, asks, itself = _macro(node[1])[0], False, False
+    todo = list(node[2])
+    while todo:
+        kind, *rest = todo.pop()
+        codes = [code or '' for code, _ in rest[0]] if kind == 'if' else [part for part in rest if isinstance(part, str)]
+        asks = asks or any(re.search(r'\?is_(?:hash|hash_ex|sequence|enumerable|collection)\b', code) for code in codes)
+        itself = itself or kind == 'call' and rest[0] == name or any(re.search(rf'\b{re.escape(name)}\s*\(', code) for code in codes)
+        for part in rest:
+            if isinstance(part, list):
+                todo += [n for _, body in part for n in body] if kind == 'if' else part
+    return asks and itself
 
 
 def _macro(code):
@@ -561,20 +645,20 @@ def _macro(code):
 
 # ------------------------------------------------------------------ reading what was written
 
-JSON = re.compile(r'\s+|"(?:\\.|[^"\\])*"|[{}\[\]:,]|[^\s{}\[\]:,"]+', re.S)
+JSON = re.compile(r'''\s+|//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{}\[\]:,]|[^\s{}\[\]:,"]+''', re.S)
 
 
 def _json_leaves(text):
-    """[(path, text)] of JSON output. Missing and extra commas are fine: conditions leave those behind."""
+    """([(path, text)], is it complete) of JSON output. Missing and extra commas are fine: conditions leave those behind. So are comments and single quotes."""
     tokens, at = [], 0
     while at < len(text):
         match = JSON.match(text, at)
         if not match:
             raise Unreadable('its output is not JSON')
-        if not match[0].isspace():
+        if not match[0].isspace() and match[0][:2] not in ('//', '/*'):
             tokens.append(match[0])
         at = match.end()
-    found, at = [], 0
+    found, at, whole = [], 0, True
 
     def peek(ahead=0):
         return tokens[at + ahead] if at + ahead < len(tokens) else ''
@@ -583,7 +667,7 @@ def _json_leaves(text):
         return bool(token) and token not in '{}[]:,'
 
     def value(path):
-        nonlocal at
+        nonlocal at, whole
         if len(path) > 40:
             raise Unreadable('its output is nested too deeply')
         token = peek()
@@ -594,7 +678,11 @@ def _json_leaves(text):
                 while peek() == ',':
                     at += 1
                 if not peek():
-                    raise Unreadable('its output is not complete JSON')
+                    # What closes it is written by a condition that goes the other way.
+                    if not found:
+                        raise Unreadable('its output is not complete JSON')
+                    whole = False
+                    return
                 if peek() == closing:
                     at += 1
                     return
@@ -603,7 +691,7 @@ def _json_leaves(text):
                     if not plain(key) or peek(1) != ':':
                         raise Unreadable('its output is not JSON')
                     at += 2
-                    value(path + (key[1:-1] if key[0] == '"' else key,))
+                    value(path + (key[1:-1] if key[0] in '"\'' else key,))
                 else:
                     value(path + (index,))
                     index += 1
@@ -619,12 +707,13 @@ def _json_leaves(text):
 
     if tokens:
         value(())
-    return found
+    return found, whole and at >= len(tokens)
 
 
 def _xml_leaves(text):
     """([(path, text)], is it well-formed) of XML output, with the names that a sample of the same document has."""
-    text = text.strip()
+    # The declaration can name another encoding than the one this text now has.
+    text = re.sub(r'^\s*<\?xml[^>]*\?>', '', text).strip()
     if '<!DOCTYPE' in text[:2000].upper():
         raise Unreadable('its output has a DOCTYPE')
     options = dict(resolve_entities=False, no_network=True, remove_comments=True, remove_pis=True)
@@ -675,24 +764,52 @@ def _iso_leaves(text):
     return found
 
 
+PAIR = re.compile(r'\s*([A-Za-z_][\w.-]*(?:\[\w*\])*)\s*=(.*)', re.S)
+
+
+def _form_leaves(text):
+    """[(path, text)] of a=1&b=2, also with a pair on each line or behind an address. Nothing when it is something else."""
+    text = re.sub(r'^\s*(?:(?:https?:/)?/[^\s?]*)?\?', '', text.replace('&amp;', '&'))
+    holds = re.fullmatch(r'\s*([A-Za-z_][\w.-]*)\s*=\s*([{\[].*)', text, re.S)
+    if holds:  # data={"a": 1}
+        return [((holds[1], *path), value) for path, value in _json_leaves(holds[2])[0]]
+    pairs = [PAIR.fullmatch(pair) for pair in re.split(r'[&\n]', text) if pair.strip()]
+    return [((pair[1],), pair[2].strip()) for pair in pairs] if all(pairs) else []
+
+
 def _leaves(text, fmt):
     """(format, leaves, is it whole). The text itself says more about the format than the template's type does."""
     start = text.lstrip()[:1]
     if start == '<':
         return ('XML', *_xml_leaves(text))
     if start in ('{', '['):
-        return 'JSON', _json_leaves(text), start == '{'
-    if fmt == 'ISO':
-        return 'ISO', _iso_leaves(text), True
+        found, whole = _json_leaves(text)
+        return 'JSON', found, whole and start == '{'
     if not start:
         return fmt, [], True
-    raise Unreadable(f'its output is not {fmt}')
+    if fmt == 'ISO' or all(line.partition('=')[0].strip().isdigit() for line in text.splitlines() if line.strip()):
+        return 'ISO', _iso_leaves(text), True
+    pairs = _form_leaves(text)
+    if pairs:
+        return 'FORM', pairs, True
+    if fmt == 'XML' and '<' in text:
+        return ('XML', *_xml_leaves(text[text.index('<'):]))
+    if '{' in text or '<' in text:
+        raise Unreadable(f'its output is not {fmt}')
+    raise NoFields(PLAIN_TEXT)
+
+
+def fields_in(text, fmt):
+    """(format, {field name: (shape, text)}) of real output, with the names that read_template uses. Raises Unreadable."""
+    fmt, found, _ = _leaves(text, fmt)
+    return fmt, {_target(path): (path_name(tuple('*' if isinstance(p, int) else p for p in path)), value.strip('"')) for path, value in found if _target(path)}
 
 
 # ------------------------------------------------------------------ the result
 
 HEADERS = ('headers', 'header', 'inputHeaders')
 PROPERTIES = ('addProps', 'additionalProperties')
+WHOLE = ((), ('request',), ('inputRequest',))
 
 
 def _source(path, direction):
@@ -723,6 +840,7 @@ def _local(part):
 
 
 def _target(path):
+    path = path[1:] if path and isinstance(path[0], int) else path  # A list at the top holds the same fields.
     if not path or isinstance(path[0], int) or any(isinstance(p, str) and (not p or re.search(r'\d{6}|[.*\s' + OPEN + ']', _bare(p))) for p in path):
         return None
     return path_name(path)
@@ -730,15 +848,17 @@ def _target(path):
 
 def _content(text, values, direction):
     """(how, input field) for the text in one output field."""
-    text = text[1:-1] if len(text) > 1 and text[0] == '"' == text[-1] else text
+    text = text[1:-1] if len(text) > 1 and text[0] in '"\'' and text[0] == text[-1] else text
     marks = [values[int(n)] for n in MARKER.findall(text)]
     if not marks:
         return 'fixed', None
     names = [_source(m.paths[0], direction) if len(m.paths) == 1 else None for m in marks]
+    if any(m.how == 'passed' for m in marks):
+        return 'passed', None
     if len(marks) == 1:
         how, name = marks[0].how, names[0]
         if how in ('direct', 'changed') and name is None:
-            return 'unknown', None
+            return 'passed' if how == 'direct' and marks[0].paths[0] in WHOLE else 'unknown', None
         return ('changed' if how == 'direct' and MARKER.sub('', text).strip() else how), name
     if any(m.how == 'conditional' for m in marks):
         return 'conditional', None
@@ -769,11 +889,11 @@ def read_template(template, direction='REQUEST', target_format='JSON'):
 
     fields     {output field: input field} for every output that comes from one input
     shape      every output field it writes, with * for the position in a list
-    how        how many outputs are direct, changed, taken, combined, conditional, fixed or unknown
+    how        how many outputs are direct, changed, taken, combined, conditional, passed (a whole object), fixed or unknown
     format     the format of its output
     whole      nothing was left out, so `shape` is the complete output
 
-    Raises Unreadable when it cannot be followed at all.
+    Raises Unreadable when it cannot be followed at all, and NoFields when it writes none.
     """
     if len(template) > MAX_TEMPLATE:
         raise Unreadable('it is too long')
@@ -781,14 +901,24 @@ def read_template(template, direction='REQUEST', target_format='JSON'):
     tree = _Tree(_pieces(template))
     nodes = tree.inside()
     macros = {_macro(n[1])[0]: (_macro(n[1])[1], n[2]) for n in nodes if n[0] == 'macro'}
-    env = {'body': INPUT, 'input': INPUT, 'xml': INPUT, **{n: Value([('headers',)], 'direct') for n in HEADERS}, **{n: Value([('addProps',)], 'direct') for n in PROPERTIES}}
+    printers = frozenset(_macro(n[1])[0] for n in nodes if n[0] in ('macro', 'function') and _prints_any(n))
+    functions = frozenset(_macro(n[1])[0] for n in nodes if n[0] == 'function')
+    env = {'#printers': printers, '#functions': functions, 'body': INPUT, 'input': INPUT, 'xml': INPUT, **{n: Value([('headers',)], 'direct') for n in HEADERS}, **{n: Value([('addProps',)], 'direct') for n in PROPERTIES}}
     # Without a variable that holds the input, plain names such as ${msisdn} are its fields.
     free = not re.search(r'\bbody\b|\binput\b|\bxml\s*\[', template)
-    seen, shape, whole, problem, fmt = {}, {}, True, None, target_format
+    seen, texts, shape, whole, problem, fmt, unnamed = {}, {}, {}, True, None, target_format, 0
     for choice in range(min(_widest(nodes), MAX_VARIANTS)):
         writer = _Writer(dict(env), dict(macros), free)
         try:
-            written = writer.write(nodes, choice)
+            # A helper that is called before the output, such as ${map.put("a", b)}, is not part of it.
+            written = re.sub(rf'^(?:\s*{OPEN}\d+{CLOSE})+(?=\s*[{{\[<])', '', writer.write(nodes, choice))
+            text = written.strip()
+            first = MARKER.match(text)
+            value = writer.values[int(first[1])] if first else INPUT
+            if value.how not in ('direct', 'passed', 'fixed'):
+                raise Unreadable('its output is put together while it runs')
+            if text in ('$input', '$body') or first and first.end() == len(text):
+                raise NoFields(PASSED_ON)
             fmt, leaves, complete = _leaves(written, target_format)
         except TooDeep:
             raise  # What the deeper branches write is not known, so the others prove nothing.
@@ -797,15 +927,18 @@ def read_template(template, direction='REQUEST', target_format='JSON'):
             continue
         whole = whole and complete and not writer.partly
         for path, text in leaves:
+            whole = whole and not (path and isinstance(path[0], int))
             name = _target(path)
             if name is None:
                 whole = False
+                unnamed += 1
                 continue
             shape[name] = path_name(tuple('*' if isinstance(p, int) else p for p in path))
             seen.setdefault(name, []).append(_content(text, writer.values, direction))
+            texts.setdefault(name, set()).add(MARKER.sub('', text))
     if problem and not seen:
         raise problem
-    fields, how = {}, {}
+    fields, how = {}, {'unknown': unnamed} if unnamed else {}
     for name in seen:
         usable = [(kind, source) for kind, source in seen[name] if kind in ('direct', 'changed') and source]
         kinds = {kind for kind, _ in seen[name]}
@@ -815,6 +948,8 @@ def read_template(template, direction='REQUEST', target_format='JSON'):
         elif usable:
             kind = 'conditional'  # Another branch fills it from another field.
         else:
-            kind = next(k for k in ('taken', 'combined', 'conditional', 'unknown', 'fixed') if k in kinds)
+            kind = next(k for k in ('taken', 'combined', 'conditional', 'unknown', 'passed', 'fixed') if k in kinds)
+            if kind == 'fixed' and len(texts[name]) > 1:
+                kind = 'conditional'  # Each branch writes a text of its own.
         how[kind] = how.get(kind, 0) + 1
     return {'fields': fields, 'shape': sorted(set(shape.values())), 'how': how, 'format': fmt, 'whole': whole}

@@ -190,6 +190,47 @@ def templates(partners=PARTNERS, seed=7):
     return made
 
 
+PARSE = '<#assign body = JsonUtils.getJsonAsMap(input)>\n'
+# A macro many people copy: it prints whatever object it is given, by calling itself.
+PRINT = ('<#macro print it><#if it?is_hash>{<#list it?keys as key>"${key}": <@print it=it[key]/><#if key_has_next>, </#if></#list>}<#elseif it?is_sequence>[<#list it as one><@print it=one/>'
+         '<#if one_has_next>, </#if></#list>]<#elseif it?is_number>${it?c}<#else>"${it}"</#if></#macro>\n')
+NOTHING = 'No request or response template'
+# What real systems also have: (name, type, template, what there is to learn, or the start of the reason why there is nothing).
+# `run`: it can only be learned by running it.
+EVERYDAY = [
+    ('test-flow', None, None, NOTHING), ('status-check', None, '', NOTHING), ('setup-only', 'JSONTOJSON', PARSE, NOTHING),
+    ('fixed-answer', 'JSONTOJSON', '{"status": "SUCCESS", "code": "200"}', 'Only fixed values'),
+    ('flag-answer', 'JSONTOJSON', PARSE + '{"status": "<#if body.request.channel == "USSD">1<#else>2</#if>"}', 'Its values depend on conditions'),
+    ('pass-on', 'JSONTOJSON', '${input}', 'Passes its input on'), ('pass-on-printed', 'JSONTOJSON', PARSE + PRINT + '<@print it=body.request/>', 'Passes its input on'),
+    ('text-message', 'JSONTOJSON', PARSE + 'Dear customer, your payment of ${body.request.payer.txnAmount.total} was received.', 'Writes plain text'),
+    ('form-post', 'JSONTOJSON', PARSE + 'mobile=${body.request.payer.account.details.msisdn?url}&amt=${body.request.payer.txnAmount.total}\n&trx_ref=${body.request.txn.ref}&apiKey=demo-key-form',
+     {'mobile': 'payer.account.details.msisdn', 'amt': 'payer.txnAmount.total', 'trx_ref': 'txn.ref'}),
+    ('query', 'JSONTOJSON', PARSE + '?meter_no=${body.request.orderDetails.accountNumber}&kind=lookup', {'meter_no': 'orderDetails.accountNumber'}),
+    ('card-switch', 'JSONTOXML', PARSE + '0=0200\n3=001000\n4=${body.request.payer.txnAmount.total}\n37=${body.request.txn.ref}', {'4': 'payer.txnAmount.total', '37': 'txn.ref'}),
+    ('printed-part', 'JSONTOJSON', PARSE + PRINT + '{"phoneNo": "${body.request.payer.account.details.msisdn}", "order": <@print it=body.request.orderDetails/>}', {'phoneNo': 'payer.account.details.msisdn'}),
+    ('numbered', 'JSONTOJSON', PARSE + '<#assign n = 0><#assign all = "">{"lines": [<#list [body.request.txn] as t><#assign n++><#assign all += t.ref>{"no": ${n}, "txnId": "${body.request.txn.ref}"}</#list>], "acct": "${body.request.orderDetails.accountNumber}"}',
+     {'lines.0.txnId': 'txn.ref', 'acct': 'orderDetails.accountNumber'}),
+    ('commented', 'JSONTOJSON', PARSE + "{ // who pays\n  'payerPhone': '${body.request.payer.account.details.msisdn}', /* old: \"x\" */ 'fee': '0' }", {'payerPhone': 'payer.account.details.msisdn'}),
+]
+RUN = [
+    ('object-first', 'JSONTOJSON', PARSE + PRINT + '<#assign out = {"contact": body.request.payer.account.details.msisdn, "sum": body.request.payer.txnAmount.total}>\n<@print it=out/>',
+     {'contact': 'payer.account.details.msisdn', 'sum': 'payer.txnAmount.total'}),
+    ('built-as-text', 'JSONTOJSON', PARSE + '<#assign out = "{"><#assign out += "\\"tel\\": \\"" + body.request.payer.account.details.msisdn + "\\""><#if body.request.txn.ref??><#assign out += ", \\"trace\\": \\"" + body.request.txn.ref + "\\""></#if>${out}}',
+     {'tel': 'payer.account.details.msisdn', 'trace': 'txn.ref'}),
+    ('picked', 'JSONTOJSON', PARSE + '<#function pick from name><#return (from[name])!""></#function>{"trxRef": "${pick(body.request.txn, "ref")}"}', {'trxRef': 'txn.ref'}),
+]
+
+
+def everyday():
+    """[(country, Sculpt record, what there is to learn or why nothing)]: the untidy part of a real system, the same in every country."""
+    asks = OURS['ProcessTxn'][0]
+    sent = json.dumps({'inputRequest': json.loads(sample(asks)), 'inputHeaders': {}, 'additionalProperties': {}})
+    return [(country, {'id': uuid.uuid5(uuid.NAMESPACE_URL, name + country).hex[:24], 'flowName': f'misc-{name}-{country.lower()}', 'tenantId': country, 'optLock': 0, 'status': 'ENABLED', 'url': f'https://{name}.example/{country.lower()}',
+                       'httpMethod': 'POST', 'connectionType': 'REST', 'headers': {}, 'requestTransformationType': kind, 'requestTemplate': template, 'requestInput': sent if template else None, 'idealRequestOutput': None,
+                       'responseTransformationType': None, 'responseTemplate': None, 'responsePayload': None, 'responseIdealResponse': None, 'updatedAt': '2026-01-01T09:00:00Z', 'updatedBy': 'demo', 'version': '1.0'}, learns)
+            for country in COUNTRIES for name, kind, template, learns in EVERYDAY + RUN]
+
+
 if __name__ == '__main__':
     found = templates()
     print(len(found), 'templates in', len({c for c, _, _ in found}), 'countries')

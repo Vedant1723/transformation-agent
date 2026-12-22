@@ -28,7 +28,7 @@ from app.core import activity
 from app.core.observability import correlation_id, exception_event, quietly
 from app.knowledge.db_models import KnowledgeItemModel as Item
 from app.services import live_templates, template_check
-from app.transformations.template_reader import VERSION, Unreadable
+from app.transformations.template_reader import PASSED_ON, VERSION, NoFields, Unreadable
 
 RUN = 'LEARNING_RUN'
 # The last step, after all countries. Its row stands beside theirs.
@@ -39,6 +39,11 @@ SIZES = (48, 24, 12, 6)
 PAUSES = (2, 5, 15)
 # Templates per country that are run once to see whether they were read correctly.
 CHECKS = 6
+# Templates that cannot be read are run instead. After this many failures in a row the renderer is down, and they wait for the next time.
+FAILURES = 5
+# While a page takes long, this often a sign of life, so that no other instance takes the job over.
+SIGN = 20
+UNREAD = 'Could not be read'
 # A job that has not been heard of for this long belonged to an instance that was stopped.
 STALE = timedelta(minutes=5)
 LOOK_EVERY = 60
@@ -67,29 +72,49 @@ def family_of(flow, opco):
     return '-'.join(part for part in re.split(r'[-_.\s]+', flow.lower()) if part and part not in drop)
 
 
-def read_record(record):
-    """(what each side maps, why nothing was learned). Nothing but names leaves this function."""
+def read_record(record, run=None):
+    """(what each side maps, why nothing was learned). Nothing but names leaves this function.
+
+    `run` learns from a side that cannot be read, by running it: live_templates.by_running."""
     if str(record.get('status') or '').upper() == 'DISABLED':
         return [], 'Disabled in Sculpt'
-    sides, problems = [], []
+    sides, problems, nothing, how = [], [], [], Counter()
     for side, (template, sample, ideal, kind) in sculpt.SIDES.items():
-        text = record.get(template)
-        if not isinstance(text, str) or not sculpt.has_body(text):
+        text = sculpt._text(record.get(template))
+        if not sculpt.has_body(text):
             continue
         source, target = sculpt.formats(record.get(kind))
         body, headers, properties = sculpt.unwrap(record.get(sample)) if side == 'request' else (sculpt._text(record.get(sample)), {}, {})
+        body = '' if sculpt._empty(body, source) else body
+        found, problem = None, ''
         try:
-            sides.append(live_templates.example(side.upper(), text, source, target, '' if sculpt._empty(body, source) else body, sculpt._text(record.get(ideal)), headers, properties))
+            found = live_templates.example(side.upper(), text, source, target, body, sculpt._text(record.get(ideal)), headers, properties)
+            if not found['fields'] and found['how'].get('unknown'):
+                problem = UNREAD + ': its names or values are only known when it runs'
+        except NoFields as exc:
+            nothing.append(str(exc))
+            continue
         except Unreadable as exc:
-            problems.append(f'Could not be read: {exc}')
+            problem = f'{UNREAD}: {exc}'
         except RecursionError:
-            problems.append('Could not be read: its conditions or macros are nested too deeply')
+            problem = UNREAD + ': its conditions or macros are nested too deeply'
         except (ValueError, TypeError, KeyError, IndexError) as exc:
             exception_event('app.biller_ai.learning.read_record', exc, handled=True)
-            problems.append('Could not be read')
+            problem = UNREAD
+        if problem and run:
+            found = run(side.upper(), text, source, target, body, headers, properties) or found
+        if found:
+            sides.append(found)
+            how.update(found['how'])
+        if problem and not (found and found['fields']):
+            problems.append(problem)
     if any(side['fields'] for side in sides):
         return sides, ''
-    return [], problems[0] if problems else 'Only fixed or calculated values' if sides else 'No request or response body'
+    if problems or nothing:
+        return [], (problems or nothing)[0]
+    if not sides:
+        return [], 'No request or response template'
+    return [], 'Its values depend on conditions or are joined from several fields' if how['conditional'] + how['combined'] + how['taken'] else PASSED_ON if how['passed'] else 'Only fixed values'
 
 
 def fingerprint(record):
@@ -162,7 +187,29 @@ def learn_country(opco, db, again, progress):
             known[key] = (ident, meta)
     seen, skipped, total, received = set(), Counter(), 0, 0
     counts = {'total': 0, 'read': 0, 'learned': 0, 'changed': 0, 'removed': 0, 'skipped': [], 'examples': {}, 'checked': 0, 'different': 0}
-    can_check = True
+    failed, missed = 0, False
+
+    def run(ask, *given):
+        """Ask the renderer, unless it is down. What it could not do now is tried again next time."""
+        nonlocal failed, missed
+        if failed < FAILURES:
+            try:
+                answer = ask(*given)
+                failed = 0
+                return answer
+            except httpx.HTTPError as exc:
+                failed += 1
+                if failed == FAILURES:
+                    activity.step('learning.no_renderer', f'{countries.name(opco)}: templates are only read from here on, because running them failed {FAILURES} times in a row ({type(exc).__name__})', logging.WARNING)
+        missed = True
+        return None
+
+    def report():
+        nonlocal told
+        told = time.monotonic()
+        counts.update(read=len(seen), total=max(total, len(seen)), skipped=skipped.most_common(12))
+        progress(counts)
+    told = time.monotonic()
     progress(counts)
     for rows, there in pages(opco):
         total, received = max(total, there), received + len(rows)
@@ -177,17 +224,17 @@ def learn_country(opco, db, again, progress):
             mark = fingerprint(row)
             ident, meta = known.get(key, (None, {}))
             if again or meta.get('fingerprint') != mark:
-                sides, why = read_record(row)
+                missed = False
+                sides, why = read_record(row, lambda *side: run(live_templates.by_running, *side))
                 host = (urlsplit(str(row.get('url') or '')).hostname or '').lower()
                 meta = {'country': opco, 'tenant': tenant, 'flow': flow, 'family': family_of(flow, opco), 'why': why, 'fingerprint': mark,
                         'partner': hashlib.sha256(host.encode()).hexdigest()[:12] if host else ''}
-                if can_check and counts['checked'] < CHECKS and sides:
-                    try:
-                        found = {template_check.check(row[sculpt.SIDES[side['direction'].lower()][0]], side) for side in sides if side['fields']}
-                        counts['checked'] += bool(found - {None})
-                        counts['different'] += 'different' in found
-                    except (httpx.HTTPError, ValueError):
-                        can_check = False  # The renderer is not available. Reading does not need it.
+                if missed:
+                    meta['fingerprint'] = ''
+                if counts['checked'] < CHECKS:
+                    found = {run(template_check.check, sculpt._text(row[sculpt.SIDES[side['direction'].lower()][0]]), side) for side in sides if side['fields'] and 'traced' not in side['how']}
+                    counts['checked'] += bool(found - {None})
+                    counts['different'] += 'different' in found
                 if ident is None:
                     db.add(Item(**live_templates.EVERYONE, knowledge_type=live_templates.TEMPLATE, key=key, source='sculpt', value={'sides': sides}, metadata_json=meta))
                 else:
@@ -195,11 +242,14 @@ def learn_country(opco, db, again, progress):
                 counts['changed'] += 1
             if meta['why']:
                 skipped[meta['why']] += 1
-                counts['examples'].setdefault(meta['why'], flow)
+                shown = counts['examples'].setdefault(meta['why'], [])
+                if len(shown) < 3:
+                    shown.append(flow)
             else:
                 counts['learned'] += 1
-        counts.update(read=len(seen), total=max(total, len(seen)), skipped=skipped.most_common(8))
-        progress(counts)
+            if time.monotonic() - told > SIGN:
+                report()
+        report()
     if known and not seen:
         raise HTTPException(502, f'The listing API of {countries.name(opco)} gave no templates, although there were {len(known)} before.')
     # What a complete listing no longer has was deleted in Sculpt.
@@ -235,7 +285,7 @@ def _queue(db, opcos, again, by):
     """Put countries in the queue, unless they are already in it."""
     jobs = _jobs(db)
     for opco in opcos:
-        meta = {'again': again, 'by': by, 'asked_at': _now().isoformat() + 'Z'}
+        meta = {'again': again, 'by': by, 'asked_at': _now().isoformat() + 'Z', 'version': VERSION}
         if opco not in jobs:
             db.add(Item(**live_templates.EVERYONE, knowledge_type=RUN, key=opco, source='waiting', value={}, metadata_json=meta))
         else:
@@ -411,6 +461,11 @@ def stop(db):
     return status(db)
 
 
+def _skipped(reason, count, examples):
+    examples = [examples] if isinstance(examples, str) else examples
+    return {'reason': reason, 'count': count, 'example': (examples or [''])[0], 'examples': examples, 'unread': reason.startswith(UNREAD)}
+
+
 def status(db):
     """Every country's job, and what was learned from all of them."""
     jobs, listed = _jobs(db), []
@@ -419,7 +474,7 @@ def status(db):
         value, meta = (row.value, row.metadata_json) if row else ({}, {})
         listed.append({'opco': opco, 'name': countries.name(opco), 'state': row.source.split(' ')[0] if row else 'never', 'problem': meta.get('problem') or '',
                        **{k: value.get(k, 0) for k in ('total', 'read', 'learned', 'changed', 'removed', 'checked', 'different')},
-                       'skipped': [{'reason': reason, 'count': count, 'example': (value.get('examples') or {}).get(reason, '')} for reason, count in value.get('skipped') or []],
+                       'skipped': [_skipped(reason, count, (value.get('examples') or {}).get(reason) or []) for reason, count in value.get('skipped') or []],
                        'started_at': meta.get('started_at'), 'finished_at': meta.get('finished_at')})
     library = jobs.get(LIBRARY)
     hours = config.learning_hours()
@@ -428,12 +483,13 @@ def status(db):
 
 
 def due(db):
-    """Countries whose last run, however it ended, is longer ago than TEMPLATE_LEARNING_EVERY_HOURS."""
+    """Countries whose last run, however it ended, is longer ago than TEMPLATE_LEARNING_EVERY_HOURS, or was done by a version that reads less well."""
     hours = config.learning_hours()
     if not hours or not config.address() or not config.path('template.list'):
         return []
     jobs, late = _jobs(db), _now() - timedelta(hours=hours)
-    return [opco for opco in countries.OPCOS if opco not in jobs or jobs[opco].source in ('done', 'failed', 'stopped') and jobs[opco].updated_at < late]
+    return [opco for opco in countries.OPCOS if opco not in jobs or jobs[opco].source in ('done', 'failed', 'stopped')
+            and (jobs[opco].updated_at < late or jobs[opco].metadata_json.get('version', 1) < VERSION)]
 
 
 def resume(db):
