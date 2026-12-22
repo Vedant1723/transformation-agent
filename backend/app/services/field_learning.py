@@ -34,7 +34,7 @@ def current_model(user_id, db):
         return known[1]
     rows = _rows(user_id, db)
     # Approvals are learned last, so they correct whatever the live templates say.
-    model = field_model.train(rows, field_model.version_of((rows, mark[-1])), start=base) if rows else field_model.FieldModel(base.weights if base else {}, version=mark[-1])
+    model = field_model.train(rows, field_model.version_of((rows, mark[-1])), start=base) if rows else field_model.FieldModel(base.weights if base else {}, version=mark[-1], indicators=base.indicators if base else ())
     with _lock:
         if len(_models) > 200:
             _models.clear()

@@ -8,7 +8,6 @@ from app.core.observability import exception_event, traced
 from app.schemas.onboarding import OnboardRequest
 from app.schemas.transformations import TransformationChatRequest, TransformationTestRequest
 from app.services import presets, transformations, uploads
-from app.services.field_learning import current_model
 from app.transformations import document_plan
 from app.transformations.document_parser import STATUS_NAMES, canonical, parse_document
 from app.transformations.payload_generator import generate_payload

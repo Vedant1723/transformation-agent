@@ -8,7 +8,7 @@ import httpx
 from fastapi import HTTPException
 
 from app.biller_ai import config, countries
-from app.core import activity
+from app.core import activity, connections
 from app.core.runtime_settings import RuntimeSettings
 
 
@@ -37,8 +37,8 @@ def call(operation, opco, *, ids=None, params=None, body=None, extra=None):
                   curl=activity.curl(shown, body, 'Authorization' in headers, {k: v for k, v in headers.items() if k != 'Authorization'}))
     started = time.monotonic()
     try:
-        response = httpx.request(method, url, params=params, headers=headers, timeout=settings.timeout_seconds, verify=settings.tls_verify,
-                                 **({} if body is None else {'json': body}))
+        response = connections.send(method, url, params=params, headers=headers, timeout=settings.timeout_seconds, verify=settings.tls_verify, again=body is None,
+                                    **({} if body is None else {'json': body}))
     except (httpx.ReadTimeout, httpx.WriteTimeout, httpx.PoolTimeout) as exc:
         activity.step('esb.unreachable', f'{where} did not answer in {settings.timeout_seconds:g} seconds', logging.ERROR, url=shown)
         raise HTTPException(504, f'The organisation API did not answer in {settings.timeout_seconds:g} seconds. '

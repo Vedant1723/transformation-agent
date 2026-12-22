@@ -1,0 +1,503 @@
+"""A template as a table: every output value, what fills it, and where it stands in the text.
+
+template_reader says which field goes where, for learning. This says it for a person who wants to see or change one template, whoever wrote it:
+fixed texts, conditions and calculations are in the table too, in the order of the output.
+"""
+import json
+import re
+
+from lxml import etree
+
+from app.transformations import conversions, template_reader as reader
+from app.transformations.template_corrections import correct_bare_references
+from app.transformations.template_reader import AT, CLOSE, MARKER, OPEN, PLACE, TA, Unreadable
+
+ANY = re.compile(f'{OPEN}(\\d+){CLOSE}|{AT}(\\d+){TA}')
+SETUP = re.compile(r'(?:\s|<#--.*?-->|<#(?:setting|ftl|import|include)\b[^>]*>)*', re.S)
+
+
+class Row:
+    """One output value. `start` and `end` are where its text stands in the template, quotes included."""
+    __slots__ = ('path', 'target', 'how', 'source', 'sources', 'start', 'end', 'key', 'marks', 'text', 'env', 'quoted', 'rule', 'format', 'fmt')
+
+    def __init__(self, **values):
+        for name in self.__slots__:
+            setattr(self, name, values.get(name))
+
+
+class Outline:
+    """The rows of a template, and what is needed to change it."""
+
+    def __init__(self, template, direction, rows, fmt, whole, blocks, free, env, begin=0):
+        self.template, self.direction, self.rows, self.format, self.whole, self.blocks, self.free, self.env = template, direction, rows, fmt, whole, blocks, free, env
+        self.begin = begin  # Where the output starts, after everything that only sets up variables.
+
+
+def _blocks(pieces):
+    """(name, parameters, start, end) of every condition and list, the outer ones first."""
+    found, open_ = [], []
+    for piece in pieces:
+        if piece[0] == 'open' and piece[1] in ('if', 'list', 'foreach', 'switch', 'attempt', 'macro', 'function', 'compress', 'escape'):
+            open_.append((piece[1], piece[2], piece[3]))
+        elif piece[0] == 'close' and open_ and any(name == piece[1] for name, *_ in open_):
+            while open_[-1][0] != piece[1]:
+                open_.pop()
+            name, code, start = open_.pop()
+            found.append((name, code, start, piece[3]))
+    return sorted(found, key=lambda block: block[2])
+
+
+class _Places:
+    """Which place in the template each position of the written text comes from."""
+
+    def __init__(self, written, origins, calls=None):
+        self.marks = [(m.start(), m.end(), m[1], m[2]) for m in ANY.finditer(written)]
+        self.origins, self.calls, self.written = origins, calls or {}, written
+
+    def _before(self, at):
+        low, high = 0, len(self.marks)
+        while low < high:
+            middle = (low + high) // 2
+            low, high = (middle + 1, high) if self.marks[middle][0] <= at else (low, middle)
+        return self.marks[low - 1] if low else None
+
+    def start(self, at):
+        """In the template, where the written character at `at` begins."""
+        mark = self._before(at)
+        if not mark:
+            return None
+        if mark[2] is not None:
+            origin = self.origins[int(mark[2])]
+            return origin[0] if origin and at < mark[1] else None
+        if at < mark[1]:
+            return int(mark[3])
+        return int(mark[3]) + at - mark[1]
+
+    def end(self, at):
+        """In the template, where the written character before `at` ends."""
+        after = PLACE.match(self.written, at)
+        if after and int(after[1]) in self.calls.values():
+            return int(after[1])  # A macro wrote it, so it ends where the call does.
+        mark = self._before(at - 1)
+        if not mark:
+            return None
+        if mark[2] is not None:
+            origin = self.origins[int(mark[2])]
+            return origin[1] if origin else None
+        return int(mark[3]) + max(at - mark[1], 0)
+
+
+def _start_at(match):
+    """What stands before the output, setup lines and calls of helpers, as one mark that says where the output starts."""
+    last = None
+    for last in PLACE.finditer(match[0]):
+        pass
+    return f'{AT}{int(last[1]) + len(match[0]) - last.end()}{TA}' if last else ''
+
+
+def _strip_places(text):
+    return PLACE.sub('', text)
+
+
+def _xml_places(text):
+    """Position marks only where text may stand: not inside a tag, and not around the document."""
+    text = re.sub(r'^[\s\S]*?<\?xml[^>]*\?>', '', text, count=1) if '<?xml' in text else text
+    text = re.sub(r'<[^<>]*>', lambda m: _strip_places(m[0]), text)
+    first, last = re.search(r'<[^!?]', text), text.rfind('>')
+    return text[first.start():last + 1] if first and last > 0 else text
+
+
+def _xml_rows(written):
+    """[(path, content with marks)] of XML output."""
+    options = dict(resolve_entities=False, no_network=True, remove_comments=True, remove_pis=True)
+    text = _xml_places(written)
+    try:
+        root = etree.fromstring(text.encode(), etree.XMLParser(**options))
+        whole = True
+    except etree.XMLSyntaxError:
+        whole = False
+        root = etree.fromstring(text.encode(), etree.XMLParser(recover=True, **options))
+    if root is None:
+        raise Unreadable('its output is not XML')
+    found = []
+
+    def walk(node, path):
+        children = [child for child in node if isinstance(child.tag, str)]
+        if not children:
+            found.append((path, node.text or ''))
+            return
+        names, seen = [reader._element(child.tag) for child in children], {}
+        for child, name in zip(children, names):
+            step = (name,)
+            if names.count(name) > 1:
+                step += (seen.get(name, 0),)
+                seen[name] = seen.get(name, 0) + 1
+            walk(child, path + step)
+    walk(root, (reader._element(root.tag),))
+    return found, whole
+
+
+def _lines(written):
+    """[(path, start, end, key start)] of ISO lines and form pairs."""
+    found = []
+    for match in re.finditer(r'[^\n&]+', written):
+        line = match[0]
+        key, equals, _ = line.partition('=')
+        # The first pair of an address stands behind its question mark.
+        before = key.rfind('?') + 1
+        name = _strip_places(key[before:]).strip()
+        if equals and re.fullmatch(r'\d+|[A-Za-z_][\w.\-]*(?:\[\w*\])*', name):
+            found.append(((name,), match.start() + len(key) + 1, match.end(), match.start() + before))
+    return found
+
+
+# ------------------------------------------------------------------ reading a condition
+
+SIMPLE = re.compile(r'''^(?P<ref>[\w.@$\[\]"'-]+?)(?:!(?:""|\'\'|\(\s*""\s*\))?)?(?P<calls>(?:\?(?:string|trim|upper_case|lower_case|c))*)\s*(?P<op>==|!=|=|gte|gt|lte|lt)\s*(?:"(?P<a>[^"]*)"|'(?P<b>[^']*)'|(?P<c>-?\d+(?:\.\d+)?|true|false))$''')
+ONE_OF = re.compile(r'''^\[(?P<values>[^\]]*)\]\?seq_contains\(\s*(?P<ref>[\w.@$\[\]"'-]+?)(?:!"")?(?:\?(?:string|trim|upper_case|lower_case|c))*\s*\)$''')
+THERE = re.compile(r'^\(*(?P<ref>[\w.@$\[\]"\'-]+?)\)*(?:\?\?|\?has_content)$')
+OPS = {'==': 'eq', '=': 'eq', '!=': 'ne', 'gt': 'gt', 'gte': 'gte', 'lt': 'lt', 'lte': 'lte'}
+
+
+def _bare(code):
+    """Without brackets around the whole."""
+    code = code.strip()
+    while code.startswith('('):
+        depth = 0
+        for i, char in enumerate(code):
+            depth += (char == '(') - (char == ')')
+            if not depth:
+                break
+        if i != len(code) - 1:
+            return code
+        code = code[1:-1].strip()
+    return code
+
+
+def _apart(code, sign):
+    """The parts between && or ||, outside brackets and quotes."""
+    parts, depth, quote, start, i = [], 0, '', 0, 0
+    while i < len(code):
+        char = code[i]
+        if quote:
+            i += char == '\\'
+            quote = '' if char == quote else quote
+        elif char in '"\'':
+            quote = char
+        elif char in '([{':
+            depth += 1
+        elif char in ')]}':
+            depth -= 1
+        elif not depth and code.startswith(sign, i):
+            parts.append(code[start:i])
+            start = i = i + len(sign)
+            continue
+        i += 1
+    return [part.strip() for part in [*parts, code[start:]]]
+
+
+def condition(code):
+    """(reference, operator, value) of a simple comparison, or None."""
+    code = _bare(code)
+    either = _apart(code, '||')
+    if len(either) > 1:
+        found = [condition(part) for part in either]
+        if all(found) and len({f[0] for f in found}) == 1 and all(f[1] == 'eq' for f in found):
+            return found[0][0], 'in', [f[2] for f in found]
+        return None
+    parts = [_bare(part) for part in _apart(code, '&&')]
+    if len(parts) > 1:
+        rest = [part for part in parts if not THERE.match(part) and part != 'true']
+        if len(rest) != 1:
+            return None
+        found, there = condition(rest[0]), {THERE.match(part)['ref'] for part in parts if THERE.match(part)}
+        return found if found and there <= {found[0]} else None
+    # (body.code!"") == "00" is body.code == "00" for a reader.
+    code = re.sub(r'''\(\s*([\w.@$\[\]"'-]+?)\s*(?:!(?:""|\'\')?)?\s*\)''', r'\1', code)
+    match = SIMPLE.match(code)
+    if match:
+        value = next(v for v in (match['a'], match['b'], match['c']) if v is not None)
+        number = match['c'] is not None and re.fullmatch(r'-?\d+(\.\d+)?', value)
+        return match['ref'], OPS[match['op']], (float(value) if '.' in value else int(value)) if number else value
+    match = ONE_OF.match(code)
+    if match:
+        return match['ref'], 'in', [a or b for a, b in re.findall(r'"([^"]*)"|\'([^\']*)\'', match['values'])]
+    match = THERE.match(code)
+    if match:
+        return match['ref'], 'exists', None
+    match = re.match(r'^!\s*(.+)$', code)
+    there = THERE.match(_bare(match[1])) if match else None
+    return (there['ref'], 'not_exists', None) if there else None
+
+
+def _rule(text, name_of):
+    """{branches, else} of <#if a == "00">SUCCESS<#else>FAILED</#if>, when it only chooses between fixed values. None otherwise."""
+    try:
+        pieces = reader._pieces(text)
+    except Unreadable:
+        return None
+    if sum(piece[0] == 'open' and piece[1] == 'if' for piece in pieces) != 1 or any(piece[0] == 'out' and not re.fullmatch(r'''\s*(?:"[^"]*"|'[^']*'|[\d.]+)\s*''', piece[1]) for piece in pieces):
+        return None
+    before, branches, inside, after, current = '', [], False, '', None
+    for piece in pieces:
+        if piece[0] == 'open' and piece[1] in ('if', 'elseif', 'else'):
+            current, inside = [piece[2] if piece[1] != 'else' else None, ''], True
+            branches.append(current)
+        elif piece[0] == 'close':
+            inside = False
+        elif piece[0] in ('text', 'out'):
+            said = piece[1] if piece[0] == 'text' else reader._unquoted(piece[1].strip()) if piece[1].strip()[:1] in '"\'' else piece[1]
+            if inside:
+                current[1] += said
+            elif branches:
+                after += said
+            else:
+                before += said
+        else:
+            return None
+    made, other = [], ''
+    for code, said in branches:
+        value = (before + said + after).strip()
+        value = value[1:-1] if len(value) > 1 and value[0] == value[-1] == '"' else value
+        if code is None:
+            other = value
+            continue
+        found = condition(code)
+        source = found and name_of(found[0])
+        if not source:
+            return None
+        made.append({'field': source, 'operator': found[1], **({'value': found[2]} if found[2] is not None else {}), 'then': value})
+    return {'branches': made, 'else': other} if made else None
+
+
+# ------------------------------------------------------------------ the conversions this app writes
+
+FORMS = [
+    (re.compile(r'^(?P<ref>.+?)(?:\?string|\?c)?\?(?:datetime|date)\("(?P<a>[^"]+)"\)\?string\("(?P<b>[^"]+)"\)$'), lambda m: f"date:{m['a']}>{m['b']}"),
+    (re.compile(r'^(?P<ref>.+?)(?:\?string|\?c)?\?(?:datetime|date)\("(?P<a>[^"]+)"\)\?long\?c$'), lambda m: f"date:{m['a']}>epoch milliseconds"),
+    (re.compile(r'^(?P<ref>.+?)(?:\?number)?\?number_to_datetime\?string\("(?P<b>[^"]+)"\)$'), lambda m: f"date:epoch milliseconds>{m['b']}"),
+    (re.compile(r'^(?:"(?P<start>[+\d]*)" \+ )?(?P<ref>[^"]+?)(?:\?string|\?c)?\?replace\("\^\(\\\\\+\?(?P<code>\d+)[^"]*"\s*,\s*""\s*,\s*"r"\)$'), lambda m: f"phone:{m['start'] or ''}" + ('' if (m['start'] or '').endswith(m['code']) else f"/{m['code']}")),
+    (re.compile(r'^(?:"(?P<start>0)" \+ )?(?P<ref>[^"]+?)(?:\?string|\?c)?\?replace\("\^0"\s*,\s*""\s*,\s*"r"\)$'), lambda m: f"phone:{m['start'] or ''}"),
+    (re.compile(r'^(?P<ref>.+?)(?:\?number)?\?string\("0(?:\.(?P<zeros>0+))?"\)$'), lambda m: f"decimals:{len(m['zeros'] or '')}"),
+    (re.compile(r'^\((?P<ref>.+?)(?:\?number)? \* 100\)\?string\("(?P<zeros>0{2,19})"\)$'), lambda m: f"minor:{len(m['zeros'])}"),
+    (re.compile(r'^\((?P<ref>.+?)(?:\?number)? \* (?P<by>\d+)\)(?:\?c|\?string\("0"\))?$'), lambda m: f"times:{m['by']}"),
+    (re.compile(r'^\((?P<ref>.+?)(?:\?number)? / 100\)(?:\?c)?$'), lambda m: 'times:0.01'),
+    (re.compile(r'^(?P<ref>.+?)(?:\?string|\?c)?\?(?P<case>upper_case|lower_case|trim)$'), lambda m: {'upper_case': 'upper', 'lower_case': 'lower', 'trim': 'trim'}[m['case']]),
+    (re.compile(r'^(?P<ref>.+?)(?:\?string|\?c)?\[0\.\.\*(?P<most>\d+)\]$'), lambda m: f"max:{m['most']}"),
+]
+TAIL = re.compile(r'(?:\?(?:json_string|xml|xhtml|html|url|string|c|number|js_string))+$')
+
+
+def format_of(code):
+    """The conversion in an expression, when it is one that conversions.py knows. '' when the value goes as it is, None when something else happens to it."""
+    code = _bare(re.sub(r'!(?:""|\'\'|"null"|0|\(\s*""\s*\))?$', '', code.strip()))
+    for attempt in (code, TAIL.sub('', code)):
+        for form, name in FORMS:
+            match = form.match(_bare(attempt))
+            if match:
+                found = name(match)
+                return found if conversions.valid(found) else None
+    rest = TAIL.sub('', code)
+    rest = _bare(re.sub(r'!(?:""|\'\'|\(\s*""\s*\))?$', '', rest))
+    return '' if re.fullmatch(r'''[\w@$]+(?:\.[\w@$]+|\[(?:"[^"]*"|'[^']*'|\d+)\])*''', rest) else None
+
+
+# ------------------------------------------------------------------ the outline
+
+def outline(template, direction='REQUEST', target_format='JSON'):
+    """The table. Raises Unreadable when the template cannot be followed, with the reason."""
+    if len(template) > reader.MAX_TEMPLATE:
+        raise Unreadable('it is too long')
+    template, _ = correct_bare_references(template)
+    pieces = reader._pieces(template)
+    nodes = reader._Tree(pieces).inside()
+    macros = {reader._macro(n[1])[0]: (reader._macro(n[1])[1], n[2]) for n in nodes if n[0] == 'macro'}
+    env = {'#printers': frozenset(reader._macro(n[1])[0] for n in nodes if n[0] in ('macro', 'function') and reader._prints_any(n)),
+           '#functions': frozenset(reader._macro(n[1])[0] for n in nodes if n[0] == 'function'),
+           'body': reader.INPUT, 'input': reader.INPUT, 'xml': reader.INPUT,
+           **{n: reader.Value([('headers',)], 'direct') for n in reader.HEADERS}, **{n: reader.Value([('addProps',)], 'direct') for n in reader.PROPERTIES}}
+    free = not re.search(r'\bbody\b|\binput\b|\bxml\s*\[', template)
+    blocks = _blocks(pieces)
+    rows, seen, fmt, whole, problem, last_env, begin = {}, {}, target_format, True, None, env, None
+    for choice in range(min(reader._widest(nodes), reader.MAX_VARIANTS)):
+        writer = reader._Writer(dict(env), dict(macros), free, places=True)
+        try:
+            written = writer.write(nodes, choice)
+            written = re.sub(rf'^(?:\s|{AT}\d+{TA}|{OPEN}\d+{CLOSE})+(?=[{{\[<])', _start_at, written)
+            made, fmt, complete = _rows(written, writer, direction, target_format)
+            if begin is None:
+                first = re.search(rf'^(?:\s|{AT}\d+{TA})*', written).end()
+                begin = _Places(written, writer.origins, writer.calls).start(first) if first < len(written) else len(template)
+        except reader.TooDeep:
+            raise
+        except (Unreadable, etree.XMLSyntaxError) as exc:
+            problem, whole = problem or exc, False
+            continue
+        whole = whole and complete and not writer.partly
+        last_env = writer.env
+        for row in made:
+            if row.target not in rows:
+                rows[row.target] = row
+            seen.setdefault(row.target, []).append(row)
+    if not rows and not problem and not _strip_places(written).strip():
+        return Outline(template, direction, [], fmt, whole, blocks, free, last_env, len(template))  # It only sets up variables, so it sends no body.
+    if not rows:
+        raise problem if isinstance(problem, Unreadable) else Unreadable('its output could not be read') if problem else reader.NoFields('It writes no fields')
+    result = Outline(template, direction, [], fmt, whole, blocks, free, last_env, begin or 0)
+    for target, row in rows.items():
+        _finish(row, seen[target], result)
+        result.rows.append(row)
+    result.rows.sort(key=lambda row: (row.start is None, row.start or 0))
+    return result
+
+
+def _rows(written, writer, direction, target_format):
+    plain = _strip_places(written)
+    start = plain.lstrip()[:1]
+    places, found, whole = _Places(written, writer.origins, writer.calls), [], True
+    if start in ('{', '['):
+        fmt, spans = 'JSON', []
+        leaves, whole = reader._json_leaves(written, spans)
+        for (path, text), (key, (first, last)) in zip(leaves, spans):
+            found.append((path, text, places.start(first), places.end(last), key and (places.start(key[0]), places.end(key[1]))))
+    elif start == '<':
+        fmt = 'XML'
+        leaves, whole = _xml_rows(written)
+        for path, text in leaves:
+            marks = [m for m in ANY.finditer(text)]
+            first = next((int(m[2]) for m in marks if m[2] is not None), None)
+            last = max((int(m[2]) for m in marks if m[2] is not None), default=None)
+            found.append((path, text, first, last, None))
+    elif not start:
+        return [], target_format, True
+    else:
+        fmt = 'ISO' if target_format == 'ISO' else 'FORM'
+        for path, first, last, key in _lines(written):
+            found.append((path, written[first:last], places.start(first) if first < last else places.end(first), places.end(last), (places.start(key), None)))
+        if not found:
+            raise reader.NoFields(reader.PLAIN_TEXT)
+        fmt = 'ISO' if all(path[0].isdigit() for path, *_ in found) else fmt
+    rows = []
+    for path, text, first, last, key in found:
+        target = reader._target(path)
+        if target is None:
+            whole = False
+            continue
+        marks = [(writer.values[int(n)], writer.origins[int(n)]) for n in MARKER.findall(text)]
+        clean = _strip_places(text)
+        how, source = reader._content(clean, writer.values, direction)
+        rows.append(Row(path=path, target=target, how=how, source=source, start=first, end=last, key=key, marks=marks, text=clean, fmt=fmt))
+    return rows, fmt, whole
+
+
+def _finish(row, variants, result):
+    """Join what the branches of a condition say about one value, and describe it."""
+    template = result.template
+    row.sources = list(dict.fromkeys(name for v in variants for value, _ in v.marks for path in value.paths if (name := reader._source(path, result.direction))))
+    texts = {MARKER.sub('\0', v.text) for v in variants}
+    named = {v.source for v in variants if v.how in ('direct', 'changed') and v.source}
+    if len(variants) > 1 and (len(texts) > 1 or len({(v.how, v.source) for v in variants}) > 1):
+        only = [v for v in variants if v.how in ('direct', 'changed') and v.source]
+        empty = all(v in only or v.how == 'fixed' and v.text.strip('"\' ') in ('', 'null') for v in variants)
+        if len(named) == 1 and empty:
+            row.how, row.source = 'changed', only[0].source  # Only written when it is there.
+            row.marks = only[0].marks
+        else:
+            row.how, row.source = 'conditional', None
+    if row.fmt == 'XML' and row.start is not None:
+        # A text inside one element has a mark in front only; it ends where the element closes.
+        row.end = max(row.end, template.find('</', row.end) if '</' in template[row.end:] else row.end)
+    if row.start is None or row.end is None or row.end < row.start:
+        row.start = row.end = None
+        return
+    # A condition around the whole value belongs to it: "code": <#if ok>"200"<#else>"400"</#if>.
+    left = row.key[1] if row.key and row.key[1] else None
+    for name, _, first, last in result.blocks:
+        if name in ('if', 'switch') and first <= row.start and last >= row.end and (first >= left if left is not None else row.fmt == 'XML' and first >= row.start):
+            row.start, row.end = first, last
+            break
+    said = template[row.start:row.end]
+    row.quoted = said[:1] in '"\''
+    if row.how == 'fixed' and row.marks:
+        row.how = 'made'  # At run time, from no input: the time, a counter, a text put together.
+    if row.how == 'conditional' or '<#if' in said and row.how in ('fixed', 'conditional', 'unknown'):
+        env = next((origin[3] for _, origin in row.marks if origin), result.env)
+
+        def name_of(reference):
+            value = reader._read(reference, env, result.free)
+            return reader._source(value.paths[0], result.direction) if len(value.paths) == 1 else None
+        row.rule = _rule(said, name_of)
+        if row.rule:
+            row.how = 'conditional'
+            row.sources = list(dict.fromkeys([b['field'] for b in row.rule['branches']] + row.sources))
+    elif row.how in ('direct', 'changed') and len(row.marks) == 1 and row.marks[0][1]:
+        code = row.marks[0][1][2]
+        around = MARKER.sub('', row.text).strip('"\'')
+        row.format = format_of(code)
+        if row.format and row.format.startswith('phone:') and around:
+            row.format = f'phone:{around}' + ('' if around.endswith(row.format[6:].lstrip('/')) and row.format[6:].lstrip('/') else row.format[6:]) if re.fullmatch(r'\+?\d{1,5}|0', around) else None
+            row.format = row.format if row.format and conversions.valid(row.format) else None
+        elif around:
+            row.format = None
+
+
+def literal_value(text):
+    """The value of a fixed text as it stands in the output: quotes and escapes removed."""
+    text = text.strip()
+    if text[:1] == '"':
+        try:
+            return json.loads(text)
+        except ValueError:
+            return text.strip('"')
+    if text[:1] == "'":
+        return text.strip("'")
+    return text
+
+
+NOW = re.compile(r"""\.now(?:\?(?:datetime|date|time))?\?string\s*(?:\(\s*(?:"([^"]+)"|'([^']+)')\s*\)|\[\s*(?:"([^"]+)"|'([^']+)')\s*\])""")
+ENDING = re.compile(r"""\?(?:json_string|js_string|xml|html|xhtml|trim|string|url(?:\((?:"[^"]*"|'[^']*')\))?)$""")
+
+
+def moment_of(code):
+    """The date pattern of an expression that writes the time of sending, or None."""
+    code = _bare(code)
+    while (end := ENDING.search(code)) and code[:end.start()].strip('( ') != '.now':
+        code = _bare(code[:end.start()])
+    if re.fullmatch(r'\.now\?long(?:\?c)?', code):
+        return 'epoch milliseconds'
+    if re.fullmatch(r'\(\.now\?long\s*/\s*1000\)\?(?:floor|int|round)(?:\?c)?', code):
+        return 'epoch seconds'
+    match = NOW.fullmatch(code)
+    return next(found for found in match.groups() if found) if match else None
+
+
+def describe(outlined, names=None):
+    """The table for a person: one dictionary per output value. `names` turns a field the template reads into the sample's own name for it."""
+    names = names or (lambda name: name)
+    found = []
+    for row in outlined.rows:
+        said = outlined.template[row.start:row.end] if row.start is not None else ''
+        item = {'target_field': row.target, 'source_field': '', 'kind': 'code', 'confidence': 1, 'reason': 'In the template', 'line': outlined.template.count('\n', 0, row.start) + 1 if row.start is not None else None}
+        around = MARKER.sub('\0', row.text)
+        if row.how == 'conditional':
+            item.update(kind='rule' if row.rule else 'code', rule=row.rule and {'target': row.target, 'branches': [{**b, 'field': names(b['field'])} for b in row.rule['branches']], 'else': row.rule['else']}, reads=[names(s) for s in row.sources])
+        elif row.how == 'fixed':
+            item.update(kind='fixed', source_field='=' + str(literal_value(row.text)))
+        elif row.how == 'made':
+            code = row.marks[0][1][2].strip() if len(row.marks) == 1 and row.marks[0][1] else ''
+            pattern = moment_of(code) if around.strip('"\'') == '\0' else None
+            item.update(kind='now' if pattern else 'code', source_field='@now:' + pattern if pattern else '')
+        elif row.how in ('direct', 'changed') and row.source and not row.source.startswith('@') and row.format is not None:
+            item.update(kind='field', source_field=names(row.source), **({'format': row.format, 'format_label': conversions.label(row.format)} if row.format else {}))
+        elif row.how in ('direct', 'changed', 'combined') and row.marks and all(v.how in ('direct', 'changed') and len(v.paths) == 1 and origin and format_of(origin[2]) == '' for v, origin in row.marks) and '<#' not in said:
+            sources = iter([reader._source(v.paths[0], outlined.direction) for v, _ in row.marks])
+            text = ''.join('{' + names(next(sources) or '?') + '}' if piece == '\0' else piece for piece in re.split('(\0)', literal_value(around)) if piece)
+            item.update(kind='text', source_field='@text:' + text) if '{?}' not in text else item.update(reads=[names(s) for s in row.sources])
+        elif row.how in ('direct', 'changed', 'taken') and row.source:
+            item.update(kind='field', source_field=names(row.source), format_label='changed by the template', reads=[names(s) for s in row.sources])
+        else:
+            item['reads'] = [names(s) for s in row.sources]
+        if item['kind'] == 'code' or item.get('format_label') == 'changed by the template':
+            item['code'] = said[:400]
+        found.append(item)
+    return found

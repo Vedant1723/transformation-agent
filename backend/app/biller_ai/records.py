@@ -7,12 +7,20 @@ import re
 
 HIDDEN = '••••••'
 SECRET = {'password', 'passwd', 'pwd', 'secret', 'clientsecret', 'token', 'accesstoken', 'apikey', 'privatekey', 'authorization', 'clienttoken', 'credential', 'credentials', 'pin', 'passphrase'}
+# x-api-key, clientSecret and Ocp-Apim-Subscription-Key end like this.
+SECRET_ENDS = ('apikey', 'secret', 'password', 'passwd', 'token', 'secretkey', 'accesskey', 'subscriptionkey', 'privatekey', 'credential', 'credentials', 'authorization', 'passphrase')
 # Set by the organisation's systems, so never part of a copy or a comparison.
 MANAGED = {'id', 'optlock', 'createdat', 'updatedat', 'createdby', 'updatedby', 'createddate', 'lastmodifieddate', 'lastmodifiedby', 'lastmodifiedat', 'partnerid', 'circuitstate'}
 
 
 def _key(name):
     return re.sub(r'[^a-z0-9]', '', str(name).lower())
+
+
+def secret(name):
+    """Does a field with this name hold a password or a key?"""
+    key = _key(name)
+    return key in SECRET or key.endswith(SECRET_ENDS)
 
 
 def find(data, key, value):
@@ -45,11 +53,11 @@ def rows(data):
 def hide(value, key=''):
     """Replace passwords and tokens before a record leaves the backend."""
     if isinstance(value, dict):
-        named = _key(value.get('name', '')) in SECRET
+        named = secret(value.get('name', ''))
         return {k: HIDDEN if named and k == 'value' and v else hide(v, k) for k, v in value.items()}
     if isinstance(value, list):
         return [hide(item, key) for item in value]
-    return HIDDEN if _key(key) in SECRET and value not in (None, '', False, True) else value
+    return HIDDEN if secret(key) and value not in (None, '', False, True) else value
 
 
 def restore(value, current, path=''):
@@ -71,6 +79,9 @@ def restore(value, current, path=''):
         if current in (None, '') or isinstance(current, (dict, list)):
             raise ValueError(f'Enter a value for {path}. The hidden one could not be found.')
         return current
+    number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    if number(value) and number(current) and float(value) == float(current):
+        return current  # A browser writes 2.0 as 2 and rounds numbers of more than 15 digits. Neither is a change.
     return value
 
 
@@ -128,6 +139,23 @@ def diff(before, after):
 def compare(left, right):
     """Differences that matter between two countries; ids and timestamps always differ."""
     return [d for d in diff(left, right) if not any(_key(part) in MANAGED for part in d['path'].split('.'))]
+
+
+OWN_ID = re.compile(r'(?i)[0-9a-f]{16,64}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
+
+
+def of_the_country(change, left, right):
+    """Is this a difference that every two countries have: the country itself, its currency, or an ID that each system gives out? left and right: (code, name, currency)."""
+    before, after = change.get('before'), change.get('after')
+    if not isinstance(before, str) or not isinstance(after, str):
+        return False
+    if OWN_ID.fullmatch(before) and OWN_ID.fullmatch(after):
+        return True
+    def plain(text, words):
+        for word, mark in zip(words, '\1\2\3'):
+            text = re.sub(rf'(?i)(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])', mark, text)
+        return text
+    return plain(before, left) == plain(after, right)
 
 
 def unmanaged(record):

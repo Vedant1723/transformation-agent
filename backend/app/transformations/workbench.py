@@ -8,9 +8,11 @@ from collections import Counter
 
 from lxml import etree
 
-from app.transformations.structure import collections, plan_loops, choose, opposite
+from app.transformations.structure import collections, plan_loops
 from app.transformations.request_context import setup
 from app.transformations.json_validation import strict_json, finite_values
+from app.transformations.matching import MODEL_REASON
+from app.transformations.meaning import kind_of
 
 PREAMBLE = '<#setting number_format="computer">\n<#setting boolean_format="c">\n<#assign body = JsonUtils.getJsonAsMap(input)>\n'
 
@@ -18,7 +20,6 @@ CONFIRMED_REASON = 'Confirmed mapping from feedback'
 SIMILAR_REASON = 'Mapping from a similar approved scenario'
 LEARNED_REASONS = (CONFIRMED_REASON, SIMILAR_REASON)
 LIVE_REASON = 'Used in a live template'
-MODEL_REASON = 'Matched by the model from approved mappings and live templates'
 
 
 @_log_traced('app.transformations.workbench.literal', level=10)
@@ -227,7 +228,8 @@ def parse_instructions(message, fields):
 
 
 @_log_traced('app.transformations.workbench.generate', level=10)
-def generate(request, learned=None, similar=(), model=None, live=()):
+def generate(request, learned=None, similar=(), model=None, live=(), learned_formats=None):
+    from app.transformations import conversions, matching
     from app.transformations.collection_filters import validate_filter
     source = normalize(request.source.payload, request.source.format)
     if request.direction == 'REQUEST':
@@ -261,7 +263,8 @@ def generate(request, learned=None, similar=(), model=None, live=()):
         for key in loops)}
     def owner(path):
         if path and path[0] in computed:
-            return owner(computed[path[0]][1][0])
+            parts = computed[path[0]][1]
+            return owner(parts[0]) if parts else None
         matches = [key for key in source_lists if path[:len(key)] == key]
         return max(matches, key=len) if matches else None
     def target_owner(path):
@@ -285,77 +288,193 @@ def generate(request, learned=None, similar=(), model=None, live=()):
                  for key, value in overrides.items()}
     if set(overrides) - set(targets):
         raise ValueError('A mapping refers to a target field that no longer exists. Regenerate mappings.')
-    mapped, rows, warnings, computed, constants = {}, [], list(loop_warnings), {}, {}
-    from app.transformations import billing_terms
+    formats = {(key if key in targets else short_targets.get(key, key)): value for key, value in (getattr(request, 'formats', None) or {}).items()}
+    for name, conversion in formats.items():
+        if name in targets and not conversions.valid(conversion):
+            raise ValueError(f'The format {conversion!r} for {name} is not known. Use for example date:yyyy-MM-dd>dd/MM/yyyy, phone:+250, decimals:2, times:100, upper, lower or none.')
+    mapped, rows, warnings, computed, constants, converted = {}, [], list(loop_warnings), {}, {}, {}
+    from app.transformations import billing_terms, roles
     from app.transformations.business_conditions import prepare as prepare_conditions, render as render_conditions
-    business_rules = prepare_conditions(getattr(request,'conditions',[]), sources, targets, request.target.format.upper())
+    conditions = [*(getattr(request, 'conditions', []) or [])]
+    business_rules = prepare_conditions(conditions, sources, targets, request.target.format.upper())
     for target_path, rule in business_rules.items():
         for branch in rule['branches']:
             source_owner=owner(sources[branch['field']][0])
             if source_owner is not None and source_owner!=target_owner(target_path):
                 raise ValueError('Collection conditions must reference the corresponding target collection.')
+    samples = matching.Samples(sources)
+    # A reply tells whether the payment worked. Our own status then follows it, instead of always saying what the sample says.
+    tells = matching.indicator(sources, model.indicators if model else ()) if request.direction.upper() == 'RESPONSE' else None
+
+    def pool_for(path):
+        return {n: pair for n, pair in sources.items() if owner(pair[0]) == target_owner(path) and not n.startswith('@') and not any(isinstance(p, int) and p > 0 for p in pair[0])
+                # header is a legacy alias of headers; offering both makes every header match ambiguous.
+                and not (request.direction == 'REQUEST' and request.headers and pair[0][0] == 'header')}
+
+    def match(name, path, value):
+        """(source, confidence, reason) for an output nobody decided yet, from the strongest evidence to the weakest."""
+        pool = pool_for(path)
+        chosen, confidence, reason = matching.find(path, value, pool, samples, model, request.direction.upper())
+        both = roles.first_and_last(path, pool)
+        if both and (not chosen or chosen in both):
+            return '@text:{' + both[0] + '} {' + both[1] + '}', .86, 'First and last name together'
+        if not chosen and request.direction.upper() == 'RESPONSE' and source_lists and target_owner(path) is None:
+            # The partner answers with a list of bills or customers, and we have room for one: the first is the one that was asked for.
+            inside = {n: pair for n, pair in sources.items() if owner(pair[0]) is not None and not any(isinstance(p, int) and p > 0 for p in pair[0])}
+            found, sure, _ = matching.find(path, value, inside, samples, model, 'RESPONSE')
+            if found:
+                chosen, confidence, reason = found, min(sure, .8), f'From the first entry of {path_name(owner(sources[found][0]))}'
+        scalar = [n for n, pair in pool.items() if pair[0] == source_lists.get(target_owner(path))]
+        if len(scalar) == 1:
+            chosen, confidence, reason = scalar[0], 1.0, 'Scalar collection item'
+        # Known derived fields are explicit, reviewable suggestions, never inferred from values alone.
+        kind = str(path[-1]).lower()
+        required = ('firstname','lastname') if kind == 'fullname' else ('quantity','unitprice') if kind in ('totalprice','linetotal') else ()
+        parts = [[pair[0] for n,pair in pool.items() if str(pair[0][-1]).lower() == field] for field in required]
+        if not chosen and parts and all(len(part)==1 for part in parts) and parts[0][0][:-1] == parts[1][0][:-1]:
+            chosen = '@' + kind + ':' + '|'.join(path_name(part[0]) for part in parts)
+            confidence, reason = .9, 'Suggested full-name join' if kind == 'fullname' else 'Suggested quantity × unitPrice'
+            warnings.append(f'{name}: {reason}; verify this business rule before use.')
+        return chosen, confidence, reason
+
+    def compute(chosen):
+        """Register a value that is worked out: @fullname:a|b, @now:pattern or @text:Bill {account}."""
+        kind, _, rest = chosen[1:].partition(':')
+        if kind == 'now' and conversions.valid(f'date:yyyy>{rest or "yyyy"}'):
+            parts = []
+        elif kind == 'text':
+            parts = re.findall(r'\{([^{}]+)\}', rest)
+            wrong = [p for p in parts if p not in sources]
+            if wrong:
+                raise ValueError(f'The text uses {wrong[0]}, which is not in the source sample.')
+        else:
+            parts = rest.split('|')
+            if kind not in ('fullname','totalprice','linetotal') or len(parts)!=2 or any(p not in sources for p in parts):
+                raise ValueError('The suggested calculation no longer matches the source sample. Clear the mapping and regenerate.')
+        computed[chosen] = (kind, [sources[p][0] for p in parts])
+        sources[chosen] = ((chosen,), '')
+
+    def decided(name, path):
+        """What a person, an approval or a live template says about a field, or None when it has to be matched."""
+        chosen = overrides.get(name)
+        if chosen is not None:
+            return chosen, 1.0, 'Explicit mapping'
+        chosen = (learned or {}).get(name)
+        if (name in similar or name in live) and chosen in sources and owner(sources[chosen][0]) != target_owner(path):
+            return None  # The list structure differs here; match this field afresh.
+        if chosen == '' or chosen in sources or isinstance(chosen, str) and chosen.startswith(('@', '=')):
+            # Reuse from a different payload shape is a suggestion, not a confirmation.
+            return chosen, *((.95, LIVE_REASON) if name in live else (.9, SIMILAR_REASON) if name in similar else (1.0, CONFIRMED_REASON))
+        return None
+
+    # All fields are matched before any is written: what one of them is follows from what the others are.
+    guesses, closed, doubt = {}, {}, {}
+    secrets, asking = {}, request.direction.upper() == 'REQUEST'
+    for path, _ in targets.values():
+        if asking and matching.SECRETS.search(str(matching.leaf(path))):
+            secrets.setdefault(path[:-1], []).append(matching.leaf(path))
+    # A partner that filled in its sample left out what is optional.
+    filled = [name for name, (_, value) in targets.items() if value not in ('', None)]
+    optional = asking and len(filled) >= 3 and len(filled) >= .5 * len(targets)
+    for name, (path, value) in targets.items():
+        if path not in business_rules and decided(name, path) is None:
+            if value not in ('', None) and roles.calls(path, secrets.get(path[:-1])):
+                guesses[name], closed[name] = ('', 0, ''), ('=', matching.FIXED, True)
+                continue
+            guesses[name] = match(name, path, value)
+            if not guesses[name][0]:
+                closed[name] = matching.without_source(path, value, request.direction.upper())
+                if optional and value in ('', None) and not closed[name][0] and closed[name][1] != matching.SECRET and roles.role(path, value)[0] not in roles.ONLY:
+                    closed[name] = ('=', matching.EMPTY, True)
+    if request.direction.upper() == 'REQUEST':
+        taken = {name: (found[0], 1, '') for name in targets if (found := decided(name, targets[name][0])) and found[0] in sources}
+        offered = {n: pair for n, pair in sources.items() if owner(pair[0]) is None and not n.startswith('@')}
+        together = {**taken, **guesses}
+        doubt = roles.complete(together, targets, offered, {name for name, (fixed, why, certain) in closed.items() if certain and fixed == '=' or why == matching.SECRET})
+        guesses = {name: together[name] for name in guesses}
+        doubt = {name: why for name, why in doubt.items() if name in guesses}
+        if 'id' in guesses and not guesses['id'][0] and any(len(path) > 1 for path, _ in targets.values()):
+            # The number of the message itself, beside what it carries, as in JSON-RPC.
+            ours = [name for name, (path, value) in offered.items() if roles.role(path, value) == ('reference', True)]
+            if ours:
+                guesses['id'] = (min(ours, key=lambda name: (billing_terms.concept(offered[name][0]) or ('', 99))[1]), .8, 'The number of the message itself')
+
     for name, (path, value) in targets.items():
         if path in business_rules:
-            rows.append({'target_field':name,'source_field':'','confidence':1.0,'reason':'Explicit business conditions'})
+            rows.append({'target_field':name,'source_field':'','confidence':1.0,'reason':'Explicit business conditions', 'rule': matching.in_words(business_rules[path])})
             continue
-        chosen = overrides.get(name)
-        confidence, reason = 1.0, 'Explicit mapping'
-        if chosen is None:
-            chosen = (learned or {}).get(name)
-            # Reuse from a different payload shape is a suggestion, not a confirmation.
-            confidence, reason = (.95, LIVE_REASON) if name in live else (.9, SIMILAR_REASON) if name in similar else (1.0, CONFIRMED_REASON)
-            if (name in similar or name in live) and chosen in sources and owner(sources[chosen][0]) != target_owner(path):
-                chosen = None  # The list structure differs here; match this field afresh.
-            if chosen != '' and chosen not in sources and not (isinstance(chosen,str) and chosen.startswith(('@','='))):
-                pool = {n:pair for n,pair in sources.items() if owner(pair[0]) == target_owner(path) and not n.startswith('@') and not any(isinstance(p,int) and p>0 for p in pair[0])
-                        and not opposite(path, pair[0])
-                        # header is a legacy alias of headers; offering both makes every header match ambiguous.
-                        and not (request.direction == 'REQUEST' and request.headers and pair[0][0] == 'header')}
-                chosen, confidence, reason = choose(path, pool)
-                # Identical names stand; everything weaker defers to what people approved.
-                guess = model.best(path, {n: pair[0] for n, pair in pool.items()}) if model and confidence < 1 else None
-                if guess:
-                    chosen, confidence, reason = guess[0], min(round(guess[1], 2), .93), MODEL_REASON
-                elif not chosen:
-                    term = billing_terms.suggest(path, {n: pair[0] for n, pair in pool.items()})
-                    if term:
-                        chosen, confidence, reason = term, .85, billing_terms.REASON
-                scalar = [n for n,pair in pool.items() if pair[0] == source_lists.get(target_owner(path))]
-                if len(scalar) == 1:
-                    chosen, confidence, reason = scalar[0], 1.0, 'Scalar collection item'
-                # Known derived fields are explicit, reviewable suggestions, never inferred from values alone.
-                kind = str(path[-1]).lower()
-                required = ('firstname','lastname') if kind == 'fullname' else ('quantity','unitprice') if kind in ('totalprice','linetotal') else ()
-                parts = [[pair[0] for n,pair in pool.items() if str(pair[0][-1]).lower() == field] for field in required]
-                if not chosen and parts and all(len(part)==1 for part in parts) and parts[0][0][:-1] == parts[1][0][:-1]:
-                    chosen = '@' + kind + ':' + '|'.join(path_name(part[0]) for part in parts)
-                    computed[chosen] = (kind, [part[0] for part in parts])
-                    sources[chosen] = ((chosen,), '')
-                    confidence, reason = .9, 'Suggested full-name join' if kind == 'fullname' else 'Suggested quantity × unitPrice'
-                    warnings.append(f'{name}: {reason}; verify this business rule before use.')
+        extra, found = {}, decided(name, path)
+        if found is not None:
+            chosen, confidence, reason = found
+        else:
+            chosen, confidence, reason = guesses[name]
+            told = tells
+            if not told and request.direction.upper() == 'RESPONSE' and chosen in sources and matching.speaks_of_outcome(sources[chosen][0]) and sources[chosen][1] not in ('', None):
+                told = (chosen, sources[chosen][1])  # An unusual word for success, such as delivered. The sample shows a reply that worked.
+            if told and matching.says_outcome(path, value) and (not chosen or chosen in sources and str(sources[chosen][1]).strip().casefold() != str(value).strip().casefold()
+                                                               and (chosen == told[0] or matching.speaks_of_outcome(sources[chosen][0]))):
+                tells = told
+                rule = matching.outcome(name, value, tells)
+                business_rules.update(prepare_conditions([rule], sources, targets, request.target.format.upper()))
+                conditions.append(rule)
+                rows.append({'target_field': name, 'source_field': '', 'confidence': .9 if matching.certain(value, tells) else .8, 'reason': matching.OUTCOME, 'rule': matching.in_words(rule), 'check': not matching.certain(value, tells),
+                             **({} if matching.certain(value, tells) else {'suggestions': [tells[0]]})})
+                continue
+            if not chosen:
+                fixed, why, certain = closed.get(name) or matching.without_source(path, value, request.direction.upper())
+                if request.direction.upper() == 'RESPONSE' and matching.says_outcome(path, value):
+                    fixed, why, certain = None, matching.NO_OUTCOME, False
+                if fixed == '=' and why == matching.NOT_SENT and matching.suggestions(path, value, pool_for(path)):
+                    fixed, why, certain = None, '', False  # Something in the reply may be it after all.
+                if fixed == '@now':
+                    chosen, confidence, reason = '@now:' + conversions.pattern_of(value, path), .9 if certain else .8, why
+                elif fixed == '@new':
+                    chosen, confidence, reason = '@now:' + ('HHmmss' if path == ('11',) else 'epoch milliseconds'), .8, why
+                elif fixed == '=':
+                    reason, extra = why, {'fixed': True}
+                elif why:
+                    reason = why
+                if not fixed:
+                    extra = {'suggestions': matching.suggestions(path, value, pool_for(path))}
         if isinstance(chosen, str) and chosen.startswith('=') and chosen not in sources:
             constants[path] = fixed_value(chosen[1:], value, request.target.format.upper(), name)
             rows.append({'target_field':name,'source_field':chosen,'confidence':1.0,'reason':'Fixed value'})
             continue
         if chosen and chosen.startswith('@') and chosen not in sources:
-            kind, _, fields = chosen[1:].partition(':')
-            parts = fields.split('|')
-            if kind not in ('fullname','totalprice','linetotal') or len(parts)!=2 or any(p not in sources for p in parts):
-                raise ValueError('The suggested calculation no longer matches the source sample. Clear the mapping and regenerate.')
-            computed[chosen] = (kind, [sources[p][0] for p in parts])
-            sources[chosen] = ((chosen,), '')
+            compute(chosen)
         if chosen and chosen not in sources:
             raise ValueError(f'Mapping source {chosen} was not found.')
         if chosen:
             mapped[path] = sources[chosen][0]
-        else:
+            found = conversions.propose(value, sources[chosen][1], path, sources[chosen][0]) if chosen not in computed else None
+            conversion = formats.get(name) or (found[0] if found else '')
+            # The partner writes a date in a way nobody has seen. Ours would go out in our own way.
+            unread = reason not in ('Explicit mapping', CONFIRMED_REASON) and not found and chosen not in computed and value not in ('', None) and kind_of(sources[chosen][1], sources[chosen][0]) == 'date' and kind_of(value, path) not in ('', 'date') and bool(re.search(r'\d', str(value)))
+            if not conversion and chosen not in computed and (value in ('', None) or not kind_of(value, path) or unread):
+                conversion = (learned_formats or {}).get(name, '')  # The partner's sample does not say, but a live template with the same output does.
+            if unread and not conversion:
+                extra['check'], reason, confidence = True, matching.UNREAD, min(confidence, .8)
+            conversion = conversions.for_source(conversion, sources[chosen][1])
+            if conversion and conversion != conversions.AS_IS and chosen not in computed:
+                converted[path] = conversion
+                extra.update(format=conversion, format_label=conversions.label(conversion), **({'check': True} if found and not found[1] and not formats.get(name) else {}))
+        elif not extra.get('fixed'):
             warnings.append(f'{name}: no source mapping; sample value retained. Review before use.')
-        rows.append({'target_field': name, 'source_field': chosen or '', 'confidence': confidence, 'reason': reason})
+        # What a person should look at: nothing found, or found on weak evidence. Everything else needs no click.
+        if name in doubt and chosen:
+            confidence, reason = min(confidence, .8), doubt[name]
+        check = extra.pop('check', False) or (not chosen and not extra.get('fixed') and reason not in ('Explicit mapping', CONFIRMED_REASON)) or chosen and confidence < .85
+        rows.append({'target_field': name, 'source_field': chosen or '', 'confidence': confidence, 'reason': reason, **extra, 'check': bool(check)})
     rules = request.validations + parse_instructions(request.message, sources)
     active = []
     def source_expression(path):
         if path and path[0] in computed:
             kind, parts = computed[path[0]]
+            if kind == 'now':
+                return conversions.write_now(path[0][5:])
+            if kind == 'text':
+                return ' + '.join(('(' + source_expression(sources[piece[1:-1]][0]) + present('') + ')!') if piece[0] == '{' else literal(piece)
+                                  for piece in re.findall(r'\{[^{}]+\}|[^{}]+', path[0][6:]))
             a,b = [source_expression(part) for part in parts]
             if kind == 'fullname':
                 return f'((({a})?has_content)?then({a}?string, "") + " " + (({b})?has_content)?then({b}?string, ""))?trim'
@@ -407,10 +526,12 @@ def generate(request, learned=None, similar=(), model=None, live=()):
         if path in business_rules:
             def branch_constant(value):
                 if request.target.format.upper()=='JSON':
-                    return '${' + literal(json.dumps(value,ensure_ascii=False)) + '}'
+                    return constant(value)
                 return constant('' if value is None else str(value).lower() if isinstance(value,bool) else value)
             return render_conditions(business_rules[path],source_expression,branch_constant,literal,request.source.format.upper(),paths)
-        original = encode(source_expression(mapped[path]))
+        rules_here = [r for r in rules if r.get('on_failure', 'stop') == 'fallback' and sources[r['field']][0] == mapped[path]]
+        # Asked for when it is missing, a value needs no other protection against that.
+        original = encode(source_expression(mapped[path]), path, not rules_here)
         conditions = []
         blocks(rules, conditions)
         for rule, invalid in reversed(conditions):
@@ -451,7 +572,7 @@ def generate(request, learned=None, similar=(), model=None, live=()):
                     valid += f' && ["true", "false"]?seq_contains({expr}?string)'
                 elif request.target.format.upper() == 'JSON' and isinstance(sample, (int, float)):
                     valid += f' && {expr}?string?matches("[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?")'
-                branches += ('<#if ' if not branches else '<#elseif ') + valid + '>' + encode(expr)
+                branches += ('<#if ' if not branches else '<#elseif ') + valid + '>' + encode(expr, path, False)
             tail = constant(fallback)
             if branches:
                 tail = branches + '<#else>' + tail + '</#if>'
@@ -465,31 +586,59 @@ def generate(request, learned=None, similar=(), model=None, live=()):
             original = '<#if ' + valid_original + '>' + original + '<#else>' + tail + '</#if>'
         return original
 
-    def render_json(value, path=()):
+    source_xml = request.source.format.upper() == 'XML'
+
+    def present(expr, path=()):
+        """What makes a missing XML element count as missing: without it, it is an empty list of elements."""
+        return '[0]' if source_xml and not (path and path[0] in computed) and not (path and path[0] in ('addProps', 'header', 'headers')) else ''
+
+    def key_field(path):
+        """The fields that a payment cannot do without. A request that misses one should stop here, not reach the partner."""
+        return request.direction.upper() == 'REQUEST' and (billing_terms.concept(path) or ('',))[0] in ('phone', 'account', 'amount', 'our reference')
+
+    def placed(kind):
+        """How a value is written into the output: text and number for JSON, xml, or iso."""
+        def write(expr, path, protect=True):
+            origin = mapped.get(path) or ()
+            work = bool(origin and origin[0] in computed)
+            if work and computed[origin[0]][0] == 'text':
+                return spelled(origin[0], 'text' if kind in ('number', 'boolean') else kind)
+            return conversions.place(expr, kind, converted.get(path, ''), not protect or not work and (key_field(path) or key_field(origin)), present(expr, origin), work)
+        return write
+
+    def spelled(chosen, kind):
+        """A text with fields in it: "Bill ${...}", one piece after the other."""
+        said = ''
+        for piece in re.findall(r'\{[^{}]+\}|[^{}]+', chosen[6:]):
+            if piece[0] == '{':
+                field = sources[piece[1:-1]][0]
+                said += conversions.place(source_expression(field), kind, missing_as=present('', field)).strip('"' if kind == 'text' else '')
+            else:
+                written = conversions.fixed(piece, kind)
+                said += written[1:-1] if kind == 'text' and written[:1] == '"' else written
+        return f'"{said}"' if kind == 'text' else said
+
+    def plain(text):
+        """Fixed text as it is, unless FreeMarker would read something into it."""
+        return '${' + literal(text) + '}' if conversions.READ_BY_FREEMARKER.search(text) else text
+
+    def render_json(value, path=(), depth=0):
+        inner, outer = '  ' * (depth + 1), '  ' * depth
         if isinstance(value, dict):
-            return '{' + ',\n'.join(json.dumps(k) + ': ' + render_json(v, path + (k,)) for k, v in value.items()) + '}'
+            if not value:
+                return '{}'
+            return '{\n' + ',\n'.join(inner + plain(json.dumps(k, ensure_ascii=False)) + ': ' + render_json(v, path + (k,), depth + 1) for k, v in value.items()) + '\n' + outer + '}'
         if isinstance(value, list):
             if path + (0,) in loops:
                 begin = start_loop(loops[path+(0,)])
-                content = render_json(value[0], path+(0,))
+                content = render_json(value[0], path+(0,), depth + 1)
                 active.pop()
-                return '[' + begin + content + '<#sep>,</#sep></#list>]'
-            return '[' + ','.join(render_json(v, path + (i,)) for i, v in enumerate(value)) + ']'
+                return '[' + begin + inner + content + '<#sep>,</#sep></#list>\n' + outer + ']'
+            return '[' + ', '.join(render_json(v, path + (i,), depth) for i, v in enumerate(value)) + ']'
         if path not in mapped and path not in business_rules:
-            # Constants are emitted via a literal to avoid template injection.
-            value = constants.get(path, value)
-            return '${' + literal(json.dumps(value, ensure_ascii=False)) + '}'
-        def constant(v):
-            if v == '' or v is None:
-                return json.dumps(v)
-            return '${' + literal(json.dumps(v, ensure_ascii=False)) + '}'
-        if isinstance(value, bool):
-            encode = lambda expr: '${' + expr + '?string?boolean?c}'
-        elif isinstance(value, (int, float)):
-            encode = lambda expr: '${' + expr + '?number?c}'
-        else:
-            encode = lambda expr: '"${' + expr + '?string?json_string}"'
-        return conditional(path, encode, constant, value)
+            return plain(json.dumps(constants.get(path, value), ensure_ascii=False))
+        kind = 'boolean' if isinstance(value, bool) else 'number' if isinstance(value, (int, float)) else 'text'
+        return conditional(path, placed(kind), lambda v: plain(json.dumps(v, ensure_ascii=False)), value)
 
     if request.target.format.upper() == 'XML':
         root = xml_root(request.target.payload)
@@ -497,6 +646,7 @@ def generate(request, learned=None, similar=(), model=None, live=()):
         while marker in request.target.payload:
             marker += '_X'
         placeholders = {}
+        constant = lambda value: '' if value == '' else conversions.fixed(value, 'xml')
         def visit(node, path):
             plan = loops.get(path)
             if plan:
@@ -520,9 +670,7 @@ def generate(request, learned=None, similar=(), model=None, live=()):
                     visit(child, child_path)
             else:
                 token = f'{marker}_VALUE_{len(placeholders)}'
-                encode = lambda expr: '${' + expr + '?string?xml}'
-                constant = lambda value: '' if value == '' else '${' + literal(value) + '?xml}'
-                placeholders[token] = conditional(path, encode, constant, node.text or '') if path in mapped or path in business_rules else constant(constants.get(path, node.text or ''))
+                placeholders[token] = conditional(path, placed('xml'), constant, node.text or '') if path in mapped or path in business_rules else constant(constants.get(path, node.text or ''))
                 node.text = token
             if plan:
                 active.pop()
@@ -535,20 +683,21 @@ def generate(request, learned=None, similar=(), model=None, live=()):
         template = re.sub(rf'<!--({marker}_LOOP_\d+_(?:START|END))-->|({marker}_VALUE_\d+)',
                           lambda m: placeholders[m[1] or m[2]], template)
     elif request.target.format.upper() == 'ISO':
-        encode = lambda expr: '${' + expr + '?string}'
-        constant = lambda value: '${' + literal(value) + '}'
-        template = '\n'.join(str(key) + '=' + (conditional((key,), encode, constant, value) if (key,) in mapped or (key,) in business_rules else constant(constants.get((key,), value))) for key, value in target.items())
+        constant = lambda value: plain(str(value))
+        template = '\n'.join(str(key) + '=' + (conditional((key,), placed('iso'), constant, value) if (key,) in mapped or (key,) in business_rules else constant(constants.get((key,), value))) for key, value in target.items())
         warnings.append('ISO output is a field-number=value demo representation, not packed ISO 8583 wire bytes.')
     else:
         template = render_json(target)
     preamble = PREAMBLE
-    if request.source.format.upper() == 'XML':
-        preamble = PREAMBLE.replace('JsonUtils.getJsonAsMap(input)', "xml['child::node()']")
-    if request.direction.upper() == 'REQUEST':
-        # Accept raw demo samples as well as the real gateway request envelope.
-        preamble += setup(request.source.format.upper() == 'XML')
-    return {'template': preamble + guards + '\n' + template, 'mappings': rows,
-            'validations': rules, 'conditions':getattr(request,'conditions',[]), 'filters': request.filters, 'source_fields': [n for n,pair in sources.items() if not any(isinstance(p,int) and p>0 for p in pair[0])], 'target_fields': list(targets),
+    if any(conversions.needs_locale(c) for c in converted.values()):
+        preamble = '<#setting locale="en_US">\n' + preamble
+    if source_xml:
+        preamble = preamble.replace('JsonUtils.getJsonAsMap(input)', "xml['child::node()']")
+        if request.direction.upper() == 'REQUEST':
+            # The document itself has no place for headers and properties, so the request is wrapped.
+            preamble += setup(True)
+    return {'template': preamble + (guards + '\n' if guards else '') + template, 'mappings': rows,
+            'validations': rules, 'conditions': conditions, 'filters': request.filters, 'formats': {row['target_field']: row['format'] for row in rows if row.get('format')}, 'source_fields': [n for n,pair in sources.items() if not any(isinstance(p,int) and p>0 for p in pair[0])], 'target_fields': list(targets),
             'source_format': request.source.format, 'target_format': request.target.format,
             'direction': request.direction, 'warnings': warnings,
             'collections': [{'target':path_name(path), 'source':path_name(plan['source']), 'variable':plan['variable']} for path,plan in loops.items()],

@@ -3,8 +3,9 @@ import json
 import re
 
 import httpx
+from lxml import etree
 
-from app.biller_ai import records
+from app.core.parallel import together
 from app.transformations.json_validation import strict_json
 from app.transformations.payload_generator import generate_payload
 from app.transformations import template_tools
@@ -168,7 +169,7 @@ def test_side(part):
             result['input'] = sample
     try:
         payload = _parse(sample, source_format)
-    except (ValueError, TypeError) as exc:
+    except (ValueError, TypeError, etree.XMLSyntaxError) as exc:
         result.update(status='failed', error=f'The saved sample is not valid {source_format}: {exc}')
         return result
     try:
@@ -189,7 +190,7 @@ def test_side(part):
             xml_root(output)
         else:
             normalize(output, 'ISO')
-    except (ValueError, TypeError) as exc:
+    except (ValueError, TypeError, etree.XMLSyntaxError) as exc:
         result.update(status='failed', error=f'The output is not valid {target_format}: {exc}')
         return result
     if part['expected'].strip() and not result['note'].startswith('No sample'):
@@ -208,7 +209,7 @@ def test(record):
     """Test every side of a template. Never raises for a bad template; it reports it."""
     if not isinstance(record, dict):
         return []
-    return [test_side(part) for part in sides(record)]
+    return list(together({part['side']: lambda part=part: test_side(part) for part in sides(record)}).values())
 
 
 def summary(tests):

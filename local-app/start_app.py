@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 HERE = Path(__file__).resolve().parent
 BACKEND = ROOT / 'backend'
-UI = next((p for p in (ROOT / 'transformation-agent-ui', ROOT.parent / 'transformation-agent-ui') if p.is_dir()), None)
+UI = next((place / name for place in (ROOT, ROOT.parent) for name in ('biller-ai-ui', 'transformation-agent-ui') if (place / name).is_dir()), None)
 LOGS = ROOT / 'runtime-private' / 'logs'
 WINDOWS = os.name == 'nt'
 running = []
@@ -173,17 +173,26 @@ def backend(env):
     return f'http://127.0.0.1:{port}'
 
 
+def runs_on(version, needed):
+    """Is v22.13.1 good for a range such as ^22.12.0 || >=24.0.0? The UI says in its package.json what it needs."""
+    have = tuple(int(n) for n in re.findall(r'\d+', version)[:3])
+    for sign, least in re.findall(r'(\^|>=)\s*([\d.]+)', needed):
+        least = tuple(int(n) for n in least.split('.'))
+        if have >= least and (sign == '>=' or have[0] == least[0]):
+            return True
+    return False
+
+
 def ui(address):
     if UI is None:
-        raise Stop('The transformation-agent-ui folder was not found beside or inside this project.')
+        raise Stop('The biller-ai-ui folder was not found beside or inside this project.')
     node, npm = shutil.which('node'), shutil.which('npm')
     if not node or not npm:
         raise Stop('Node.js was not found. Install Node 22.12 or later from https://nodejs.org, open a new window, and try again.')
     version = subprocess.run([node, '--version'], capture_output=True, text=True).stdout.strip()
-    numbers = tuple(int(n) for n in re.findall(r'\d+', version)[:3])
-    # The UI uses Angular 21, which runs on Node 22.12 or later.
-    if not (numbers >= (24,) or (22, 12) <= numbers < (23,)):
-        raise Stop(f'Node {version} is not supported by this UI. It needs Node 22.12 or later, or Node 24 or later.')
+    needed = json.loads((UI / 'package.json').read_text(encoding='utf-8')).get('engines', {}).get('node', '')
+    if needed and not runs_on(version, needed):
+        raise Stop(f'This version of the UI needs Node {needed}, and this computer has {version}. For Node 22.12 or later, use the branch of the UI whose name ends with node-22-13.')
     installed = UI / 'node_modules' / '.package-lock.json'
     if not installed.exists() or installed.stat().st_mtime < (UI / 'package-lock.json').stat().st_mtime:
         say('  Installing UI packages. This happens once and can take a few minutes.')

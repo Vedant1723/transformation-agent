@@ -1,5 +1,6 @@
 """Understanding a request in plain words. It follows rules the team can read and test; no outside AI service is involved."""
 import difflib
+import itertools
 import re
 
 from app.biller_ai.countries import OPCOS, spoken
@@ -15,7 +16,7 @@ VERBS = {**dict.fromkeys(('get', 'fetch', 'show', 'find', 'open', 'see', 'view',
          **dict.fromkeys(('compare', 'diff', 'difference', 'differences', 'versus'), 'compare'), **dict.fromkeys(('copy', 'clone', 'duplicate', 'replicate'), 'copy'),
          **dict.fromkeys(('delete', 'remove', 'drop'), 'delete'), 'help': 'help'}
 FILLER = {'the', 'a', 'an', 'this', 'that', 'for', 'me', 'called', 'named', 'code', 'with', 'id', 'of', 'in', 'from', 'on', 'to', 'please', 'and', 'its', 'it', 'is', 'my', 'at', 'as', 'by', 'under',
-          'details', 'detail', 'info', 'status', 'opco', 'country', 'between', 'into', 'name', 'what', 'which', 'linked', 'everything', 'their', 'there', 'all', 'about', 'exist', 'exists', 'available', 'are', 'do', 'does', 'have', 'has', 'any', 'active', 'enabled', 'disabled', 'timeout', 'where', 'using', 'out', 'off', 'up'}
+          'details', 'detail', 'info', 'status', 'opco', 'country', 'between', 'into', 'name', 'what', 'which', 'linked', 'everything', 'their', 'there', 'all', 'about', 'exist', 'exists', 'available', 'are', 'do', 'does', 'have', 'has', 'any', 'active', 'enabled', 'disabled', 'timeout', 'where', 'using', 'out', 'off', 'up', 'wrong', 'problem', 'problems', 'issue', 'issues', 'working', 'broken', 'happening', 'going', 'how', 'why', 'be', 'should', 'can', 'you', 'we', 'i', 'our', 'want', 'need', 'would', 'like', 'hello', 'hi', 'hey', 'thanks', 'thank', 'ok', 'okay', 'good', 'morning'}
 
 
 def question(reply, need, intent, options=()):
@@ -33,6 +34,12 @@ def _countries(text):
             found.append((match.start(), code))
             rest = rest[:match.start()] + '\0' * len(match[0]) + rest[match.end():]
     return [code for _, code in sorted(found)], rest
+
+
+def _in_name(ident):
+    """The country that a name such as demo-power-ke has in it, or ''."""
+    found = {part.upper() for part in re.split(r'[-_.]', ident or '')[1:] if part.upper() in OPCOS}
+    return found.pop() if len(found) == 1 else ''
 
 
 def _noun(word):
@@ -77,8 +84,6 @@ def parse(prompt, opco='', context=None):
         words = re.sub(r'(?:^|\s+)(?:in|from|for|of|on)\s*$', '', words.strip(), flags=re.I).strip(' "“”.?')
         return complete({'action': 'search', 'kind': 'template', 'id': words, 'owner': None, 'opcos': places or ([opco] if opco else []), 'changes': [],
                          'category': '', 'copyId': '', 'routeId': '', 'tenantId': ''})
-    quoted = re.findall(r'"([^"]+)"|“([^”]+)”', rest)
-    names = [a or b for a, b in quoted]
     tokens = re.findall(r'"[^"]+"|“[^”]+”|https?://\S+|[^\s,;()?!“”"]+', rest.replace('\0', ' '))
     tokens = [t.rstrip('.:') if not t.startswith(('"', '“')) else t for t in tokens]
     plain = [t for t in tokens if t]
@@ -94,7 +99,7 @@ def parse(prompt, opco='', context=None):
         action = verbs[0]
     if action == 'list' and verbs[0] == 'update':
         action = 'update'
-    ident, owner = '', None
+    ident, owner, spoken_name = '', None, ''
     for i, noun in nouns:
         for word in plain[i + 1:i + 4]:
             bare = word.strip('"“”')
@@ -102,6 +107,8 @@ def parse(prompt, opco='', context=None):
                 break  # “change route to X” names a new value
             if word.startswith(('"', '“')) or _usable(bare):
                 ident, owner = bare, noun
+                more = [w for w in itertools.takewhile(_usable, plain[plain.index(word, i + 1) + 1:])] if not word.startswith(('"', '“')) and not _looks_like_id(bare) else []
+                spoken_name = ' '.join([bare, *more]) if more else ''
                 break
             if _noun(word) or word.lower() not in FILLER:
                 break
@@ -113,9 +120,13 @@ def parse(prompt, opco='', context=None):
     changes = []
     if 'update' in verbs or action == 'create':
         left = re.sub(r'\b(?:in|from|for|to|of|on|at)\s+\0+|\0+', ' ', rest)
+        if owner == 'category' and spoken_name:
+            ident = spoken_name  # “the category of demo water”: the words after the field are the name, all of them.
         if ident:
             left = re.sub(r'(?:\b(?:of|for|on|in)\s+)?(?:\bthe\s+)?(?:\b(?:\w+)\s+(?:called\s+|named\s+)?)?["“]?' + re.escape(ident) + r'["”]?(?:\'s)?(?:\s+(?:biller|route|passthrough|template|flow)\b)?', _keep_verb, left, count=1)
         changes = _changes(left)
+        if action == 'create':
+            changes += _given(left, [value for _, value in changes])
         renamed = re.match(r'\s*(?:please\s+)?rename\b.*?\bto\s+(.+?)\s*$', left, re.I)
         if renamed:
             changes = [('name', renamed[1])]
@@ -134,7 +145,7 @@ def parse(prompt, opco='', context=None):
         after = re.search(r'\b(?:as|named|called)\s+["“]?([\w.\-]+)', rest, re.I) or re.search(r'\bto\s+["“]?([A-Za-z0-9][\w.\-]*)', rest.replace('\0', ' '), re.I)
         second = after[1] if after and after[1] != ident and _usable(after[1]) else ''
     category = ''
-    if nouns and nouns[0][1] == 'biller' and any(n == 'category' for _, n in nouns):
+    if nouns and nouns[0][1] == 'biller' and any(n == 'category' for _, n in nouns) and (action in (None, 'list', 'read') or not changes and action != 'create'):
         i = next(i for i, n in nouns if n == 'category')
         near = [w.strip('"“”') for w in plain[i + 1:i + 2] + plain[max(0, i - 1):i]]
         category = next((w for w in near if _usable(w)), '')
@@ -159,14 +170,38 @@ def parse(prompt, opco='', context=None):
             ident, owner = context['id'], 'route'
         if places[:1] == [] and context.get('opco'):
             opco = context['opco']
-    if action is None and kind is None and not ident and not places:
+    if kind == 'category' and (changes or action in ('update', 'enable', 'disable')):
+        kind, owner = 'biller', None  # “change the category of acme to WATER”: the category is what changes, and the biller has it.
+    # “disable demo power”: the name as people say it. The search finds which record that is.
+    said = [t.strip('"“”') for t in plain if t.strip('"“”') not in spent and not t.startswith('http')]
+    name = ' '.join(t for i, t in enumerate(said) if _usable(t) and (i or _verb(t) is None)) if not ident and action != 'create' else ''
+    if spoken_name and (action in (None, 'read', 'enable', 'disable') or ident == spoken_name):
+        ident, name = '', spoken_name  # “template dune gas process” names one thing in three words.
+    if action == 'create' and ident and owner == kind and not _looks_like_id(ident):
+        ident, name = '', spoken_name or ident  # “create biller Kilima Power”: that is its name. The code is made from it.
+    if not ident and changes and len(changes) == 1 and (split := re.match(r'(.+?)\s+(?:of|for|on)\s+(.+)$', changes[0][0], re.I)):
+        changes, name = [(split[1], changes[0][1])], split[2]  # “set the name of demo water to …”
+    if action is None and kind is None and not ident and not places and not name:
         return {'action': 'unknown'}
     intent = {'action': action or 'read', 'kind': kind or ('biller' if ident else None), 'id': ident, 'owner': owner, 'opcos': places or ([opco] if opco else []),
               'changes': [list(c) for c in changes], 'category': category, 'copyId': second, 'routeId': route_id or (context.get('routeId', '') if kind == 'passthrough' and owner != 'route' else ''),
               'tenantId': tenant[1].upper() if tenant else (context.get('tenantId', '') if kind == 'template' and ident == context.get('id') else '')}
+    if name:
+        intent['name'] = name
     if intent['action'] in ('copy', 'compare') and len(places) == 1 and (context.get('opco') or opco) and (context.get('opco') or opco) != places[0]:
         # “copy it to Uganda”: the other country is the one already open.
         intent['opcos'] = [context.get('opco') or opco, places[0]]
+    own = _in_name(ident) if ident != context.get('id') else ''
+    if own and not places:
+        intent['opcos'] = [own]  # demo-power-ke says itself where it is, whatever country is chosen on the page.
+    elif own and intent['action'] in ('copy', 'compare') and len(places) == 1 and own != places[0]:
+        intent['opcos'] = [own, places[0]]
+    if intent['action'] == 'copy' and kind == 'template':
+        # “copy it to Uganda and Rwanda”, “to all countries”: a template can go to several at once.
+        source = own or context.get('opco') or opco or (places[0] if places else '')
+        everywhere = re.search(r'\b(?:all|every|each)\s+(?:the\s+)?(?:other\s+)?countr(?:y|ies)\b|\beverywhere\b', prompt, re.I)
+        if source and (everywhere or len(places) > 1):
+            intent['opcos'] = [source, *(c for c in (OPCOS if everywhere else places) if c != source)]
     return complete(intent)
 
 
@@ -178,13 +213,11 @@ def complete(intent):
         return question('What should I work on?', 'kind', intent, ['Biller', 'Route', 'Pass-through', 'Template'])
     if not intent['opcos']:
         return question('Which country?', 'opco', intent, [f'{name} ({code})' for code, (name, _, _) in OPCOS.items()])
-    if action == 'list' and kind == 'biller' and not intent['category']:
-        return question('Which category of billers?', 'category', intent)
     if kind == 'category' or action == 'list' and kind == 'biller' or action == 'search':
         return intent
     if action == 'compare' and len(set(intent['opcos'])) < 2:
         return question('Compare with which country?', 'opco2', intent, [f'{name} ({code})' for code, (name, _, _) in OPCOS.items() if code != intent['opcos'][0]])
-    if action == 'copy' and len(intent['opcos']) > 2:
+    if action == 'copy' and kind != 'template' and len(intent['opcos']) > 2:
         return question('I copy to one country at a time, so you can check each one. Which first?', 'opco2', intent, [f'{OPCOS[c][0]} ({c})' for c in intent['opcos'][1:]])
     if kind == 'passthrough' and action != 'create' and not intent['id']:
         return question('Which route are the pass-throughs on?', 'owner:route', intent)
@@ -210,6 +243,14 @@ def answer(prompt, pending):
         intent['opcos'] = ([intent['opcos'][0], found[0]] if need == 'opco2' else [found[0]])
     elif need == 'kind':
         intent['kind'] = _noun(text.replace('-', '')) or 'biller'
+    elif need == 'pick':
+        # “demo-power-ke (biller, Kenya)”: one of the records that were offered.
+        match = re.fullmatch(r'(\S+) \((biller|route|template), (.+)\)', text)
+        intent['id'] = match[1] if match else text.split()[0]
+        if match:
+            intent['kind'] = match[2]
+            code = next((c for words, c in spoken() if words == match[3].lower()), '')
+            intent['opcos'] = [code or intent['opcos'][0], *intent['opcos'][1:]]
     elif need == 'owner:route':
         intent.update(id=text.split()[-1], owner='route')
     elif need.startswith('field:'):
@@ -225,6 +266,18 @@ def _keep_verb(match):
     """Drop the noun before a name, but not the verb: “update umeme set …”."""
     words = re.findall(r'\w+', match[0])
     return ' ' + ' '.join(w for w in words[:2] if _verb(w) and _noun(w) is None) + ' '
+
+
+def _given(text, known):
+    """“with category WATER and address https://…”: in a request for a new record nobody says “to”."""
+    found = []
+    for field, value in re.findall(r'(?i)\b(category|address|url|uri|route|currency|method)\s+(?:is\s+|=\s*|to\s+)?["“]?((?:https?://)?[\w.\-/:]*\w)', text):
+        if value not in known and _noun(value) is None and value.lower() not in FILLER and value.lower() not in ('is', 'to'):
+            found.append((field, value))
+    address = re.search(r'https?://[^\s"“”,;]*[^\s"“”,;.]', text)
+    if address and address[0] not in [*known, *(value for _, value in found)]:
+        found.append(('address', address[0]))
+    return found
 
 
 def _changes(text):

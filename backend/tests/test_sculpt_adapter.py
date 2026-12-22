@@ -11,10 +11,10 @@ def client():
 
 def capture(monkeypatch, payload):
     calls = []
-    def post(url, **kwargs):
+    def post(method, url, **kwargs):
         calls.append((url, kwargs))
         return httpx.Response(200, json=payload, request=httpx.Request('POST', url))
-    monkeypatch.setattr(httpx, 'post', post)
+    monkeypatch.setattr('app.core.connections.send', post)
     return calls
 
 

@@ -32,12 +32,12 @@ def stream(request, monkeypatch):
 
 def call(monkeypatch, answer, direction='REQUEST', template='<a>${body.request.msisdn}</a>\n<#-- it\'s -->', payload=BODY, fmt='JSON'):
     sent = {}
-    def post(url, **kwargs):
+    def post(method, url, **kwargs):
         sent.update(url=url, **kwargs)
         if isinstance(answer, Exception):
             raise answer
         return httpx.Response(answer[0], json=answer[1], request=httpx.Request('POST', url))
-    monkeypatch.setattr(httpx, 'post', post)
+    monkeypatch.setattr('app.core.connections.send', post)
     client = FreeMarkerRuntimeClient(settings=RuntimeSettings(protocol='sculpt', request_path='/sculpt/template/validate/v3', response_path='/sculpt/template/validate/v2', base_url='https://sculpt.example', bearer_token=TOKEN))
     try:
         client.execute(template, payload, direction, source_format=fmt, target_format='XML')

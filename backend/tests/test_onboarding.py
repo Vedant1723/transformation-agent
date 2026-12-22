@@ -126,7 +126,7 @@ def test_fixed_values_are_typed_and_learned():
     result = generate(request)
     template = result['template'].split('\n')[-1]
     assert [r['reason'] for r in result['mappings']] == ['Fixed value'] * 4
-    assert '"WEB"' not in result['template'] and '"7"' in result['template'] and '"false"' in result['template'], template
+    assert '"WEB"' not in result['template'] and '"n": 7,' in result['template'] and '"b": false,' in result['template'], template
     with pytest.raises(ValueError, match='must be a number'):
         generate(request.model_copy(update={'mappings': {'n': '=many'}}))
 

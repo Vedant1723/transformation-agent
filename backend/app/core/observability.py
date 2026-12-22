@@ -70,18 +70,23 @@ def configure_logging():
         handler = logging.StreamHandler(sys.stderr)
         handler.setFormatter(TextFormatter() if style == 'text' else JsonFormatter())
         logger.addHandler(handler)
-    logger.setLevel(level)
+    # This runs with every step, and setting a level makes all of logging forget what it knows. So only when it is another one.
+    if logger.level != logging.getLevelNamesMapping()[level]:
+        logger.setLevel(level)
     logger.propagate = False
 
 
 def event(name, level=logging.INFO, **fields):
+    if not logger.isEnabledFor(level):
+        return
     # Never accept payloads, arbitrary objects, exception messages or credentials.
     allowed = {'operation', 'duration_ms', 'status_code', 'method', 'route', 'exception_type',
                'frames', 'job_id', 'message', 'passed', 'stage', 'steps', 'outcome'}
     logger.log(level, name, extra={'safe_fields': {k: v for k, v in fields.items() if k in allowed}})
 
 
-def exception_event(operation, exc=None, handled=False):
+def exception_event(operation, exc=None, handled=False, step=False):
+    """step: a small step, such as reading a text as JSON. Whoever asked for it knows what to do, or fails and says so."""
     exc = exc if exc is not None else sys.exception()
     frames = []
     tb = getattr(exc, '__traceback__', None)
@@ -92,7 +97,7 @@ def exception_event(operation, exc=None, handled=False):
         tb = tb.tb_next
     event('exception.handled' if handled else 'operation.failed',
           # Read quietly, one record that fails is no error of the service. Whoever goes on with the others says so.
-          logging.WARNING if handled else logging.DEBUG if quiet.get() else logging.ERROR, operation=operation,
+          logging.WARNING if handled else logging.DEBUG if quiet.get() or step else logging.ERROR, operation=operation,
           exception_type=type(exc).__name__, frames=frames[-8:])
 
 
@@ -107,6 +112,8 @@ def traced(operation, level=logging.DEBUG):
             return time.monotonic()
 
         def finish(started, result):
+            if not logger.isEnabledFor(level):
+                return
             fields = {'operation': operation, 'duration_ms': round((time.monotonic()-started)*1000, 2)}
             if isinstance(result, dict):
                 data = result.get('data', result)
@@ -125,7 +132,7 @@ def traced(operation, level=logging.DEBUG):
                     finish(started, result)
                     return result
                 except Exception as exc:
-                    exception_event(operation, exc)
+                    exception_event(operation, exc, step=level <= logging.DEBUG)
                     raise
             return asynchronous
 
@@ -144,7 +151,7 @@ def traced(operation, level=logging.DEBUG):
                 finish(started, result)
                 return result
             except Exception as exc:
-                exception_event(operation, exc)
+                exception_event(operation, exc, step=level <= logging.DEBUG)
                 raise
             finally:
                 if token is not None: correlation_id.reset(token)

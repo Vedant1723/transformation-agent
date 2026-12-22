@@ -117,7 +117,7 @@ and `POST /onboard` with `plan` follows it.
 
 ## Documents with pictures, tables and text
 
-Only what the plan needs is used. Everything else is left out, and the partner page lists the sections that gave nothing.
+Only what the plan needs is used. Everything else is left out, and the page of the document lists the sections that gave nothing.
 
 - **Each API's own section** is kept, without figure captions and without lines that carry an email address.
 - **From everything else,** only what applies to every call is kept: authentication, encryption, base URLs and environments, and
@@ -160,4 +160,5 @@ sent in parts, and the UI does this by itself:
 ## Is the deployed backend new enough?
 
 `GET /transformation-agent/ready` returns `data.api_level` (`backend/app/version.py`). The UI compares it with the level it needs and says so
-when the deployed backend is older. Level 1: documents in parts. A backend without `api_level` is older than that.
+when the deployed backend is older. Level 1: documents in parts. Level 2: learning from live templates. Level 3: templates as a table, one search,
+what is worth a look, and the same change in other countries. A backend without `api_level` is older than all of them. An older UI keeps working with a newer backend.

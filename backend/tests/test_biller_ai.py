@@ -198,7 +198,7 @@ def test_country_is_part_of_the_host(monkeypatch):
     called = []
     monkeypatch.setenv('ESB_BASE_URL', 'https://apps.{opco}.uat.example.test')
     monkeypatch.setenv('ESB_PATH_BILLER_GET', '/billers/{code}')
-    monkeypatch.setattr(httpx, 'request', lambda method, url, **kw: called.append((url, kw['headers']['x-opco-id'])) or httpx.Response(200, json={'st': True, 'data': {'code': 'a'}}, request=httpx.Request(method, url)))
+    monkeypatch.setattr('app.core.connections.send', lambda method, url, **kw: called.append((url, kw['headers']['x-opco-id'])) or httpx.Response(200, json={'st': True, 'data': {'code': 'a'}}, request=httpx.Request(method, url)))
     for opco in ('TZ', 'CD'):
         client.call('biller.get', opco, ids={'code': 'a'})
     assert called == [('https://apps.tz.uat.example.test/billers/a', 'TZ'), ('https://apps.cd.uat.example.test/billers/a', 'CD')]
@@ -211,9 +211,9 @@ def test_auuid_is_required_recorded_and_not_passed_on(org, monkeypatch):
     assert org.client.post(BASE + 'apply', json={}, headers={'x-auuid': ''}).status_code == 401
     draft = ask(org, 'change response timeout to 21 seconds on route demo-water-ug in UG')['draft']
     sent = []
-    import httpx
-    real = httpx.request
-    monkeypatch.setattr(httpx, 'request', lambda *a, **kw: sent.append({k.lower() for k in kw['headers']}) or real(*a, **kw))
+    from app.core import connections
+    real = connections.send
+    monkeypatch.setattr(connections, 'send', lambda *a, **kw: sent.append({k.lower() for k in kw['headers']}) or real(*a, **kw))
     body = {k: draft[k] for k in ('action', 'kind', 'opco', 'params', 'body', 'fingerprint')}
     org('apply', {**body, 'confirmed': True})
     assert sent and not any('x-auuid' in headers for headers in sent)
@@ -437,6 +437,26 @@ def test_create_by_prompt(org):
         assert org('apply', {**{k: made[k] for k in ('action', 'kind', 'opco', 'params', 'body', 'fingerprint')}, 'confirmed': True})['record']
 
 
+@pytest.mark.parametrize('prompt, kind, name, ident, values, address', [
+    ('create biller Kilima Power in Kenya with category ELECTRICITY and address https://api.kilima.example.', 'biller', 'Kilima Power', '', {'name': 'Kilima Power', 'code': '', 'categoryCode': 'ELECTRICITY'}, 'https://api.kilima.example'),
+    ('add a biller called Lake Water in Kenya with route lake-water-ke', 'biller', 'Lake Water', '', {'name': 'Lake Water', 'routeId': 'lake-water-ke'}, ''),
+    ('create biller lake-water-ke', 'biller', '', 'lake-water-ke', {'code': 'lake-water-ke', 'name': ''}, ''),
+    ('new route Kilima in Kenya to https://api.kilima.example', 'route', 'Kilima', '', {'routeId': '', 'uri': 'https://api.kilima.example'}, ''),
+    ('create a pass-through on route demo-power-ke in Kenya to https://api.demo.example/v1/pay', 'passthrough', '', '', {'routeId': 'demo-power-ke', 'domain': 'https://api.demo.example', 'apiUrl': '/v1/pay', 'requestUrl': '/v1/pay', 'name': ''}, ''),
+    ('create a template for “Kilima Power” in Kenya', 'template', 'Kilima Power', '', {'flowName': ''}, '')])
+def test_a_new_record_in_words(org, prompt, kind, name, ident, values, address):
+    """People say the name, and the form makes the code from it. Values need no “to”."""
+    draft = ask(org, prompt)['draft']
+    assert (draft['kind'], draft['name'], draft['address']) == (kind, name, address) and {key: draft['body'][key] for key in values} == values
+    assert draft['params']['id'] == (ident or draft['body'].get('name') or '') and not any('could not place' in warning for warning in draft['warnings'])
+
+
+def test_a_category_is_changed_or_listed_or_given():
+    said = lambda text: (lambda i: (i['action'], i['id'], i['category'], i['changes']))(prompts.parse(text))
+    assert said('set biller acme-ke category to WATER') == ('update', 'acme-ke', '', [['category', 'WATER']])
+    assert said('list billers in category WATER in Kenya')[:3] == ('list', '', 'WATER') and said('create biller acme-ke with category WATER') == ('create', 'acme-ke', '', [['category', 'WATER']])
+
+
 def test_copy_to_another_country(org):
     data = ask(org, 'copy template demo-cards-cd-CreateAccount from CD to UG')
     draft = data['draft']
@@ -454,8 +474,12 @@ def test_compare_ignores_what_always_differs(org):
     assert data['kind'] == 'question'
     org.server.countries['UG'].billers['demo-power-cd'] = {**org.server.countries['UG'].billers['demo-power-ug'], 'code': 'demo-power-cd', 'optlock': 99}
     data = ask(org, 'compare biller demo-power-cd in CD and UG')
-    paths = {c['path'] for c in data['changes']}
-    assert 'defaultCurrency' in paths and 'optlock' not in paths and 'id' not in paths
+    paths, usual = {c['path'] for c in data['changes']}, {c['path'] for c in data['usual']}
+    assert 'optlock' not in paths | usual and 'id' not in paths | usual
+    # What every two countries differ in is counted, and does not hide what someone looks for.
+    assert {'defaultCurrency', 'routeId'} <= usual and not paths & usual and f'{len(usual)} more are only the country' in data['reply']
+    org.server.countries['UG'].billers['demo-power-cd']['retryAllowed'] = not org.server.countries['CD'].billers['demo-power-cd'].get('retryAllowed')
+    assert 'retryAllowed' in {c['path'] for c in ask(org, 'compare biller demo-power-cd in CD and UG')['changes']}
 
 
 def test_ambiguous_field_is_asked_and_then_answered(org):

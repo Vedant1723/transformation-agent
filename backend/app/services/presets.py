@@ -7,7 +7,8 @@ from lxml import etree
 from sqlalchemy import select
 from app.core.observability import traced
 from app.knowledge.db_models import KnowledgeItemModel as Item
-from app.transformations.source_presets import PRESETS, preset_payload
+from app.transformations.meaning import words
+from app.transformations.source_presets import preset_payload
 from app.transformations.workbench import leaves, normalize, path_name
 
 KIND = 'STANDARD_API'
@@ -143,13 +144,39 @@ def suggest_by_fields(payload, fmt, presets, model):
         scores.append((len({found[0] if isinstance(found, tuple) else found for target in targets
                             if (found := model.best(target, pool) or billing_terms.suggest(target, pool))}), preset['id']))
     scores.sort(reverse=True)
-    if scores and scores[0][0] >= 2 and (len(scores) == 1 or scores[0][0] > scores[1][0]):
+    clear = scores and scores[0][0] >= 2 and (len(scores) == 1 or scores[0][0] > scores[1][0])
+    if clear and scores[0][1] not in BUILT_IN:
+        return scores[0][1]
+    meant = by_parts(payload, fmt)
+    if meant in presets:
+        return meant
+    if clear:
         return scores[0][1]
     # No clear overlap of fields: fall back on what the fields mean (a lookup or a process transaction).
     from app.transformations import contracts
     kind = contracts.classify(payload, fmt)['kind']
     preset = {'lookup': 'LookupDetails', 'payment': 'ProcessTxn'}.get(kind)
     return preset if preset in presets else None
+
+
+def by_parts(payload, fmt):
+    """What a request is for, from the parts it has: an amount is paid, a customer alone is looked up, and a payment alone is asked about."""
+    from app.transformations.roles import role
+    parts, person = {}, set()
+    for path, value in leaves(normalize(payload, fmt)):
+        part, sure = role(path, value)
+        if part:
+            parts[part] = parts.get(part) or sure
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            parts.setdefault('number', False)
+        person |= {'email', 'address', 'birth', 'gender', 'surname', 'first', 'last'} & set(words(path[-1]))
+    if 'amount' in parts or parts.get('reference') and (parts.get('account') or parts.get('phone')) and {'amount', 'number'} & set(parts):
+        return 'ProcessTxn'
+    if len(person) >= 2:
+        return 'CreateAccount'
+    if parts.get('account') or 'phone' in parts:
+        return 'LookupDetails'
+    return 'TxnStatus' if parts.get('reference') else None
 
 
 def copy_of(preset, side):

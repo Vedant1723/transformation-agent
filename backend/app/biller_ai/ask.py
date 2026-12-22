@@ -3,18 +3,20 @@ import re
 
 from fastapi import HTTPException
 
-from app.biller_ai import countries, prompts, records, sculpt, service
-from app.biller_ai.service import AGENTS, KEY, NOUN
+from app.biller_ai import countries, finder, prompts, records, sculpt, service
+from app.biller_ai.service import KEY, NOUN
 from app.core import activity
 
 HELP = {'kind': 'help', 'reply': 'I work on billers, routes, pass-throughs and Sculpt templates in every country. Reads run straight away. Changes are shown first, and nothing is saved until you confirm.'}
 
 
-def ask(request):
+def ask(request, db=None):
     if request.pending and not prompts.is_request(request.prompt):
         intent = prompts.answer(request.prompt, request.pending.model_dump())
     else:
         intent = prompts.parse(request.prompt, request.opco or '', request.context.model_dump() if request.context else None)
+    if intent.get('kind') == 'question' and db is not None and intent.get('pending', {}).get('need') in ('kind', 'id', 'opco') and intent['pending']['intent'].get('action') != 'create' and (name := intent['pending']['intent'].get('name') or intent['pending']['intent'].get('id')):
+        intent = _named(name, intent, db)
     if intent.get('kind') == 'question' and 'pending' in intent:
         activity.step('agent.question', f"Asked: {intent['reply']}")
         return intent
@@ -24,14 +26,57 @@ def ask(request):
               and re.search(r'\b(transform|transformation|workbench|studio)\b', request.prompt, re.I))
     if studio:
         intent = {**intent, 'action': 'read'}
-    answer = run(intent)
+    answer = run(intent, db)
     if studio and answer.get('kind') == 'record':
         answer['open'] = 'studio'
         answer['reply'] += ' Opening it in Transform.'
     return answer
 
 
-def run(intent):
+def _alike(kind, name, opco, db):
+    """Records that someone may mean by this name, the likeliest first. demo-power-tz means demo-power-ke in Kenya."""
+    code = next((c for c in countries.OPCOS if c != opco and re.search(rf'(?i)(?:^|[-_.]){c}(?:$|[-_.])', name)), None) if opco else None
+    here = re.sub(rf'(?i)(^|[-_.]){code}(?=$|[-_.])', lambda m: m[1] + opco.lower(), name) if code else name
+    items = [i for i in finder.find(db, here, opco, kind or '')['items'] if (not kind or i['kind'] == kind) and (not opco or i['opco'] == opco)]
+    return [i for i in items if i['id'].lower() == here.lower()] or items
+
+
+def _option(item):
+    return f"{item['id']} ({item['kind']}, {countries.name(item['opco'])})"
+
+
+def _named(name, asked, db):
+    """A question that the search can answer: which record is “demo power”?"""
+    intent = dict(asked['pending']['intent'])
+    found = _alike(intent.get('kind') if intent.get('kind') in ('biller', 'route', 'template') else None, name, (intent.get('opcos') or [''])[0], db)
+    if not found:
+        return asked if not intent.get('name') else {'action': 'note', 'reply': f"I found nothing called “{name}”" + (f" in {countries.name(intent['opcos'][0])}" if intent.get('opcos') else '') + '. Check the spelling, or name the country.'}
+    if len(found) == 1 or found[0]['name'].lower() == name.lower() != found[1]['name'].lower():
+        pick = found[0]
+        return prompts.complete({**intent, 'kind': pick['kind'], 'id': pick['id'], 'opcos': [pick['opco'], *intent['opcos'][1:]], 'tenantId': pick.get('tenantId') or intent.get('tenantId', '')})
+    return prompts.question('Which one do you mean?', 'pick', intent, [_option(i) for i in found[:8]])
+
+
+def run(intent, db=None):
+    """Do what was asked. A name that does not exist is looked up, so that nobody has to know the exact code."""
+    if intent['action'] == 'note':
+        return {'kind': 'note', 'reply': intent['reply']}
+    try:
+        return _run(intent, db)
+    except HTTPException as exc:
+        kind, ident = intent.get('kind'), intent.get('id')
+        if exc.status_code != 404 or db is None or kind not in ('biller', 'route', 'template') or not ident:
+            raise
+        found = [i for i in _alike(kind, ident, intent['opcos'][0], db) if i['id'] != ident]
+        if not found:
+            raise
+        if len(found) > 1:
+            return prompts.question(f'{exc.detail} Did you mean one of these?', 'pick', intent, [_option(i) for i in found[:8]])
+        answer = _run({**intent, 'id': found[0]['id'], 'tenantId': found[0].get('tenantId') or intent.get('tenantId', '')}, db)
+        return {**answer, 'reply': f"{exc.detail} I took {found[0]['name']} instead. {answer['reply']}"}
+
+
+def _run(intent, db=None):
     action, kind = intent['action'], intent.get('kind')
     if action == 'help':
         return HELP
@@ -50,6 +95,13 @@ def run(intent):
     if kind == 'category':
         items = service.listing('category', opco, {})
         return {'kind': 'list', 'agent': 'biller', 'of': 'category', 'opco': opco, 'items': records.hide(items), 'reply': f"{len(items)} biller categor{'y' if len(items) == 1 else 'ies'} in {place}." if items else f'No biller categories were found in {place}.'}
+    if action == 'list' and kind == 'biller' and not intent['category']:
+        rows, _, loading, problem, _ = finder.billers(db, opco, wait=25)
+        if problem and not rows:
+            raise HTTPException(502, problem)
+        items = [{'code': r['code'], 'name': r['name'], 'categoryCode': r['category'], 'status': r['status'], 'routeId': r['routeId']} for r in sorted(rows, key=lambda r: (r['name'] or r['code']).lower())]
+        return {'kind': 'list', 'agent': 'biller', 'of': 'biller', 'opco': opco, 'items': items[:300], 'total': len(items),
+                'reply': f"{len(items)} biller{'' if len(items) == 1 else 's'} in {place}" + (', and more are still being read.' if loading else '.') if items else f'No billers were found in {place}.'}
     if action == 'list' and kind == 'biller':
         items = service.listing('biller', opco, {'category': intent['category']})
         return {'kind': 'list', 'agent': 'biller', 'of': 'biller', 'opco': opco, 'items': records.hide(items), 'reply': f"{len(items)} biller{'' if len(items) == 1 else 's'} in category {intent['category']} in {place}." if items else f"No billers were found in category {intent['category']} in {place}."}
@@ -69,7 +121,7 @@ def run(intent):
     if action == 'create':
         return create(intent, opco)
     if action == 'compare':
-        return compare(kind, intent['opcos'][:2], params)
+        return compare(kind, intent['opcos'][:2], params, db)
     if action == 'copy':
         return copy(intent, params)
     if action in ('update', 'enable', 'disable'):
@@ -95,12 +147,21 @@ def create(intent, opco):
     if intent['id']:
         values[KEY[kind] if kind != 'passthrough' else 'name'] = intent['id']
     body = service.blank(kind, opco, values)
+    name = intent.get('name') or ''
+    if kind == 'biller' and name:
+        body['name'] = name
     if kind == 'passthrough':
         body['name'] = intent['id'] if intent.get('owner') != 'route' else ''
         body['routeId'] = intent['id'] if intent.get('owner') == 'route' else intent.get('routeId', '')
-    unknown = []
+    unknown, address = [], ''
     for field, value in intent['changes']:
         paths = records.resolve(field, body, kind)
+        if kind == 'biller' and re.match(r'https?://', value):
+            address = value  # Of the partner. The form makes a route for it, together with the biller.
+            continue
+        if kind == 'passthrough' and (whole := re.fullmatch(r'(https?://[^/\s]+)(/\S+)', value)):
+            body.update(domain=whole[1], apiUrl=whole[2], requestUrl=whole[2])
+            continue
         if re.match(r'https?://', value) and not paths:
             paths = ['uri' if kind == 'route' else 'domain' if kind == 'passthrough' else 'url']
         if len(paths) != 1 or paths[0] not in dict(records.leaves(body)):
@@ -110,7 +171,7 @@ def create(intent, opco):
             body = records.put(body, paths[0], records.typed(value, records.get(body, paths[0]), paths[0]))
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-    draft = service.draft_create(kind, opco, body)
+    draft = {**service.draft_create(kind, opco, body), 'name': name, 'address': address}
     if unknown:
         draft['warnings'].append('I could not place: ' + ', '.join(unknown) + '. Set it in the form.')
     return {'kind': 'draft', 'agent': kind, 'draft': draft, 'reply': f"New {NOUN[kind]} for {countries.name(opco)}. " + ('Fill in what is missing, then confirm.' if draft['missing'] else 'Check it, then confirm.')}
@@ -150,11 +211,26 @@ def update(intent, params):
     return {'kind': 'draft', 'agent': kind, 'draft': draft, 'record': records.hide(live), 'reply': f"{count} change{'' if count == 1 else 's'} to {NOUN[kind]} “{params['id']}” in {countries.name(opco)}. Nothing is saved yet."}
 
 
-def compare(kind, opcos, params):
-    left, right = (service.fetch(kind, opco, params) for opco in opcos)
-    changes = records.compare(records.hide(left), records.hide(right))
-    return {'kind': 'compare', 'agent': kind, 'opcos': opcos, 'params': params, 'changes': changes,
-            'reply': f"{NOUN[kind].capitalize()} “{params['id']}”: " + (f"{len(changes)} difference{'' if len(changes) == 1 else 's'} between {countries.name(opcos[0])} and {countries.name(opcos[1])}." if changes else f'{countries.name(opcos[0])} and {countries.name(opcos[1])} match.')}
+def compare(kind, opcos, params, db=None):
+    def read(opco):
+        try:
+            return service.fetch(kind, opco, params)
+        except HTTPException as exc:
+            # The same biller usually has the code of its country in its name.
+            found = _alike(kind, params['id'], opco, db) if exc.status_code == 404 and db is not None else []
+            if len(found) != 1:
+                raise
+            return service.fetch(kind, opco, {**params, 'id': found[0]['id'], **({'tenantId': found[0]['tenantId']} if found[0].get('tenantId') else {})})
+    left, right = read(opcos[0]), read(opcos[1])
+    names = list(dict.fromkeys(str(record.get(KEY[kind]) or params['id']) for record in (left, right)))
+    here, there = countries.name(opcos[0]), countries.name(opcos[1])
+    all_, places = records.compare(records.hide(left), records.hide(right)), [(code, countries.name(code), countries.OPCOS[code][1]) for code in opcos]
+    # The country, its currency and the IDs of its system differ everywhere. What else differs is what someone wants to know.
+    usual = [change for change in all_ if opcos[0] != opcos[1] and records.of_the_country(change, *places)]
+    changes = [change for change in all_ if change not in usual]
+    more = f" {len(usual)} more {'is' if len(usual) == 1 else 'are'} only the country, its currency and IDs of its systems." if usual else ''
+    said = f"{len(changes)} difference{'' if len(changes) == 1 else 's'} between {here} and {there}." if changes else f'{here} and {there} are set up the same way.' if usual else f'{here} and {there} match.'
+    return {'kind': 'compare', 'agent': kind, 'opcos': opcos, 'params': params, 'changes': changes, 'usual': usual, 'reply': f"{NOUN[kind].capitalize()} “{'” and “'.join(names)}”: {said}{more}"}
 
 
 def copy(intent, params):
@@ -162,7 +238,12 @@ def copy(intent, params):
     source, target = opcos[0], opcos[-1]
     if source == target and not intent['copyId']:
         return prompts.question('What should the copy be called?', 'copyId', intent)
+    to = [opco for opco in opcos[1:] if opco != source] if kind == 'template' else []
+    # The page prepares every country at once, with what has to be different there. See services/replicate.py.
+    several = {'replicate': {'opco': source, 'params': params, 'to': to, 'name': intent['copyId']}} if to else {}
+    if len(to) > 1:
+        return {'kind': 'note', 'reply': f"“{params['id']}” from {countries.name(source)} for {', '.join(map(countries.name, to))}.", **several}
     body, notes = service.copy_of(kind, service.fetch(kind, source, params), target, intent['copyId'])
     draft = service.draft_create(kind, target, body)
     draft['warnings'] += notes
-    return {'kind': 'draft', 'agent': kind, 'draft': draft, 'reply': f"Copy of {NOUN[kind]} “{params['id']}” from {countries.name(source)} for {countries.name(target)}. Check it, then confirm."}
+    return {**several, 'kind': 'draft', 'agent': kind, 'draft': draft, 'reply': f"Copy of {NOUN[kind]} “{params['id']}” from {countries.name(source)} for {countries.name(target)}. Check it, then confirm."}

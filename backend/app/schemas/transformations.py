@@ -58,7 +58,8 @@ class RequestContext(BaseModel):
 
     @model_validator(mode='after')
     def request_only(self):
-        if 'direction' not in self.model_fields_set and '<#-- control-room request context -->' in getattr(self,'template',''):
+        from app.transformations.request_context import is_request
+        if 'direction' not in self.model_fields_set and is_request(getattr(self,'template','')):
             self.direction = 'REQUEST'
         if self.direction != 'REQUEST' and (self.additionalProperties or self.headers):
             raise ValueError('additionalProperties and headers are available only for REQUEST transformations.')
@@ -113,12 +114,15 @@ class TransformationChatRequest(MappingDiscoveryRequest):
         description='Optional target-to-source overrides. Omit or send an empty value for automatic mapping.')
     use_learned: bool = False
     filters: list[Dict[str, Any]] = Field(default_factory=list, max_length=20)
+    formats: Dict[str, str] = Field(default_factory=dict, max_length=500,
+        description='Optional: how an output value is written, by target field, such as date:yyyy-MM-dd>dd/MM/yyyy, phone:+250, decimals:2, times:100, upper, lower or none. Omit for what both samples show.')
 
     @model_validator(mode='before')
     @classmethod
     def optional_mappings(cls, values):
         if not isinstance(values,dict):return values
         data=dict(values)
+        if data.get('formats') is None:data.pop('formats',None)
         if data.get('mappings') is None or data.get('mappings') == '' or data.get('mappings') == []:
             data['mappings']={}
         return data

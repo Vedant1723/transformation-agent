@@ -17,7 +17,7 @@ Send one of the nine JSON/XML/ISO combined types. Separate source/target formats
 
 Mappings are optional: the agent suggests them. Send `mappings` only to override suggestions. Ambiguous matches are left unresolved with warnings; review the returned `data.mappings` and `data.warnings`. Generation does not prove rendering or business correctness.
 
-Optional existing fields remain supported: `message`, `validations`, `filters`, `headers`, `additionalProperties`, `use_learned`. Metadata is request-only. REQUEST source can also use the organisation's `inputRequest` envelope; RESPONSE source is direct.
+Optional existing fields remain supported: `message`, `validations`, `conditions`, `filters`, `headers`, `additionalProperties`, `use_learned`. `formats` is new and optional. Metadata is request-only. REQUEST source can also use the organisation's `inputRequest` envelope; RESPONSE source is direct.
 
 Legacy `source: {"format":"JSON","payload":{...}}` and target wrappers remain supported. A combined type conflicting with those formats or the content returns 422. Invalid JSON and duplicate JSON keys also return 422.
 
@@ -28,6 +28,25 @@ Approved feedback now stores its mappings and validations when they reproduce th
 - `exact`: same formats, direction and target fields, with every learned source field present. Mappings are confirmed.
 - `similar`: same formats and direction, and at least half of the combined target fields in common. The closest approved scenario is reused field by field at confidence 0.9; other fields are matched automatically. Validations are reused only when their fields exist, and any that are not are listed in `data.warnings`.
 - `none`: nothing was reused.
+
+Each row of `data.mappings` says how sure it is:
+
+| Field | Meaning |
+|---|---|
+| `target_field`, `source_field`, `confidence`, `reason` | As before. `reason` is written for a person |
+| `check` | `true` when a person should look at it. `data.to_check` lists these targets |
+| `suggestions` | The likely source fields when nothing fits clearly, the best first |
+| `fixed` | `true` when the sample value stays on purpose, because it is the same for every call, such as a channel or an action |
+| `format`, `format_label` | How the value is written for the other side, such as `date:yyyy-MM-dd>dd/MM/yyyy`, “written as 22/12/2026” |
+| `rule` | The condition in words, when the value depends on one |
+
+**Formats** follow from the two samples: dates, phone numbers with or without a country code, decimals, cents and capitals. Send `formats` to decide
+them yourself, by target field: `{"phone": "phone:+254", "paidOn": "date:yyyy-MM-dd>dd/MM/yyyy", "amount": "decimals:2", "id": "none"}`. `none` sends the value as it is.
+
+**Outcome.** When a response has a result code, our status and code depend on it by themselves: *SUCCESS when respCode is 00, otherwise FAILED*. When the
+partner's success value cannot be known from the sample, the row has `check`. Send `conditions` to decide it yourself.
+
+**Not guessed.** A secret (password, PIN, key) is never matched and never confirmed. A field of the partner that is empty in the sample stays empty when nothing fits.
 
 `data.unmapped_fields` lists targets that still need a mapping. To remember a similar payload, send feedback with the same request (`use_learned: true` plus any new mappings); the complete set is saved and later requests match exactly. Conditions and filters are remembered for exact matches.
 

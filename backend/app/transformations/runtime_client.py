@@ -7,7 +7,7 @@ import time
 
 import httpx
 from dataclasses import replace
-from app.core import activity
+from app.core import activity, connections
 from app.core.runtime_settings import RuntimeSettings
 from app.transformations.request_context import runtime_template
 
@@ -148,8 +148,8 @@ class FreeMarkerRuntimeClient:
                       method='POST', url=url, direction=direction, type=kind, curl=activity.curl(url, body, token))
         started = time.monotonic()
         try:
-            response = httpx.post(url, json=body, headers=self.settings.headers(), timeout=self.settings.timeout_seconds,
-                                  verify=self.settings.tls_verify)
+            response = connections.send('POST', url, json=body, headers=self.settings.headers(), timeout=self.settings.timeout_seconds,
+                                        verify=self.settings.tls_verify, again=True)
         except httpx.RequestError as exc:
             took = round((time.monotonic() - started) * 1000)
             untrusted = 'CERTIFICATE_VERIFY_FAILED' in str(exc)

@@ -14,10 +14,16 @@ def setup(xml=False):
         '<#assign body = ' + merge + '"addProps": additionalProperties!(body.addProps!{}), "headers": headers!(body.headers!(body.header!{})), "header": headers!(body.headers!(body.header!{}))}>\n')
 
 
+def is_request(template):
+    """A template that reads the gateway's request envelope is for a request, also when nobody says so."""
+    return CONTEXT_MARKER in template or re.search(r'\bbody\.(?:request|headers|header|addProps)\b', template) is not None
+
+
 @_log_traced('app.transformations.request_context.runtime_template', level=10)
 def runtime_template(template, direction):
     if direction != 'REQUEST' or CONTEXT_MARKER in template:
         return template
     # Only known body initializers; never rewrite arbitrary assignments or field expressions.
     pattern = r'<#assign\s+body\s*=\s*(JsonUtils\.getJsonAsMap\(input\)|xml\[\s*[\'\"]child::node\(\)[\'\"]\s*\])\s*>'
-    return re.sub(pattern, lambda m: m[0] + '\n' + setup(m[1].startswith('xml')), template)
+    # Without a line break at the end: one is there already, and an empty line in front of <?xml ...?> makes the output invalid.
+    return re.sub(pattern, lambda m: m[0] + '\n' + setup(m[1].startswith('xml')).rstrip('\n'), template)

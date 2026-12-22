@@ -2,6 +2,7 @@ from app.core.observability import traced as _log_traced, exception_event as _lo
 import json
 import hashlib
 import logging
+import re
 from datetime import datetime, timezone
 
 import httpx
@@ -166,6 +167,15 @@ def memory_context(request):
                 for path,_ in leaves(normalize(request.target.payload,request.target.format))})}
 
 
+def context_of(direction, source_format, target_format, sources, targets, metadata=()):
+    """memory_context() and pattern_key() from field names alone, for a template whose samples are not both there."""
+    star = lambda name: re.sub(r'(?<=\.)\d+(?=\.|$)', '*', name)
+    extra = sorted({re.sub(r'^headers\.', 'header.', name) for name in metadata})
+    shape = [direction, source_format, target_format, sorted({star(n) for n in sources}), sorted({star(n) for n in targets})] + ([extra] if extra else [])
+    return {'key': 'workbench:' + hashlib.sha256(json.dumps(shape).encode()).hexdigest(), 'direction': direction, 'source_format': source_format, 'target_format': target_format,
+            'source_paths': sorted({star(n) for n in [*sources, *extra]}), 'target_paths': shape[4]}
+
+
 @_log_traced('app.services.transformations.select_memory', level=10)
 def select_memory(db, user_id, request):
     context, key = memory_context(request), pattern_key(request)
@@ -233,6 +243,7 @@ def apply_learning(request, user_id, db):
         added = {target: source for target, source in found['fields'].items() if target in targets and target not in learned}
         if added:
             learned = {**learned, **added}
+            result['formats'] = {target: said for target, said in found['formats'].items() if target in added}
             result.update(from_live=set(added), live_template={k: found[k] for k in ('flow', 'country', 'uses')})
             if result['match'] == 'none':
                 result['status'] = f"The live template {found['flow']} has the same output fields, so its mappings are used. Review them before approving."
@@ -249,7 +260,8 @@ def apply_approvals(request, user_id, db):
         request = request.model_copy(update={
             'validations': merge_validations(pattern.value['validations'], request.validations),
             'conditions': request.conditions + [r for r in pattern.value.get('conditions') or [] if r['target'] not in decided],
-            'filters': request.filters or pattern.value.get('filters') or []})
+            'filters': request.filters or pattern.value.get('filters') or [],
+            'formats': {**(pattern.value.get('formats') or {}), **request.formats}})
         result.update(match='exact', pattern_id=pattern.id,
                       status=f'Confirmed scenario #{pattern.id} loaded. Explicit review edits take priority.')
         return request, dict(pattern.value['mappings']), result
@@ -266,19 +278,26 @@ def apply_approvals(request, user_id, db):
     def usable(source):
         if source.startswith('='):
             return True
-        # Derived values look like @fullname:first|last and need every part.
-        parts = source.partition(':')[2].split('|') if source.startswith('@') else [source]
+        # Derived values look like @fullname:first|last or @text:Bill {account}, and need every part.
+        parts = re.findall(r'\{([^{}]+)\}', source) if source.startswith('@text:') else [] if source.startswith('@now') else source.partition(':')[2].split('|') if source.startswith('@') else [source]
         return all(part in available for part in parts)
     # A remembered blank only means "no source in that payload"; this one may have a match.
+    # A fixed value belongs to its partner. Another partner's version or service code is of no use here.
+    same_fields = {re.sub(r'(?<=\.)\d+(?=\.|$)', '*', target) for target in targets} == set((pattern.metadata_json or {}).get('target_paths') or ())
     learned = {target: source for target, source in pattern.value['mappings'].items()
-               if source and target in targets and usable(source)}
+               if source and target in targets and usable(source) and (same_fields or not source.startswith(('=', '@text:')))}
     if not learned:
         return request, {}, result
     kept, dropped = [], []
     for rule in pattern.value['validations']:
         fields = [rule['field']] + list(rule.get('fallback_fields') or [])
         (kept if all(field in available for field in fields) else dropped).append(rule)
-    request = request.model_copy(update={'validations': merge_validations(kept, request.validations)})
+    request = request.model_copy(update={'validations': merge_validations(kept, request.validations),
+                                         # How values are written was decided for this partner, when it is the same API.
+                                         'formats': {**{t: said for t, said in (pattern.value.get('formats') or {}).items() if t in learned}, **request.formats} if same_fields else request.formats})
+    if same_fields:
+        decided = {rule['target'] for rule in request.conditions} | {t for t, s in request.mappings.items() if s}
+        request = request.model_copy(update={'conditions': request.conditions + [r for r in pattern.value.get('conditions') or [] if r['target'] not in decided and all(b['field'] in available for b in r['branches'])]})
     result.update(match='similar', pattern_id=pattern.id, status=f'Similar confirmed scenario #{pattern.id} reused field by field. '
                   'Review these mappings, then approve feedback to confirm this payload shape.')
     result['warnings'] = [f"Learned validation {rule['field']} {rule['type']} was not reused: its fields are not in this source."
@@ -292,12 +311,12 @@ def confirm_pattern(request: TransformationChatRequest,
     try:
         data = generate(request)
         # Condition-controlled targets have no source mapping to learn.
-        controlled = {rule.get('target') for rule in request.conditions}
+        controlled = {rule.get('target') for rule in data['conditions']}
         KnowledgeService(PostgresKnowledgeRepository(db)).learn_from_feedback(
             KnowledgeType.TRANSFORMATION_PATTERN, pattern_key(request),
             {'mappings': {row['target_field']: row['source_field'] for row in data['mappings']
                           if row['target_field'] not in controlled},
-             'validations': data['validations'], 'conditions': data['conditions'], 'filters': data['filters']}, current_user.id,
+             'validations': data['validations'], 'conditions': data['conditions'], 'filters': data['filters'], 'formats': data['formats']}, current_user.id,
             metadata={**memory_context(request),'feedback_at':datetime.now(timezone.utc).isoformat(),'status':'confirmed'})
     except (ValueError, TypeError) as exc:
         _log_exception('app.services.transformations:163', handled=True)
@@ -329,7 +348,7 @@ def compose(request: TransformationChatRequest, current_user: UserModel, db: Ses
             request, remembered, learning = apply_learning(request, current_user.id, db)
             learned.update(remembered)
         model = current_model(current_user.id, db) if request.use_learned else None
-        data = generate(request, learned, set(remembered) if learning['match'] == 'similar' else (), model, learning['from_live'])
+        data = generate(request, learned, set(remembered) if learning['match'] == 'similar' else (), model, learning['from_live'], learning.get('formats'))
         data['warnings'] += learning['warnings']
         data['learned_pattern_used'] = learning['match'] != 'none'
         data['learned_match'] = learning['match']
@@ -338,9 +357,10 @@ def compose(request: TransformationChatRequest, current_user: UserModel, db: Ses
         data['model_mapping_count'] = sum(row['reason'] == MODEL_REASON for row in data['mappings'])
         data['live_template'] = learning['live_template']
         data['live_mapping_count'] = sum(row['reason'] == LIVE_REASON for row in data['mappings'])
-        controlled = {rule['target'] for rule in request.conditions}
+        controlled = {rule['target'] for rule in data['conditions']}
         data['unmapped_fields'] = [row['target_field'] for row in data['mappings']
-                                   if not row['source_field'] and row['target_field'] not in controlled]
+                                   if not row['source_field'] and not row.get('fixed') and row['target_field'] not in controlled]
+        data['to_check'] = [row['target_field'] for row in data['mappings'] if row.get('check')]
     except (ValueError, TypeError, KeyError) as exc:
         _log_exception('app.services.transformations:205', handled=True)
         raise HTTPException(422, str(exc)) from exc

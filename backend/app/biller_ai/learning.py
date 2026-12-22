@@ -4,11 +4,14 @@ Each country is a job of its own, kept in knowledge_items (LEARNING_RUN), so one
 any instance can take a job, and a job whose instance was stopped is taken over. A country is read page by page; only templates
 that are new or changed are processed. When all countries are done, the patterns and the model are rebuilt from everything read.
 
+In between it learns from every template that people save, open or find here. Those were read for them anyway, so that asks nobody anything.
+
 What is kept is names only; see app/services/live_templates.py.
 """
 import asyncio
 import hashlib
 import logging
+import queue
 import re
 import threading
 import time
@@ -19,7 +22,8 @@ from urllib.parse import urlsplit
 
 import httpx
 from fastapi import HTTPException
-from sqlalchemy import and_, delete, or_, select, update
+from lxml import etree
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.biller_ai import config, countries, records, sculpt
@@ -27,7 +31,9 @@ from app.biller_ai.client import NotFound, Refused, call
 from app.core import activity
 from app.core.observability import correlation_id, exception_event, quietly
 from app.knowledge.db_models import KnowledgeItemModel as Item
-from app.services import live_templates, template_check
+from app.services import live_templates, template_check, template_review
+from app.transformations.template_corrections import correct_bare_references
+from app.transformations.template_outline import outline
 from app.transformations.template_reader import PASSED_ON, VERSION, NoFields, Unreadable
 
 RUN = 'LEARNING_RUN'
@@ -47,9 +53,14 @@ UNREAD = 'Could not be read'
 # A job that has not been heard of for this long belonged to an instance that was stopped.
 STALE = timedelta(minutes=5)
 LOOK_EVERY = 60
+# The model is built again when nobody saved or opened anything new for this long, or at the latest after the second time.
+SETTLED, LATEST = timedelta(minutes=3), timedelta(minutes=30)
 BUSY = ('waiting', 'running', 'stopping')
+WAITING = f'waiting {VERSION}'  # While a new version is being deployed, the instances of the one before, which reads less well, leave these jobs alone.
 _worker = threading.Lock()
 _closing = threading.Event()
+_heard = queue.Queue(maxsize=300)
+_listening = threading.Event()  # Only while the service runs, and not in a script or a test.
 
 
 class Stopped(Exception):
@@ -72,10 +83,11 @@ def family_of(flow, opco):
     return '-'.join(part for part in re.split(r'[-_.\s]+', flow.lower()) if part and part not in drop)
 
 
-def read_record(record, run=None):
+def read_record(record, run=None, extra=None):
     """(what each side maps, why nothing was learned). Nothing but names leaves this function.
 
-    `run` learns from a side that cannot be read, by running it: live_templates.by_running."""
+    `run` learns from a side that cannot be read, by running it: live_templates.by_running. `extra` is the same for the fields that reading left open,
+    which are welcome but not worth another try later."""
     if str(record.get('status') or '').upper() == 'DISABLED':
         return [], 'Disabled in Sculpt'
     sides, problems, nothing, how = [], [], [], Counter()
@@ -101,9 +113,18 @@ def read_record(record, run=None):
         except (ValueError, TypeError, KeyError, IndexError) as exc:
             exception_event('app.biller_ai.learning.read_record', exc, handled=True)
             problem = UNREAD
-        if problem and run:
-            found = run(side.upper(), text, source, target, body, headers, properties) or found
+        open_ = found and sum(found['how'].get(kind, 0) for kind in ('conditional', 'combined', 'taken', 'unknown'))
+        ask = run if problem else extra or run
+        if ask and (problem or open_):
+            # What reading leaves open, running shows: every input gets a value of its own, and where that comes out is where it goes.
+            more = ask(side.upper(), text, source, target, body, headers, properties)
+            if more and not problem:
+                extra = {target_: from_ for target_, from_ in more['fields'].items() if target_ not in found['fields'] and from_ in found['sources']}
+                found = {**found, 'fields': {**found['fields'], **extra}, 'how': {**found['how'], 'added': len(extra)}} if extra else found
+            else:
+                found = more or found
         if found:
+            found = {**found, **live_templates.details(side.upper(), text, target, found)}
             sides.append(found)
             how.update(found['how'])
         if problem and not (found and found['fields']):
@@ -115,6 +136,37 @@ def read_record(record, run=None):
     if not sides:
         return [], 'No request or response template'
     return [], 'Its values depend on conditions or are joined from several fields' if how['conditional'] + how['combined'] + how['taken'] else PASSED_ON if how['passed'] else 'Only fixed values'
+
+
+def worth_a_look(record, run=None):
+    """What a person should see in this template: template_review, for both sides. `run` asks the renderer about one that cannot be read."""
+    try:
+        return _worth_a_look(record, run)
+    except Exception as exc:
+        # Learning goes on without it.
+        exception_event('app.biller_ai.learning.worth_a_look', exc, handled=True)
+        return []
+
+
+def _worth_a_look(record, run):
+    if str(record.get('status') or '').upper() == 'DISABLED':
+        return []
+    found = []
+    for side, (template, _, _, kind) in sculpt.SIDES.items():
+        text = sculpt._text(record.get(template))
+        if not sculpt.has_body(text):
+            continue
+        source, target = sculpt.formats(record.get(kind))
+        try:
+            rows = outline(correct_bare_references(text)[0], side.upper(), target).rows
+        except (Unreadable, etree.XMLSyntaxError, RecursionError, ValueError, IndexError):
+            rows = []
+            line = run(template_review.broken, text, side.upper(), source, target) if run else 0
+            if line:
+                found.append({'kind': 'broken', 'field': '', 'line': line, 'side': side})
+                continue
+        found += [{**one, 'side': side} for one in template_review.look(side.upper(), text, target, rows, str(record.get('url') or ''), record.get('headers'), (lambda: run(template_review.ask_bare)) if run else None)]
+    return found
 
 
 def fingerprint(record):
@@ -189,19 +241,21 @@ def learn_country(opco, db, again, progress):
     counts = {'total': 0, 'read': 0, 'learned': 0, 'changed': 0, 'removed': 0, 'skipped': [], 'examples': {}, 'checked': 0, 'different': 0}
     failed, missed = 0, False
 
-    def run(ask, *given):
-        """Ask the renderer, unless it is down. What it could not do now is tried again next time."""
+    def run(ask, *given, must=True):
+        """Ask the renderer, unless it is down. What it could not do now is tried again next time. must: without it, nothing is known about this template."""
         nonlocal failed, missed
         if failed < FAILURES:
             try:
                 answer = ask(*given)
                 failed = 0
                 return answer
+            except ValueError:
+                return None
             except httpx.HTTPError as exc:
                 failed += 1
                 if failed == FAILURES:
                     activity.step('learning.no_renderer', f'{countries.name(opco)}: templates are only read from here on, because running them failed {FAILURES} times in a row ({type(exc).__name__})', logging.WARNING)
-        missed = True
+        missed = missed or must
         return None
 
     def report():
@@ -223,12 +277,12 @@ def learn_country(opco, db, again, progress):
             row = complete(row, opco)
             mark = fingerprint(row)
             ident, meta = known.get(key, (None, {}))
-            if again or meta.get('fingerprint') != mark:
+            if again or meta.get('fingerprint') != mark or 'found' not in meta:
                 missed = False
-                sides, why = read_record(row, lambda *side: run(live_templates.by_running, *side))
+                sides, why = read_record(row, lambda *side: run(live_templates.by_running, *side), lambda *side: run(live_templates.by_running, *side, must=False))
                 host = (urlsplit(str(row.get('url') or '')).hostname or '').lower()
                 meta = {'country': opco, 'tenant': tenant, 'flow': flow, 'family': family_of(flow, opco), 'why': why, 'fingerprint': mark,
-                        'partner': hashlib.sha256(host.encode()).hexdigest()[:12] if host else ''}
+                        'partner': hashlib.sha256(host.encode()).hexdigest()[:12] if host else '', 'found': worth_a_look(row, lambda *side: run(*side, must=False))}
                 if missed:
                     meta['fingerprint'] = ''
                 if counts['checked'] < CHECKS:
@@ -287,23 +341,23 @@ def _queue(db, opcos, again, by):
     for opco in opcos:
         meta = {'again': again, 'by': by, 'asked_at': _now().isoformat() + 'Z', 'version': VERSION}
         if opco not in jobs:
-            db.add(Item(**live_templates.EVERYONE, knowledge_type=RUN, key=opco, source='waiting', value={}, metadata_json=meta))
+            db.add(Item(**live_templates.EVERYONE, knowledge_type=RUN, key=opco, source=WAITING, value={}, metadata_json=meta))
         else:
             row = jobs[opco]
-            db.execute(update(Item).where(Item.id == row.id, Item.source.in_(('done', 'failed', 'stopped'))).values(source='waiting', metadata_json={**row.metadata_json, **meta}),
+            db.execute(update(Item).where(Item.id == row.id, Item.source.in_(('done', 'failed', 'stopped'))).values(source=WAITING, metadata_json={**row.metadata_json, **meta}),
                        execution_options={'synchronize_session': False})
     db.commit()
 
 
 def _open():
     """Jobs that can be taken: waiting, or left behind by an instance that was stopped."""
-    free = or_(Item.source == 'waiting', and_(or_(Item.source.startswith('running'), Item.source == 'stopping'), Item.updated_at < _now() - STALE))
+    free = or_(Item.source.in_(['waiting', *(f'waiting {version}' for version in range(1, VERSION + 1))]), and_(or_(Item.source.startswith('running'), Item.source == 'stopping'), Item.updated_at < _now() - STALE))
     return and_(Item.knowledge_type == RUN, free)
 
 
 def _take(db, row, me):
     """Only one instance gets a job, whoever writes first."""
-    taken = db.execute(update(Item).where(Item.id == row.id, _open()).values(source=f'running {me}', updated_at=_now(), metadata_json={**row.metadata_json, 'started_at': _now().isoformat() + 'Z', 'problem': ''}),
+    taken = db.execute(update(Item).where(Item.id == row.id, _open()).values(source=f'running {me}', updated_at=_now(), metadata_json={**row.metadata_json, 'started_at': _now().isoformat() + 'Z', 'problem': '', 'version': VERSION}),
                        execution_options={'synchronize_session': False}).rowcount == 1
     db.commit()
     return taken
@@ -346,7 +400,7 @@ def _country(db, row, me):
         with quietly():
             learn_country(opco, db, bool(row.metadata_json.get('again')), progress)
     except Leaving:
-        _finish(db, row, me, 'waiting')
+        _finish(db, row, me, WAITING)
         return
     except Stopped:
         # What was read stays; it is not read again next time.
@@ -373,9 +427,9 @@ def _want_library(db):
     """Something changed, so the patterns and the model have to be rebuilt once the countries are done."""
     row = _jobs(db).get(LIBRARY)
     if row is None:
-        db.add(Item(**live_templates.EVERYONE, knowledge_type=RUN, key=LIBRARY, source='waiting', value={}, metadata_json={}))
+        db.add(Item(**live_templates.EVERYONE, knowledge_type=RUN, key=LIBRARY, source=WAITING, value={}, metadata_json={}))
     else:
-        db.execute(update(Item).where(Item.id == row.id).values(source='waiting', updated_at=_now()), execution_options={'synchronize_session': False})
+        db.execute(update(Item).where(Item.id == row.id).values(source=WAITING, updated_at=_now()), execution_options={'synchronize_session': False})
     db.commit()
 
 
@@ -438,6 +492,7 @@ def begin():
 def close(wait=8):
     """Hand the jobs of this instance back, so that another one goes on at once."""
     _closing.set()
+    _listening.clear()
     if _worker.acquire(timeout=wait):
         _worker.release()
 
@@ -455,7 +510,7 @@ def start(db, opcos=(), again=False, by=''):
 
 def stop(db):
     """Stop after the current page. What was read is kept."""
-    db.execute(update(Item).where(Item.knowledge_type == RUN, Item.key != LIBRARY, Item.source == 'waiting').values(source='stopped'), execution_options={'synchronize_session': False})
+    db.execute(update(Item).where(Item.knowledge_type == RUN, Item.key != LIBRARY, Item.source.startswith('waiting')).values(source='stopped'), execution_options={'synchronize_session': False})
     db.execute(update(Item).where(Item.knowledge_type == RUN, Item.key != LIBRARY, Item.source.startswith('running')).values(source='stopping'), execution_options={'synchronize_session': False})
     db.commit()
     return status(db)
@@ -464,6 +519,11 @@ def stop(db):
 def _skipped(reason, count, examples):
     examples = [examples] if isinstance(examples, str) else examples
     return {'reason': reason, 'count': count, 'example': (examples or [''])[0], 'examples': examples, 'unread': reason.startswith(UNREAD)}
+
+
+def busy(db):
+    """Is a run going on, or waiting to?"""
+    return db.scalar(select(Item.id).where(Item.knowledge_type == RUN, or_(*(Item.source.startswith(state) for state in BUSY))).limit(1)) is not None
 
 
 def status(db):
@@ -475,7 +535,7 @@ def status(db):
         listed.append({'opco': opco, 'name': countries.name(opco), 'state': row.source.split(' ')[0] if row else 'never', 'problem': meta.get('problem') or '',
                        **{k: value.get(k, 0) for k in ('total', 'read', 'learned', 'changed', 'removed', 'checked', 'different')},
                        'skipped': [_skipped(reason, count, (value.get('examples') or {}).get(reason) or []) for reason, count in value.get('skipped') or []],
-                       'started_at': meta.get('started_at'), 'finished_at': meta.get('finished_at')})
+                       'started_at': meta.get('started_at'), 'finished_at': meta.get('finished_at'), 'before': bool(row) and meta.get('version', 1) < VERSION})
     library = jobs.get(LIBRARY)
     hours = config.learning_hours()
     return {'running': any(c['state'] in BUSY for c in listed) or bool(library and library.source.startswith(BUSY)), 'countries': listed, 'every_hours': hours,
@@ -492,6 +552,74 @@ def due(db):
             and (jobs[opco].updated_at < late or jobs[opco].metadata_json.get('version', 1) < VERSION)]
 
 
+def learn_saved(db, opco, record):
+    """A template that was just saved is known at once. The model gets it soon: see _behind."""
+    flow, tenant = str(record.get('flowName') or '').strip(), str(record.get('tenantId') or opco)
+    if not flow:
+        return
+    sides, why = read_record(record)
+    host = (urlsplit(str(record.get('url') or '')).hostname or '').lower()
+    # Without a fingerprint, the next reading of the country looks at it again, with the renderer. `noticed` says that nothing is new until then.
+    meta = {'country': opco, 'tenant': tenant, 'flow': flow, 'family': family_of(flow, opco), 'why': why, 'fingerprint': '', 'noticed': fingerprint(record),
+            'partner': hashlib.sha256(host.encode()).hexdigest()[:12] if host else '', 'found': worth_a_look(record)}
+    key = f'{opco}/{tenant}/{flow}'[:500]
+    changed = db.execute(update(Item).where(Item.knowledge_type == live_templates.TEMPLATE, Item.key == key).values(value={'sides': sides}, metadata_json=meta), execution_options={'synchronize_session': False}).rowcount
+    if not changed:
+        db.add(Item(**live_templates.EVERYONE, knowledge_type=live_templates.TEMPLATE, key=key, source='sculpt', value={'sides': sides}, metadata_json=meta))
+    db.commit()
+
+
+def learn_seen(db, opco, record):
+    """Learn from a template that was read for a person, when it is new or another one than before. Says whether it was."""
+    flow, tenant = str(record.get('flowName') or '').strip(), str(record.get('tenantId') or opco)
+    if not flow or not any(fields[0] in record for fields in sculpt.SIDES.values()):
+        return False  # Only a summary of it.
+    known = db.scalar(select(Item.metadata_json).where(Item.knowledge_type == live_templates.TEMPLATE, Item.key == f'{opco}/{tenant}/{flow}'[:500]).order_by(Item.id).limit(1))
+    if known and fingerprint(record) in (known.get('fingerprint'), known.get('noticed')):
+        return False
+    learn_saved(db, opco, record)
+    activity.step('learning.seen', f"Learned from {flow} in {countries.name(opco)}, which is {'other than before' if known else 'new'}")
+    return True
+
+
+def noticed(opco, rows):
+    """Templates that were just read for a person. They are looked at in the background, so nobody waits for it."""
+    if not _listening.is_set():
+        return
+    try:
+        for row in rows:
+            _heard.put_nowait((opco, row))
+    except queue.Full:
+        pass  # The next reading of the country has them.
+
+
+def _listen():
+    from app.database.session import SessionLocal
+    while _listening.is_set():
+        try:
+            opco, record = _heard.get(timeout=2)
+        except queue.Empty:
+            continue
+        try:
+            with SessionLocal() as db:
+                learn_seen(db, opco, record)
+        except Exception as exc:
+            exception_event('app.biller_ai.learning.listen', exc, handled=True)
+        time.sleep(.02)  # Requests go first.
+
+
+def _behind(db):
+    """Was a template saved or seen after the model was built? Then the model is built again, once things have settled."""
+    newest = db.scalar(select(func.max(Item.updated_at)).where(Item.knowledge_type == live_templates.TEMPLATE))
+    built = db.scalar(select(func.max(Item.updated_at)).where(Item.knowledge_type == live_templates.MODEL))
+    if newest is None or built is not None and newest <= built or busy(db):
+        return False
+    failed = db.scalar(select(Item.updated_at).where(Item.knowledge_type == RUN, Item.key == LIBRARY, Item.source == 'failed').limit(1))
+    if failed and failed > _now() - LATEST:
+        return False
+    return newest < _now() - SETTLED or built is not None and built < _now() - LATEST
+
+
 def resume(db):
     """Go on with jobs that nobody works on: those of an instance that was stopped."""
     if db.scalar(select(Item.id).where(_open()).limit(1)):
@@ -506,14 +634,32 @@ def look():
             waiting = due(db)
             if waiting:
                 _queue(db, waiting, False, 'schedule')
+            elif live_templates.outdated(db) or _behind(db):
+                _want_library(db)  # A new version matches differently, and what was read is enough to build its model. Or something new was learned in between.
             resume(db)
     except SQLAlchemyError as exc:
         exception_event('app.biller_ai.learning.look', exc, handled=True)
 
 
+def renew():
+    """A new version matches differently, and what was read is enough to build its model. So it need not wait for the next run."""
+    from app.database.session import SessionLocal
+    try:
+        with SessionLocal() as db:
+            if live_templates.outdated(db):
+                _want_library(db)
+                begin()
+    except SQLAlchemyError as exc:
+        exception_event('app.biller_ai.learning.renew', exc, handled=True)
+
+
 async def keep_learning():
     """For as long as the service runs."""
     _closing.clear()
+    if not _listening.is_set():
+        _listening.set()
+        threading.Thread(target=_listen, name='learning-listen', daemon=True).start()
+    await asyncio.to_thread(renew)
     while True:
         await asyncio.sleep(LOOK_EVERY)
         await asyncio.to_thread(look)

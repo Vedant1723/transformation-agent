@@ -2,9 +2,10 @@
 
 Double-click `start-app.cmd`. It starts the renderer, backend and UI, then opens the browser. Close it with Ctrl+C.
 
-The UI must be in `transformation-agent-ui`, inside this project or beside it.
+The UI must be in `biller-ai-ui` (or `transformation-agent-ui`), inside this project or beside it.
 
-Needs Python 3.13, Node 22.12 or later (Node 22.13.1 with npm 10.9.2 works), and Java 8 or newer. The first start downloads packages.
+Needs Python 3.13, Java 8 or newer, and Node: 22.22.3 or later for the UI on the latest Angular, 22.12 or later (such as 22.13.1 with npm 10.9.2) for
+its branch whose name ends with `node-22-13`. The first start downloads packages.
 
 By default templates run in `renderer/`, a small local FreeMarker server that uses the same request format as Sculpt. It is not Sculpt, so
 confirm with the real server before relying on a result. To use your own systems instead, create `runtime-private/settings.env` with one

@@ -10,6 +10,7 @@ from app.biller_ai.client import NotFound, call
 from app.control_room.postgres_repository import PostgresControlRoomRepository
 from app.control_room.service import ControlRoomService
 from app.core import activity
+from app.core.observability import exception_event
 
 AGENTS = {'biller': 'Biller agent', 'route': 'Route agent', 'passthrough': 'Pass-through agent', 'template': 'Sculpt agent'}
 NOUN = {'biller': 'biller', 'route': 'route', 'passthrough': 'pass-through', 'template': 'template'}
@@ -45,8 +46,9 @@ def search_templates(opco, query, page=0, size=10):
     except NotFound:
         data = {}
     page_of = data if isinstance(data, dict) else {}
-    rows = page_of['content'] if isinstance(page_of.get('content'), list) else records.rows(data)
-    items = [sculpt.summary_of(row) for row in rows if isinstance(row, dict)]
+    rows = [row for row in (page_of['content'] if isinstance(page_of.get('content'), list) else records.rows(data)) if isinstance(row, dict)]
+    _notice(opco, rows)
+    items = [sculpt.summary_of(row) for row in rows]
     return {'items': items, 'total': int(page_of.get('totalElements') or len(items)), 'page': int(page_of.get('number') or page),
             'pages': int(page_of.get('totalPages') or 1), 'last': bool(page_of.get('last', True)), 'query': query}
 
@@ -74,7 +76,15 @@ def fetch(kind, opco, params):
         raise HTTPException(502, f'The {countries.name(opco)} API answered, but not with a {NOUN[kind]}.')
     if found is None:
         raise missing(kind, ident, opco, params.get('tenantId', ''))
+    if kind == 'template':
+        _notice(opco, [found])
     return found
+
+
+def _notice(opco, rows):
+    """What is read for a person is learned from as well."""
+    from app.biller_ai import learning
+    learning.noticed(opco, rows)
 
 
 def trace(opco, code):
@@ -115,7 +125,7 @@ def trace(opco, code):
 
 def blank(kind, opco, values):
     """A complete new record from the few values a person has to give."""
-    ident = values.get(KEY[kind]) or values.get('name') or ''
+    ident = values.get(KEY[kind]) or ''
     if kind == 'route':
         prefix = config.route_prefix()
         return {'routeId': ident, 'uri': '', 'active': True, 'serviceNames': ['Archway'], 'order': 0,
@@ -273,6 +283,7 @@ def apply(request, user, db, auuid):
             sent = body
         ids = {'id': live.get('id') or params.get('id'), 'code': params.get('id')}
     else:
+        body = _uncovered(kind, body, getattr(request, 'keys', None), getattr(request, 'source', None))
         wrong = problems_in(kind, body, opco)
         if any(value == records.HIDDEN for _, value in records.leaves(body)):
             wrong.append('Replace the hidden values.')
@@ -310,10 +321,43 @@ def apply(request, user, db, auuid):
         note = f'The API accepted this, but the record could not be read back: {exc.detail}'
         if kind == 'biller' and body.get('sendForApproval') or exc.status_code == 404:
             note += ' It may be waiting for approval.'
+    _learn(kind, opco, saved or body, user, db)
     activity.step('esb.saved', f'{auuid}: {done.lower()} {label}' + (f', with {len(unsaved)} values not confirmed' if unsaved else ''))
     _audit(request, user, db, auuid, live, body, f'{done} {label}', True, unsaved)
     return {'kind': 'saved', 'agent': kind, 'opco': opco, 'params': params, 'record': records.hide(saved) if saved else None, 'unsaved': unsaved, 'note': note,
             'reply': f'{done} {label}.' + (f' {note}' if note else ' I read it back and everything was saved.')}
+
+
+def _uncovered(kind, body, *origins):
+    """A copy with its hidden values, from the records it was made of. What none of them has stays hidden."""
+    for origin in origins:
+        if origin is None or not any(value == records.HIDDEN for _, value in records.leaves(body)):
+            continue
+        there = dict(records.leaves(fetch(kind, origin.opco, {'id': origin.id, 'tenantId': origin.tenantId})))
+        for path, value in records.leaves(body):
+            if value == records.HIDDEN and there.get(path) not in (None, '', records.HIDDEN):
+                body = records.put(body, path, there[path])
+    return body
+
+
+def _learn(kind, opco, record, user, db):
+    """A saved template was looked at by a person, so how it maps is remembered at once. Saving never fails because of it."""
+    if kind != 'template':
+        from app.biller_ai import finder
+        try:
+            finder.note(db, kind, opco, record)
+        except Exception as exc:
+            exception_event('app.biller_ai.service.note', exc, handled=True)
+            db.rollback()
+        return
+    from app.biller_ai import learning
+    from app.services import template_work
+    try:
+        learning.learn_saved(db, opco, record)
+        template_work.remember_record(record, user, db)
+    except Exception as exc:
+        exception_event('app.biller_ai.service.learn', exc, handled=True)
+        db.rollback()
 
 
 def _audit(request, user, db, auuid, live, body, summary, success, unsaved=()):

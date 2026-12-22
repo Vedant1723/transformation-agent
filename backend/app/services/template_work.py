@@ -1,0 +1,629 @@
+"""A template as a person works on it: a table with the live output beside it, changes by picking or in plain words, and new ones from a paste.
+
+The template text is the only state. Every answer has the text, the table that was read from it, and what it writes for the sample.
+"""
+import difflib
+import json
+import re
+from datetime import datetime, timezone
+
+from fastapi import HTTPException
+from lxml import etree
+
+from app.biller_ai import records, sculpt, service
+from app.core import activity
+from app.core.observability import exception_event, traced
+from app.core.parallel import together
+from app.knowledge.models import KnowledgeType
+from app.knowledge.postgres_repository import PostgresKnowledgeRepository
+from app.knowledge.service import KnowledgeService
+from app.schemas.transformations import TransformationChatRequest
+from app.services import live_templates, naming, presets, template_review, transformations
+from app.transformations import contracts, conversions, matching, roles, template_words
+from app.transformations.meaning import kind_of, words
+from app.transformations.template_corrections import correct_bare_references
+from app.transformations.template_edit import Cannot, Editor, parts_of, shown_checks
+from app.transformations.template_outline import describe, moment_of
+from app.transformations.template_reader import PLAIN_TEXT, Unreadable, fields_in
+from app.transformations.workbench import leaves, normalize, path_name
+
+CODE_ONLY = 'This template can only be changed in the code'
+
+
+# ------------------------------------------------------------------ samples
+
+def _named(text, fmt):
+    """{name: value} of a sample; nothing when it cannot be read."""
+    if not text or not str(text).strip():
+        return {}
+    try:
+        return {path_name(path): value for path, value in leaves(normalize(text, 'XML' if str(text).lstrip().startswith('<') else fmt)) if path}
+    except (ValueError, TypeError, KeyError, RecursionError, etree.XMLSyntaxError):
+        return {}
+
+
+def _given(part):
+    """Every field the template can read, with its sample value."""
+    found = _named(part.source, part.source_format)
+    if part.direction == 'REQUEST':
+        found |= {path_name(path): value for path, value in leaves({k: v for k, v in (('headers', part.headers), ('addProps', part.properties)) if v}) if path}
+    return found
+
+
+def _editor(part, given=None):
+    return Editor(part.template, part.direction, part.source_format, part.target_format, _given(part) if given is None else given, _named(part.target, part.target_format))
+
+
+# ------------------------------------------------------------------ the table
+
+def run(part):
+    """What the template writes for its sample. A missing sample is made first, and stays with the part."""
+    side = part.direction.lower()
+    source = sculpt.wrap(part.source, part.headers, part.properties, part.source_format) if side == 'request' and part.source.strip() else part.source
+    found = sculpt.test_side({'side': side, 'template': part.template, 'source': source, 'expected': '', 'sourceFormat': part.source_format, 'targetFormat': part.target_format, 'type': sculpt.kind_of(part.source_format, part.target_format)})
+    made = not part.source.strip() and bool(found['input'])
+    if made:
+        body, headers, properties = sculpt.unwrap(found['input']) if side == 'request' else (found['input'], {}, {})
+        part = part.model_copy(update={'source': body, 'headers': headers, 'properties': properties})
+    return part, {'status': found['status'], 'error': found['error'], 'output': found['output'], 'note': '' if found['status'] == 'passed' else found['note'], 'made': made}
+
+
+def view(part, said=(), outlined=None):
+    """The part as the page shows it."""
+    # $body.x without braces is printed as text by FreeMarker, so it is completed, and the page says so.
+    whole, completed = correct_bare_references(part.template)
+    part, test = run(part.model_copy(update={'template': whole}))
+    given, wanted = _given(part), _named(part.target, part.target_format)
+    try:
+        written = {name: text for name, (_, text) in fields_in(test['output'], part.target_format)[1].items()} if test['output'].strip() else {}
+    except (Unreadable, etree.XMLSyntaxError):
+        written = {}
+    rows, checks, problem = [], [], ''
+    try:
+        editor = _editor(part, given)
+        rows = describe(editor.now, editor.own_name)
+        checks = shown_checks(editor)
+        template = editor.template
+    except Unreadable as exc:
+        problem, template = f'{CODE_ONLY}: {exc}.', part.template
+        if str(exc) == PLAIN_TEXT and test['output'].strip():
+            # A text message, for example. That it is not JSON is no mistake.
+            problem = 'This template writes plain text. Change it in the code.'
+            test.update(status='passed', error='')
+    bag = None
+    for row in rows:
+        name = row['target_field']
+        row['value'] = _short(written.get(name))
+        row['sample'] = _short(wanted.get(name))
+        row['same'] = _same(written.get(name), wanted.get(name)) if part.direction == 'REQUEST' else None
+        row['input'] = _short(given.get(row['source_field']))
+        if row.get('rule'):
+            row['rule_text'] = matching.in_words(row['rule'])
+        note = part.notes.get(name)
+        if note:
+            # What generation said still holds while the field is filled the same way.
+            row.update({k: v for k, v in note.items() if k in ('confidence', 'reason', 'check', 'suggestions') and note.get('as') in (None, row['source_field'] or row['kind'])})
+        if row['kind'] == 'field' and given and row['source_field'] not in given and not any(n.startswith(row['source_field'] + '.') for n in given):
+            row['missing'] = True  # The sample has no such field, so the output shows nothing.
+        if row.get('check') and row['kind'] == 'fixed' and (bag := bag if bag is not None else _bag(part)):
+            own = str(matching.leaf(parts_of(name)))
+            # What every biller needs has our own name; anything else keeps the partner's.
+            ours = {'account': 'accountNumber', 'customer name': 'customerName'}.get(roles.role(parts_of(name), wanted.get(name))[0])
+            row['ask'] = f"addProps.{own}" if matching.SECRETS.search(own) else f"{bag}.{ours if ours and f'{bag}.{ours}' not in given else own}"  # Nothing we send is this. It can be asked from the customer, and then it is one more field of our request.
+        if name in wanted or row['kind'] == 'field':
+            row['choices'] = conversions.choices(given.get(row['source_field'], wanted.get(name)), parts_of(name), row.get('format') or '')
+    sent = {row['target_field'] for row in rows}
+    absent = [name for name in wanted if name not in sent and not re.search(r'\.[1-9]\d*(\.|$)', name)] if rows and wanted else []
+    used = {}
+    for row in rows:
+        for name in [row['source_field'], *(row.get('reads') or [])]:
+            used[name] = used.get(name, 0) + 1
+    sources = [{'name': name, 'value': _short(value), 'used': used.get(name, 0)} for name, value in given.items() if not re.search(r'\.[1-9]\d*(\.|$)', name)]
+    return {**part.model_dump(exclude={'notes'}), 'template': template, 'rows': rows, 'checks': checks, 'sources': sources, 'test': test, 'unreadable': problem, 'completed': len(completed), 'said': list(said), 'not_sent': absent,
+            'to_check': sum(bool(row.get('check')) for row in rows), 'notes': {name: note for name, note in part.notes.items() if name in sent}}
+
+
+def _bag(part):
+    """Where our own request keeps what a partner needs besides the usual fields: orderDetails or customerParameters. '' when it has no such place."""
+    if part.direction != 'REQUEST' or part.source_format != 'JSON':
+        return ''
+    contract = contracts.classify(part.source, 'JSON')
+    return contract['bag']['path'] or contract['bag']['name'] if contract['bag'] else ''
+
+
+def _same(value, sample):
+    """Does the output have what the partner's sample has?"""
+    if value is None or sample in (None, ''):
+        return None
+    a, b = str(value), str(sample).lower() if isinstance(sample, bool) else str(sample)
+    try:
+        return a == b or float(a) == float(b)
+    except ValueError:
+        return a == b
+
+
+SAID = {'Context-aware field match': 'Same name', 'Common billing term for the same thing': 'Means the same', 'Matched by the model from approved mappings and live templates': 'Learned from live templates and approvals',
+        'Confirmed mapping from feedback': 'You approved this before', 'Mapping from a similar approved scenario': 'As in a transformation you approved', 'Used in a live template': 'As in a live template', 'Fixed value': 'Fixed value',
+        'No unambiguous field match': 'Nothing fits clearly', 'Explicit business conditions': 'Your rule', 'Explicit mapping': 'Your choice'}
+
+
+def _short(value):
+    if value is None:
+        return None
+    text = str(value).lower() if isinstance(value, bool) else str(value)
+    return text if len(text) <= 160 else text[:157] + '…'
+
+
+@traced('app.services.template_work.open_part', level=20)
+def open_part(part):
+    result = view(part)
+    activity.step('template.opened', f"Opened a {part.direction.lower()} template: {len(result['rows'])} fields, " + (f"test {result['test']['status']}" if not result['unreadable'] else 'code only'))
+    return result
+
+
+@traced('app.services.template_work.change', level=20)
+def change(request, db=None):
+    """Apply changes and show the result. A question comes back when a sentence can mean several fields."""
+    part, asked = request.part, list(request.changes)
+    given = _given(part)
+    if not given and part.template.strip():
+        part, _ = run(part)  # The fields to choose from come from a sample, so make one first.
+        given = _given(part)
+    for i, item in enumerate(asked):
+        if item.get('ask'):
+            part, asked[i] = _ask(part, item)
+            given = _given(part)
+    try:
+        editor = _editor(part, given)
+    except Unreadable as exc:
+        raise HTTPException(422, f'{CODE_ONLY}: {exc}.') from exc
+    if request.text.strip():
+        rows = describe(editor.now, editor.own_name)
+        targets = {row['target_field']: _named(part.target, part.target_format).get(row['target_field']) for row in rows}
+        try:
+            asked += template_words.understand(request.text, targets, given, rows)
+        except template_words.Question as exc:
+            return {'question': {'text': exc.text, 'options': exc.options, 'sentence': exc.sentence}}
+        except template_words.NotUnderstood as exc:
+            raise HTTPException(422, 'I did not understand that. You can say for example: ' + '; '.join(template_words.EXAMPLES[:5]) + '.') from exc
+    found = {}
+    try:
+        for item in asked:
+            if item.get('add') and 'source' not in item:
+                item = {**item, 'source': _filled(editor, item['add'], found, db)}
+            if item.get('source') == '@now' and item.get('target'):
+                item = {**item, 'source': '@now:' + _moment(editor, item['target'])}
+            editor.apply(item)
+    except (Cannot, Unreadable) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except (KeyError, TypeError, IndexError, AttributeError) as exc:
+        exception_event('app.services.template_work.change', exc, handled=True)
+        raise HTTPException(422, 'This change is not complete. It needs a field of the output and what to do with it.') from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    # A field that a person changed is decided: what generation thought about it no longer matters.
+    decided = {item.get('target') or item.get('add') for item in asked}
+    notes = {**{name: note for name, note in part.notes.items() if name not in decided}, **found}
+    result = view(part.model_copy(update={'template': editor.template, 'notes': notes}), editor.said)
+    activity.step('template.changed', '; '.join(editor.said)[:500] or 'Nothing changed')
+    return result
+
+
+def _ask(part, item):
+    """One more field in our own request, for something only the customer knows, and the output that takes it."""
+    bag, _, name = str(item['ask']).rpartition('.')
+    if bag == 'addProps' and re.fullmatch(r'[\w\-]{1,80}', name):
+        # A secret belongs in the additional properties of the call, never in the template.
+        value = _named(part.target, part.target_format).get(item['target'])
+        return part.model_copy(update={'properties': {**part.properties, name: '' if value is None else value}}), {'target': item['target'], 'source': f'addProps.{name}'}
+    if part.source_format != 'JSON' or not bag or not re.fullmatch(r'[\w\-]{1,80}', name):
+        raise HTTPException(422, 'A new field of our request needs a place and a name, such as orderDetails.packageId.')
+    sample = _named(part.target, part.target_format).get(item['target'])
+    try:
+        source, *_, where = contracts.append(part.source, 'JSON', {name: '' if sample is None else sample}, bag.rpartition('.')[2])
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return part.model_copy(update={'source': source}), {'target': item['target'], 'source': f'{where}.{name}'}
+
+
+def _filled(editor, name, notes, db):
+    """What fills a new field, as generation would decide it. Without anything that fits, it holds what the partner's sample has."""
+    pool = {field: (parts_of(field), value) for field, value in editor.given.items()}
+    path, value = parts_of(name), next((v for n, v in editor.wanted.items() if n == name or n.endswith('.' + name)), '')
+    model = live_templates.base_model(db) if db is not None else None
+    source, confidence, reason = matching.find(path, value, pool, matching.Samples(pool), model, editor.direction)
+    if source:
+        notes[name] = {'confidence': confidence, 'reason': SAID.get(reason, reason), 'check': confidence < .85}
+        return source
+    fixed, why, certain = matching.without_source(path, value, editor.direction)
+    if fixed in ('@now', '@new'):
+        notes[name] = {'confidence': .8, 'reason': why, 'check': not certain}
+        return '@now' if fixed == '@now' else '@now:epoch milliseconds'
+    if not certain:
+        notes[name] = {'confidence': 0, 'reason': 'Our request has nothing like it' if editor.direction == 'REQUEST' else 'The reply has nothing like it', 'check': True, 'suggestions': matching.suggestions(path, value, pool)}
+    return '=' + ('' if value is None else str(value).lower() if isinstance(value, bool) else str(value))
+
+
+def _moment(editor, target):
+    """The date pattern a field has now, for a value that becomes the time of sending."""
+    row = editor.row(target)
+    sample = editor.wanted.get(row.target)
+    if sample not in (None, ''):
+        return conversions.pattern_of(sample, parts_of(target))
+    if (row.format or '').startswith('date:'):
+        return row.format.partition('>')[2]
+    code = row.marks[0][1][2] if row.marks and row.marks[0][1] else ''
+    return moment_of(code) or 'yyyy-MM-dd HH:mm:ss'
+
+
+# ------------------------------------------------------------------ a new one from samples
+
+# What our own bag of extra fields is called for the partner's own names: its account number may be a meter or a student number.
+def _fill_bag(source, target, target_format, db, user):
+    """Our contract keeps what the customer typed in orderDetails or customerParameters. When it is empty, the field that live templates use there is added.
+
+    Returns (source, the added names with the bag in front)."""
+    contract = contracts.classify(source, 'JSON')
+    if contract['kind'] == 'other' or not contract['bag'] or not isinstance(source, dict):
+        return source, []
+    path, bag = contracts.find_bag(source, contract['bag']['name'])
+    if path is None or bag:
+        return source, []
+    learned = [name for preset in live_templates.presets(db, contract['kind']) for name in preset['fields']]
+    known = dict.fromkeys([*learned, 'accountNumber', *(('customerName',) if contract['kind'] == 'payment' else ())])
+    have = {path_name(p): (p, v) for p, v in leaves(source)}
+    extra = {f'{contract["bag"]["name"]}.{field}': field for field in known}
+    pool = {**have, **{name: ((*path, field), '') for name, field in extra.items() if name not in have}}
+    added, model, nothing = {}, live_templates.base_model(db), matching.Samples({})
+    wanted = {name: (path, value) for path, value in leaves(normalize(target, target_format)) if path for name in [path_name(path)]}
+    # Everything we could send together: what we send already comes first only when it fits better.
+    found = {name: matching.find(path, '', pool, nothing, model, 'REQUEST') for name, (path, _) in wanted.items()}
+    roles.complete(found, wanted, pool, {name for name, (path, value) in wanted.items() if not found[name][0] and matching.without_source(path, value, 'REQUEST')[0]})
+    for source_name, confidence, _ in found.values():
+        if source_name in extra and source_name not in have and confidence >= .75:
+            added.setdefault(extra[source_name], contracts.example(extra[source_name]))
+    if not added:
+        return source, []
+    text, names, _, where = contracts.append(json.dumps(source), 'JSON', added, contract['bag']['name'])
+    return json.loads(text), [f'{where}.{name}' for name in names]
+
+
+def _realistic(ours, target, target_format, mappings):
+    """Our sample with the partner's own values in it, written our way. Then what comes out can be compared with the partner's sample."""
+    wanted = {path_name(p): (p, v) for p, v in leaves(normalize(target, target_format)) if p}
+    sample, seen = json.loads(json.dumps(ours)), set()
+    for row in mappings:
+        source, (path, value) = row['source_field'], wanted.get(row['target_field'], ((), None))
+        if not source or source[0] in '@=' or source in seen or source.startswith('header'):
+            continue
+        node, parts = sample, parts_of(source)
+        try:
+            for part in parts[:-1]:
+                node = node[part]
+            old = node[parts[-1]]
+        except (KeyError, IndexError, TypeError):
+            continue
+        conversion = row.get('format') or ''
+        if conversion.startswith(('times:', 'minor:')):
+            try:
+                value = float(value) / (float(conversion[6:]) if conversion[0] == 't' else 100)
+            except (TypeError, ValueError):
+                continue
+        new = conversions.back(value, old, path, parts)
+        if new is not None and not isinstance(old, (dict, list)):
+            node[parts[-1]] = new
+            seen.add(source)
+    return sample
+
+
+def _format(text):
+    start = text.lstrip()[:1]
+    return 'XML' if start == '<' else 'JSON' if start in ('{', '[') else 'ISO'
+
+
+def _side(direction, ours, partner, request, user, db):
+    """Generate one side: (its Part, what else there is to say about it)."""
+    from app.schemas.workbench import Part
+    sent = direction == 'REQUEST'
+    added = []
+    partner_format, own_format = _format(partner), 'XML' if isinstance(ours, str) and ours.lstrip().startswith('<') else 'JSON'
+    if sent and isinstance(ours, dict):
+        ours, added = _fill_bag(ours, partner, partner_format, db, user)
+    source, target = ((own_format, ours), (partner_format, partner)) if sent else ((partner_format, partner), (own_format, ours))
+    context = TransformationChatRequest(direction=direction, use_learned=request.learn, source={'format': source[0], 'payload': source[1]}, target={'format': target[0], 'payload': target[1]},
+                                        mappings=request.mappings.get(direction.lower()) or {})
+    _, data = transformations.compose(context, user, db)
+    if sent and isinstance(ours, dict) and not request.ours.get('request'):
+        sample = _realistic(ours, partner, partner_format, data['mappings'])
+        if sample != ours:
+            # Generated once more, because the conversions follow from the samples. What was decided stays: values we wrote ourselves prove nothing.
+            ruled = {rule['target'] for rule in data['conditions']}
+            decided = {row['target_field']: row['source_field'] for row in data['mappings'] if row['target_field'] not in ruled}
+            again = context.model_copy(update={'source': context.source.model_copy(update={'payload': sample}), 'mappings': {**decided, **context.mappings}, 'conditions': data['conditions'], 'use_learned': False})
+            data = {**data, 'template': transformations.compose(again, user, db)[1]['template']}
+            context = again
+    if not sent:
+        # What the partner does not send is empty. The made-up values of our own sample must never reach a customer.
+        samples = _named(json.dumps(ours) if not isinstance(ours, str) else ours, own_format)
+        controlled = {rule['target'] for rule in data['conditions']}
+        empty = {row['target_field']: '=' for row in data['mappings'] if not row['source_field'] and not row.get('fixed') and row['target_field'] not in controlled and samples.get(row['target_field']) not in ('', None)}
+        if empty:
+            decided = {row['target_field']: row['source_field'] for row in data['mappings'] if row['source_field']}
+            again = context.model_copy(update={'mappings': {**decided, **empty}, 'conditions': data['conditions'], 'use_learned': False})
+            data = {**data, 'template': transformations.compose(again, user, db)[1]['template'],
+                    'mappings': [{**row, 'reason': 'The partner sends nothing like it, so it is empty'} if row['target_field'] in empty else row for row in data['mappings']]}
+    notes = {}
+    for row in data['mappings']:
+        reason = ('Our request has nothing like it' if sent else 'The reply has nothing like it') if row['reason'] == matching.NOTHING else SAID.get(row['reason'], row['reason'])
+        note = {'confidence': row['confidence'], 'reason': reason, 'check': bool(row.get('check')), **({'suggestions': row['suggestions']} if row.get('suggestions') else {})}
+        if row['source_field'] in added and not row.get('check'):
+            note.update(reason=f"{row['source_field']} was added to our request, because this partner needs it")
+        notes[row['target_field']] = note
+    text = lambda value: value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
+    part = Part(direction=direction, source_format=source[0], target_format=target[0], template=data['template'], source=text(context.source.payload), target=text(context.target.payload), notes=notes)
+    return part, {'added': added, 'live_template': data.get('live_template'), 'learned': data['learned_match'], 'warnings': [w for w in data['warnings'] if 'no source mapping' not in w]}
+
+
+def opened(found):
+    """A pasted template or a whole Sculpt record, ready to work on."""
+    from app.schemas.workbench import Part
+    if found['kind'] == 'template':
+        part = Part(**{k: found[k] for k in ('direction', 'source_format', 'target_format', 'template')})
+        return {'kind': 'opened', 'sides': {part.direction.lower(): view(part)}, 'name': '', 'url': '', 'method': '', 'headers': {}}
+    record = found['record']
+    return {'kind': 'opened', 'sides': of_record(record), 'name': str(record.get('flowName') or ''), 'url': str(record.get('url') or ''), 'method': str(record.get('httpMethod') or ''), 'headers': {}}
+
+
+def _parts(record):
+    """{side: Part} of a Sculpt template record."""
+    from app.schemas.workbench import Part
+    found = {}
+    for side in sculpt.sides(record):
+        source, headers, properties = sculpt.unwrap(side['source']) if side['side'] == 'request' else (side['source'], {}, {})
+        empty = sculpt._empty(source, side['sourceFormat'])
+        found[side['side']] = Part(direction=side['side'].upper(), source_format=side['sourceFormat'], target_format=side['targetFormat'], template=side['template'],
+                                   source='' if empty else source, headers=headers, properties=properties, target=side['expected'])
+    return found
+
+
+def of_record(record):
+    """Both sides of a Sculpt template record, each as a table with its live output."""
+    return together({side: lambda part=part: view(part) for side, part in _parts(record).items()})
+
+
+def remember_record(record, user, db):
+    for part in _parts(record).values():
+        remember(part, user, db)
+
+
+@traced('app.services.template_work.open_live', level=20)
+def open_live(opco, flow, tenant='', db=None):
+    """A live template by name: its record, both sides ready to work on, and what is worth a look in them."""
+    params = {'id': flow, **({'tenantId': tenant} if tenant else {})}
+    record = service.fetch('template', opco, params)
+    sides = of_record(record)
+    return {'kind': 'live', 'opco': opco, 'params': {**params, 'tenantId': str(record.get('tenantId') or tenant or opco)}, 'record': records.hide(record), 'sides': sides, 'found': _worth(record, sides, db), **_family(record, flow, opco, db),
+            'name': str(record.get('flowName') or flow), 'url': str(record.get('url') or ''), 'method': str(record.get('httpMethod') or '')}
+
+
+def _family(record, flow, opco, db):
+    from app.services import replicate
+    return replicate.family(str(record.get('flowName') or flow), opco, db) if db is not None else {}
+
+
+def _worth(record, sides, db):
+    """What template_review says about this template, with the change that puts it right when there is one: [{'side', 'kind', 'field', 'text', 'fix': {'label', 'changes'}}]."""
+    known, model = (live_templates.common(db), live_templates.base_model(db)) if db is not None else ({}, None)
+    found = []
+    for side, part in _parts(record).items():
+        shown = sides.get(side)
+        if not shown or shown['unreadable']:
+            continue
+        rows, ours = shown['rows'], known.get(part.direction) or {}
+        uses = [row['source_field'] for row in rows if row['kind'] == 'field'] if side == 'request' else [row['target_field'] for row in rows]
+        for one in [*template_review.look(part.direction, part.template, part.target_format, address=str(record.get('url') or ''), headers=record.get('headers')), *template_review.typos(part.direction, uses, known)]:
+            fix, leaf = None, one['field'].split('.')[-1]
+            if one['kind'] == 'always':
+                given = {name: (parts_of(name), value) for name, value in _given(part).items()}
+                tells = matching.indicator(given, model.indicators if model else ())
+                says = [row for row in rows if row['kind'] == 'fixed' and matching.says_outcome(parts_of(row['target_field']), row['source_field'][1:])]
+                if tells and says:
+                    fix = {'label': f"Make it depend on {tells[0].split('.')[-1]}", 'changes': [{'target': row['target_field'], 'rule': matching.outcome(row['target_field'], row['source_field'][1:], tells)} for row in says]}
+            elif one['kind'] == 'typo':
+                fix = {'label': f"Use {one['like']}", 'changes': [{'target': row['target_field'], 'source': one['like']} for row in rows if row['source_field'] == one['field']] if side == 'request' else [{'target': one['field'], 'rename': one['like'].split('.')[-1]}]}
+            elif one['kind'] == 'secret':
+                fix = {'label': f'Pass it as addProps.{leaf}', 'changes': [{'target': one['field'], 'ask': f'addProps.{leaf}'}]}
+            elif one['kind'] == 'bare':
+                fix = {'label': 'Add the braces', 'changes': [], 'complete': True}
+            found.append({'side': side, 'kind': one['kind'], 'field': one['field'], 'text': template_review.said(one, ours), 'fix': fix})
+    return sorted(found, key=lambda one: list(template_review.KINDS).index(one['kind']))
+
+
+def _body(request, live=None):
+    """The record with the templates and samples of these parts in it."""
+    body = {**(live if live is not None else service.blank('template', request.opco, {'flowName': request.name.strip()})), **request.values}
+    for part in request.parts:
+        side = part.direction.lower()
+        text = lambda value: json.dumps(value, ensure_ascii=False) if value else ''
+        fields = sculpt.fields(side, {'template': part.template, 'source': part.source, 'target': part.target, 'headers': text(part.headers), 'properties': text(part.properties), 'sourceFormat': part.source_format, 'targetFormat': part.target_format})
+        if live is not None:
+            template, sample, ideal, kind = sculpt.SIDES[side]
+            same = _parts(live).get(side)
+            if same and same.source == part.source and same.headers == part.headers and same.properties == part.properties or not str(live.get(sample) or '').strip():
+                fields.pop(sample)  # A sample that was only made up for the page is not saved, and one that did not change stays as it is.
+            if not part.target or same and same.target == part.target:
+                fields.pop(ideal)
+            if same and (same.source_format, same.target_format) == (part.source_format, part.target_format):
+                fields.pop(kind)
+        body.update(fields)
+    return body
+
+
+@traced('app.services.template_work.draft', level=20)
+def draft(request, user=None, db=None):
+    """What saving these templates to Sculpt would change. Nothing is sent: /biller-ai/apply does that with the answer."""
+    if not request.params.get('id') and not request.name.strip() and request.partner.strip():
+        everything = presets.all_presets(user, db)
+        api = request.api if request.api in everything else ''
+        request = request.model_copy(update={'name': naming.compose(request.partner, request.opco, api, naming.usual(db, everything).get(api))})
+    if request.params.get('id'):
+        return draft_live(request, service.fetch('template', request.opco, request.params))
+    result = service.draft_create('template', request.opco, _body(request))
+    return {**result, 'name': request.name.strip(), 'lines': _lines({}, result['body'])}
+
+
+def draft_live(request, live):
+    """The same for a template that is live, against what is live now."""
+    parts = [part if request.complete else part.model_copy(update={'template': as_live(part.template, str(live.get(sculpt.SIDES[part.direction.lower()][0]) or ''))}) for part in request.parts]
+    result = service.draft_update('template', request.opco, request.params, records.hide(_body(request.model_copy(update={'parts': parts}), live)))
+    # References without braces that are live like that. They are only completed when a person says so.
+    return {**result, 'bare': sum(len(correct_bare_references(part.template)[1]) for part in parts), 'lines': _lines(live, result['body'])}
+
+
+def _lines(before, after):
+    old, new = ({side: str(record.get(fields[0]) or '') for side, fields in sculpt.SIDES.items()} for record in (before, after))
+    return {side: lines(old[side], new[side]) for side in sculpt.SIDES if old[side] != new[side]}
+
+
+def as_live(template, live):
+    """The template with every line that nobody changed exactly as it is live. The page completes references without braces, and that alone is no change."""
+    whole, completed = correct_bare_references(live)
+    old, full, new = live.splitlines(True), whole.splitlines(True), template.splitlines(True)
+    if not completed or len(old) != len(full):
+        return template
+    return ''.join(line for tag, a, b, c, d in difflib.SequenceMatcher(None, full, new, autojunk=False).get_opcodes() for line in (old[a:b] if tag == 'equal' else new[c:d]))
+
+
+def lines(before, after, around=2):
+    """The changed lines of a text with a little of what is around them: [{'kind': '+', '-', ' ' or '…', 'text'}]."""
+    found = []
+    for tag, a, b, c, d in difflib.SequenceMatcher(None, before.splitlines(), after.splitlines(), autojunk=False).get_opcodes():
+        if tag == 'equal':
+            same = before.splitlines()[a:b]
+            first, last = (same[:around] if found else []), same[-around:]
+            if len(same) > len(first) + len(last):
+                found += [(' ', t) for t in first] + [('…', '')] + [(' ', t) for t in last]
+            else:
+                found += [(' ', t) for t in same]
+        else:
+            found += [('-', t) for t in before.splitlines()[a:b]] + [('+', t) for t in after.splitlines()[c:d]]
+    while found and found[-1][0] == ' ' and sum(kind == ' ' for kind, _ in found[-around - 1:]) > around:
+        found.pop()
+    return [{'kind': kind, 'text': text[:400]} for kind, text in found[:400]]
+
+
+def _or_why(job):
+    """(what the job gives, ''), or (None, why not). A sample that cannot be read is no reason to throw the other side away."""
+    try:
+        return job(), ''
+    except HTTPException as exc:
+        return None, str(exc.detail)
+    except (ValueError, TypeError, KeyError, etree.XMLSyntaxError) as exc:
+        return None, str(exc) or 'This sample could not be read.'
+
+
+@traced('app.services.template_work.build', level=20)
+def build(request, user, db):
+    """From whatever a person has of a partner to tested templates for both sides, with nothing asked that can be worked out."""
+    from app.services.paste import recognise
+    known = {'kind': 'samples', 'request': request.request, 'response': request.response, 'failure': request.failure, 'name': '', 'url': '', 'method': '', 'headers': {}}
+    if request.text.strip():
+        found = recognise(request.text)
+        known = {**known, **{k: v for k, v in found.items() if v}}
+        if found['kind'] in ('template', 'record'):
+            return opened(found)
+        if found['kind'] not in ('samples', 'curl'):
+            return found
+        if found.get('ours') and not request.ours:
+            request = request.model_copy(update={'ours': {'request': found['ours']}})
+    if not known['request'] and not known['response']:
+        raise HTTPException(422, 'I need a sample of what the partner receives or returns: JSON, XML or field=value lines.')
+    everything = presets.all_presets(user, db)
+    preset = everything.get(request.preset)
+    if preset is None:
+        chosen = presets.suggest(' '.join([known['name'], re.sub(r'https?://[^/]+', '', known['url'])]), everything) if known['name'] or known['url'] else None
+        from app.services.field_learning import current_model
+        model = current_model(user.id, db)
+        chosen = chosen or (known['request'] and presets.suggest_by_fields(known['request'], _format(known['request']), everything, model)) or None
+        preset = everything[chosen or _by_reply(known) or 'ProcessTxn']
+    made, problems = {}, {}
+    for side, direction in (('request', 'REQUEST'), ('response', 'RESPONSE')):
+        partner = known[side]
+        if not partner.strip():
+            continue
+        ours = request.ours.get(side) or presets.copy_of(preset, side)
+        made[side], problems[side] = _or_why(lambda: _side(direction, json.loads(ours) if isinstance(ours, str) and not ours.lstrip().startswith('<') else ours, partner, request, user, db))
+    # Everything that has to be run is run at the same time.
+    jobs = {side: lambda part=found[0], more=found[1]: _or_why(lambda: {**view(part), **more}) for side, found in made.items() if found}
+    if known['failure'].strip() and made.get('response'):
+        jobs['failure'] = lambda: _or_why(lambda: run(made['response'][0].model_copy(update={'source': known['failure']}))[1])
+    shown = together(jobs)
+    failed, _ = shown.pop('failure', (None, ''))
+    problems = {side: why for side, why in {**problems, **{side: why for side, (_, why) in shown.items()}}.items() if why}
+    sides = {side: result for side, (result, _) in shown.items() if result}
+    if not sides:
+        raise HTTPException(422, next(iter(problems.values()), 'These samples could not be read.'))
+    if failed and 'response' in sides:
+        _failed(sides['response'], known['failure'], failed)
+    activity.step('workbench.built', 'Built from samples: ' + ', '.join(f"{side} with {len(v['rows'])} fields, {v['to_check']} to check" for side, v in sides.items()))
+    return {'kind': 'built', 'preset': {'id': preset['id'], 'name': preset['name']}, 'sides': sides, 'problems': problems, 'name': known['name'], 'url': known['url'], 'method': known['method'], 'headers': known['headers']}
+
+
+def _failed(side, failure, test):
+    """What the failed reply gave through the same template. When our status says it failed, the rule needs no further look."""
+    side['failure'], side['failure_output'] = failure, test['output'] or test['error']
+    try:
+        said = {name: text for name, (_, text) in fields_in(test['output'], side['target_format'])[1].items()}
+    except (Unreadable, etree.XMLSyntaxError):
+        return
+    for row in side['rows']:
+        if row.get('rule') and row.get('check') and said.get(row['target_field']) == str(row['rule']['else']):
+            row.update(check=False, reason='Checked with the failed sample')
+            side['notes'].get(row['target_field'], {}).update(check=False, reason='Checked with the failed sample')
+    side['to_check'] = sum(bool(row.get('check')) for row in side['rows'])
+
+
+def _by_reply(known):
+    """Which standard API a reply alone belongs to."""
+    if known['request'] or not known['response']:
+        return None
+    names = {w for name in _named(known['response'], _format(known['response'])) for w in words(name.split('.')[-1])}
+    return 'LookupDetails' if names & {'name', 'due', 'outstanding', 'balance'} else 'ProcessTxn'
+
+
+# ------------------------------------------------------------------ approval
+
+@traced('app.services.template_work.approve', level=20)
+def approve(request, user, db):
+    """Remember how these templates map, from the templates themselves. No expected output is needed: the person looked at what they write."""
+    saved = []
+    for part in request.parts:
+        if remember(part, user, db):
+            saved.append(part.direction.lower())
+    return {'saved': saved}
+
+
+def remember(part, user, db):
+    given = _given(part)
+    try:
+        editor = _editor(part, given)
+    except Unreadable:
+        return False
+    rows = describe(editor.now, editor.own_name)
+    mappings = {row['target_field']: row['source_field'] for row in rows if row['kind'] in ('field', 'fixed', 'now', 'text') and row.get('format_label') != 'changed by the template'}
+    conditions = [row['rule'] for row in rows if row.get('rule')]
+    if not any(source and source[0] != '=' for source in mappings.values()) and not conditions:
+        return False
+    names = sorted({row['target_field'] for row in rows})
+    context = transformations.context_of(part.direction, part.source_format, part.target_format, [n for n in given if not n.startswith(('headers.', 'addProps.'))] or [s for s in mappings.values() if s and s[0] not in '=@'], names,
+                                         [n for n in given if n.startswith(('headers.', 'addProps.'))])
+    KnowledgeService(PostgresKnowledgeRepository(db)).learn_from_feedback(
+        KnowledgeType.TRANSFORMATION_PATTERN, context.pop('key'),
+        {'mappings': mappings, 'validations': [], 'conditions': conditions, 'filters': [], 'formats': {row['target_field']: row['format'] for row in rows if row.get('format')}}, user.id,
+        metadata={**context, 'feedback_at': datetime.now(timezone.utc).isoformat(), 'status': 'confirmed', 'from': 'template'})
+    activity.step('learning.saved', f"Remembered how {len(mappings)} fields of a {part.direction.lower()} are filled")
+    return True
+
+
+def kinds(value):
+    return kind_of(value)

@@ -1,0 +1,189 @@
+"""The same template in more countries: what it would be there, as a draft for each. Nothing is saved.
+
+What belongs to the country is changed on the way: its name, currency, dialling code, codes and time (see country_words). The address and the keys
+of the partner are taken from its other templates in that country, when it has any. Where the template is live already, only its texts are replaced.
+What cannot be known is said, so that a person looks at it before saving.
+"""
+import contextvars
+import json
+import re
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit, urlunsplit
+
+from fastapi import HTTPException
+
+from app.biller_ai import countries, records, sculpt, service
+from app.core import activity
+from app.core.observability import exception_event, traced
+from app.services import country_words, live_index, template_work
+
+
+def renamed(flow, one, two):
+    """okra-water-ke-ProcessTxn and OkraWaterKE for Uganda: okra-water-ug-ProcessTxn and OkraWaterUG. A name without a country stays."""
+    if one == two:
+        return flow
+    name, found = countries.name(one).replace(' ', '').lower(), []
+    for i, piece in enumerate(re.findall(r'[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+|[^A-Za-z0-9]+', flow)):
+        if piece.lower() == one.lower():
+            piece = two.upper() if piece.isupper() else two.lower() if piece.islower() else two.capitalize()
+        elif i and piece.lower() == name:  # A name that begins with the country is a brand, such as Kenya Power.
+            new = countries.name(two).replace(' ', '')
+            piece = new.upper() if piece.isupper() else new.lower() if piece.islower() else new
+        found.append(piece)
+    return ''.join(found)
+
+
+def known(flow, opco, db):
+    """What is known without asking anyone: ({country: this template there}, {country: another template of the partner there})."""
+    partner, lives = live_index.of(flow, opco), live_index.entries(db)
+    me = next((live for live in lives if live.opco == opco and live.flow == flow), None)
+    same, others = {}, {}
+    for live in lives:
+        if live.opco == opco or live.off or not live.partner or live.partner != (me.partner if me else partner):
+            continue
+        if live.flow == renamed(flow, opco, live.opco):
+            same[live.opco] = live
+        elif me and live.api == me.api:
+            same.setdefault(live.opco, live)
+        else:
+            others.setdefault(live.opco, live)
+    return same, others
+
+
+def family(flow, opco, db):
+    """For the page of one template: whose it is, and where else it is live. From what is known, without a call."""
+    same, _ = known(flow, opco, db)
+    partner = live_index.of(flow, opco)
+    lives = live_index.partners(db).get(partner, [])
+    return {'also': [{'opco': live.opco, 'flow': live.flow, 'tenant': live.tenant} for _, live in sorted(same.items(), key=lambda pair: countries.name(pair[0]))],
+            'partner': {'id': partner, 'name': live_index.called(lives), 'templates': len(lives)} if len(lives) > 1 else None}
+
+
+def _address(url, near, one, two):
+    """(the partner's address in that country, where it comes from: sibling, changed or same)."""
+    new, changed = country_words.address(url, one, two)
+    if near:
+        there, here = urlsplit(str(near.get('url') or '')), urlsplit(new)
+        if there.scheme and there.netloc:
+            return urlunsplit((there.scheme, there.netloc, *here[2:])), 'sibling'
+    return new, 'changed' if changed else 'same'
+
+
+def _headers(headers, near, one, two):
+    """(headers for that country, the names of those that come from another template there)."""
+    adapted = json.loads(country_words.adapt(json.dumps(headers, ensure_ascii=False), one, two)[0])
+    own = {str(name).lower(): value for name, value in ((near or {}).get('headers') or {}).items() if value not in (None, '')} if isinstance((near or {}).get('headers'), dict) else {}
+    taken = [name for name in adapted if name.lower() in own and own[name.lower()] != adapted[name]]
+    return {name: own[name.lower()] if name in taken else value for name, value in adapted.items()}, taken
+
+
+def _texts(record, one, two, instead):
+    """({field: text for that country}, what was changed, what a person should look at, texts that still speak of the other country). `instead`: texts that a person wrote for it."""
+    texts, seen, doubts, says = {}, Counter(), [], {}
+    for template, sample, ideal, kind in sculpt.SIDES.values():
+        for field in (template, sample, ideal):
+            value = record.get(field)
+            if not value:
+                continue
+            text, found = country_words.adapt(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False), one, two, sample=field != template)
+            texts[field] = text if isinstance(value, str) else json.loads(text)
+            if field == template:
+                seen += found
+                text = texts[field] = country_words.say(text, instead, lambda before, after, count: seen.update({(before, after): count}))
+                doubts += country_words.doubts(text, two) if one != two else []
+                says |= country_words.left(text, one, two) if one != two else {}
+        if record.get(template):
+            texts[kind] = record.get(kind)
+    # What a person wrote is meant like that, even when it names the country.
+    return texts, seen, list(dict.fromkeys(doubts)), {said: new for said, new in says.items() if said not in instead.values()}
+
+
+def _works(before, after, texts):
+    """Does every side still run with what was changed in it? '' or why not. Only sides that were changed are run."""
+    parts, old = template_work._parts(after), template_work._parts(before)
+    for side, part in parts.items():
+        if part.template == old[side].template if side in old else True:
+            continue
+        test = template_work.run(part)[1]
+        if test['status'] == 'failed' and template_work.run(old[side])[1]['status'] != 'failed':
+            return test['error']
+    return ''
+
+
+def _place(to, source, one, same, others):
+    """The template as it would be in one country."""
+    from app.services.template_work import lines
+    two = to.opco
+    live = same.get(two)
+    flow = to.name.strip() or (live.flow if live else renamed(str(source.get('flowName') or ''), one, two))
+    tenant = to.tenant.strip() or (live.tenant if live and flow == live.flow else two if str(source.get('tenantId') or one).upper() == one else str(source.get('tenantId')))
+    found = {'opco': two, 'name': countries.name(two), 'flow': flow, 'tenant': tenant, 'state': 'failed', 'why': '', 'url': '', 'method': '', 'headers': {}, 'comes': {}, 'changed': [], 'doubts': [], 'says': [], 'lines': {}, 'draft': None}
+    try:
+        texts, seen, doubts, says = _texts(source, one, two, to.texts)
+        found.update(changed=[{'before': a, 'after': b, 'count': n} for (a, b), n in seen.items()], doubts=doubts, says=[{'text': said, 'instead': new} for said, new in says.items()][:6])
+        params = {'id': flow, 'tenantId': tenant}
+        try:
+            there = service.fetch('template', two, params)
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            there = None
+        if one == two and there is not None:
+            return {**found, 'state': 'taken', 'why': 'There is a template with this name already. Give this one another name.', 'url': str(source.get('url') or ''), 'method': str(source.get('httpMethod') or 'POST'), 'headers': records.hide(source.get('headers') or {})}
+        if there is not None:
+            # Its address, keys and samples are right for that country already.
+            body = {**there, **{field: text for field, text in texts.items() if field not in {s for _, sample, ideal, _ in sculpt.SIDES.values() for s in (sample, ideal)} or sculpt._empty(sculpt._text(there.get(field)), 'JSON')}}
+            broken = _works(source, {**source, **texts}, texts)
+            draft = service.draft_update('template', two, params, records.hide(body))
+            found['comes'] = {'url': 'live', 'headers': []}
+        else:
+            near = None
+            if two in others:
+                try:
+                    near = service.fetch('template', two, {'id': others[two].flow, 'tenantId': others[two].tenant})
+                except HTTPException:
+                    near = None  # Only a help. Without it, the address of this country is used.
+            url, how = _address(str(source.get('url') or ''), near, one, two)
+            headers, taken = _headers(source.get('headers') if isinstance(source.get('headers'), dict) else {}, near, one, two)
+            body = {**records.unmanaged(source), **texts, 'flowName': flow, 'tenantId': tenant, 'url': url, 'headers': headers}
+            broken = _works(source, body, texts)
+            draft = service.draft_create('template', two, body)
+            draft['source'] = {'opco': one, 'id': str(source.get('flowName') or ''), 'tenantId': str(source.get('tenantId') or one)}
+            if taken:
+                draft['keys'] = {'opco': two, 'id': others[two].flow, 'tenantId': others[two].tenant}
+            found['comes'] = {'url': how, 'headers': taken, 'flow': others[two].flow if near else ''}
+        if broken:
+            return {**found, 'why': f'It would not work there: {broken[:200]}'}
+        old = there if there is not None else source
+        found['lines'] = {side: lines(str(old.get(fields[0]) or ''), str(draft['body'].get(fields[0]) or '')) for side, fields in sculpt.SIDES.items() if str(old.get(fields[0]) or '') != str(draft['body'].get(fields[0]) or '')}
+        found.update(url=str(draft['body'].get('url') or ''), method=str(draft['body'].get('httpMethod') or 'POST'), headers=draft['body'].get('headers') or {})
+        if there is not None and not draft['changes']:
+            return {**found, 'state': 'same', 'why': 'It is the same there already.'}
+        return {**found, 'state': 'new' if there is None else 'there', 'draft': draft}
+    except HTTPException as exc:
+        return {**found, 'why': str(exc.detail)}
+    except Exception as exc:
+        exception_event('app.services.replicate', exc, handled=True)
+        return {**found, 'why': 'It could not be prepared for this country. The log says why.'}
+
+
+@traced('app.services.replicate.replicate', level=20)
+def replicate(request, db):
+    """Without countries: where it makes sense, from what is known already. With them: a draft for each."""
+    flow = request.params.get('id', '')
+    same, others = known(flow, request.opco, db)
+    answer = {'there': sorted(same), 'near': sorted(set(others) - set(same)), 'places': []}
+    if not request.to:
+        return answer
+    live = service.fetch('template', request.opco, request.params)
+    source = live
+    if request.parts:
+        # With what is changed on the page and not saved yet.
+        parts = [part.model_copy(update={'template': template_work.as_live(part.template, str(live.get(sculpt.SIDES[part.direction.lower()][0]) or ''))}) for part in request.parts]
+        source = template_work._body(request.model_copy(update={'parts': parts, 'values': {}, 'name': ''}), live)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        jobs = [pool.submit(contextvars.copy_context().run, _place, to, source, request.opco, same, others) for to in request.to]
+        answer['places'] = [job.result() for job in jobs]
+    activity.step('template.replicate', f"{flow} for {', '.join(p['name'] + ' (' + p['state'] + ')' for p in answer['places'])}")
+    return answer

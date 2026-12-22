@@ -12,7 +12,7 @@ deployed with it. See [docs/BILLER_AI.md](docs/BILLER_AI.md).
 ## Try it on one computer
 
 `local-app/start-app.cmd` starts the backend, a local FreeMarker renderer and the UI. For the UI, clone
-[transformation-agent-ui](https://github.com/Vedant1723/transformation-agent-ui) beside this folder first.
+[biller-ai-ui](https://github.com/Vedant1723/biller-ai-ui) beside this folder first.
 See [local-app/README.md](local-app/README.md).
 
 ## Start

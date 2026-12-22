@@ -231,6 +231,53 @@ def everyday():
             for country in COUNTRIES for name, kind, template, learns in EVERYDAY + RUN]
 
 
+def flawed():
+    """[(country, Sculpt record, what is wrong)]: templates that work and are still worth a look."""
+    order = lambda *names: ',\n  '.join(f'"{theirs}": "${{body.{"request." if root else ""}{ours}}}"' for theirs, ours, root in names)
+    pay = [('mobile', 'payer.account.details.msisdn', 1), ('amt', 'payer.txnAmount.total', 1), ('meter_no', 'orderDetails.accountNumber', 1)]
+    reply = [('message', 'result_text', 0), ('partnerReference', 'receipt', 0)]
+    sent = json.dumps({'inputRequest': json.loads(sample(OURS['ProcessTxn'][0])), 'inputHeaders': {}, 'additionalProperties': {}})
+    came = json.dumps({'result_code': '00', 'result_text': 'Accepted', 'receipt': 'RCP-0001'}, indent=2)
+    good = '{\n  "status": "<#if body.result_code == "00">SUCCESS<#else>FAILED</#if>",\n  ' + order(*reply) + '\n}'
+    cases = [
+        ('okra-water', 'KE', 'always', '{\n  ' + order(*pay, ('trx_ref', 'txn.ref', 1)) + '\n}', '{\n  "status": "SUCCESS",\n  "code": "200",\n  ' + order(*reply) + '\n}'),
+        ('okra-water', 'UG', 'always', '{\n  ' + order(*pay, ('trx_ref', 'txn.ref', 1)) + '\n}', '{\n  "status": "SUCCESS",\n  "code": "200",\n  ' + order(*reply) + '\n}'),
+        ('sorrel-tv', 'TZ', 'typo', '{\n  ' + order(*pay[:2], ('smartcard', 'orderDetails.acountNumber', 1), ('trx_ref', 'txn.ref', 1)) + '\n}', good),
+        ('fennel-net', 'RW', 'reference', '{\n  ' + order(*pay) + '\n}', good),
+    ]
+    return [(country, {'id': uuid.uuid5(uuid.NAMESPACE_URL, name + country).hex[:24], 'flowName': f'{name}-{country.lower()}-ProcessTxn', 'tenantId': country, 'optLock': 0, 'status': 'ENABLED', 'url': f'https://api.{name}.example/processtxn',
+                       'httpMethod': 'POST', 'connectionType': 'REST', 'headers': {}, 'requestTransformationType': 'JSONTOJSON', 'requestTemplate': PARSE + request, 'requestInput': sent, 'idealRequestOutput': None,
+                       'responseTransformationType': 'JSONTOJSON', 'responseTemplate': PARSE + response, 'responsePayload': came, 'responseIdealResponse': None, 'requireValidation': False, 'downstreamName': 'Partner-aggregator',
+                       'serviceNames': [], 'namespace': 'Biller', 'application': [], 'connectionDetails': {}, 'updatedAt': '2026-01-01T09:00:00Z', 'updatedBy': 'demo', 'version': '1.0'}, wrong)
+            for name, country, wrong, request, response in cases]
+
+
+def local():
+    """[(country, Sculpt record, '')]: a partner whose payment is live in Kenya only, with a lot in it that belongs to Kenya. Its lookup is live in Uganda too, with the address and the key of Uganda."""
+    pay = """{
+  "meterNumber": "${body.request.orderDetails.accountNumber}",
+  "amount": "${body.request.payer.txnAmount.total}",
+  "currency": "KES",
+  "countryCode": "KE",
+  "phoneNumber": "+254${body.request.payer.account.details.msisdn?replace("^(\\\\+?254|0)", "", "r")}",
+  "reference": "${body.request.txn.ref}",
+  "source": "AIRTEL_KE",
+  "remarks": "Kenya Power bill"
+}"""
+    paid = '{\n  "status": <#if (body.resultCode!"") == "00">"SUCCESS"<#else>"FAILED"</#if>,\n  "message": "${body.resultText!}",\n  "partnerReference": "${body.receiptNumber!}"\n}'
+    look = '{\n  "meterNumber": "${body.request.customerParameters.accountNumber}",\n  "countryCode": "%s"\n}'
+    seen = '{\n  "status": <#if (body.resultCode!"") == "00">"SUCCESS"<#else>"FAILED"</#if>,\n  "customerName": "${body.customer!}"\n}'
+    asks = lambda api: json.dumps({'inputRequest': json.loads(sample(OURS[api][0])), 'inputHeaders': {}, 'additionalProperties': {}})
+    record = lambda country, api, host, key, request, response, came: (country, {
+        'id': uuid.uuid5(uuid.NAMESPACE_URL, 'moringa' + country + api).hex[:24], 'flowName': f'moringa-energy-{country.lower()}-{api}', 'tenantId': country, 'optLock': 0, 'status': 'ENABLED', 'url': f'https://{host}/v1/{"payments" if api == "ProcessTxn" else "customers"}',
+        'httpMethod': 'POST', 'connectionType': 'REST', 'headers': {'Authorization': key, 'X-Country': country, 'Accept': 'application/json'}, 'requestTransformationType': 'JSONTOJSON', 'requestTemplate': PARSE + request, 'requestInput': asks(api), 'idealRequestOutput': None,
+        'responseTransformationType': 'JSONTOJSON', 'responseTemplate': PARSE + response, 'responsePayload': json.dumps(came), 'responseIdealResponse': None, 'requireValidation': False, 'downstreamName': 'Partner-aggregator',
+        'serviceNames': [], 'namespace': 'Biller', 'application': [], 'connectionDetails': {}, 'updatedAt': '2026-01-01T09:00:00Z', 'updatedBy': 'demo', 'version': '1.0'}, '')
+    paid_reply, seen_reply = {'resultCode': '00', 'resultText': 'Accepted', 'receiptNumber': 'RCP-0001'}, {'resultCode': '00', 'customer': 'Demo Customer'}
+    return [record('KE', 'ProcessTxn', 'api.moringa-energy.example', 'Basic demo-ke', pay, paid, paid_reply), record('KE', 'LookupDetails', 'api.moringa-energy.example', 'Basic demo-ke', look % 'KE', seen, seen_reply),
+            record('UG', 'LookupDetails', 'uganda.moringa-energy.example', 'Basic demo-ug', look % 'UG', seen, seen_reply)]
+
+
 if __name__ == '__main__':
     found = templates()
     print(len(found), 'templates in', len({c for c, _, _ in found}), 'countries')

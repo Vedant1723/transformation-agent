@@ -12,12 +12,31 @@ one deployment. The transformation agent does not depend on them.
 
 Deleting is not offered, because the collection has no delete API.
 
+## Searching
+
+`POST /biller-ai/find` with `{"query": "umeme uganda", "kind": "biller"}` answers while someone types. It looks for one kind only, and calls the
+organisation as little as possible:
+
+| `kind` | Where it looks | Calls |
+|---|---|---|
+| `template`, `partner` | in what was learned from the live templates | none. With `deep`, one to the listing API when nothing has that name |
+| `biller`, `route`, `passthrough` | in the list of billers of that country, with their routes | the list is read once, then kept in the database for everyone for 12 hours |
+
+- What is saved from here is put into the list at once, for every instance. `POST /biller-ai/billers` with a country reads the list again.
+- Without a country, only the countries whose billers were listed before are searched. `unread` names the others.
+- Typing errors are corrected. `meant` says what was searched instead.
+- The organisation has no search for routes. A route is found by its own name or by a biller that uses it. One that no biller uses is opened by its
+  whole ID.
+- `POST /biller-ai/partner` gives everything of one partner: which of its APIs are live in which country, and its billers. It comes from what was
+  learned, so it calls nobody.
+
 ## Requests it understands
 
 - Fetch biller vcn-cd from DRC
 - Change response timeout to 20 seconds on route acme-tz in Tanzania
 - Create route acme-zm in Zambia with uri = https://api.partner.com
-- Copy template acme-ProcessTxn from Kenya to Uganda
+- Create biller Kilima Power in Kenya with category ELECTRICITY
+- Copy template acme-ke-ProcessTxn to Uganda and Rwanda, or to all countries
 - Compare biller acme in Uganda and Kenya
 - Disable biller acme in Uganda
 
@@ -32,7 +51,17 @@ tests. It is not a language model, and nothing is sent to an outside AI service.
 4. The change is sent, the record is read back, and any value that was not saved is reported.
 5. The change is kept in the history, without passwords.
 
-Passwords and tokens inside a record are shown as dots and put back from the live record when it is saved.
+Passwords and tokens inside a record are shown as dots and put back from the live record when it is saved. A copy gets them from the record that it
+was made of (`source`, `keys` in `/biller-ai/apply`), so they never travel through the page.
+
+## New records
+
+`POST /biller-ai/choices` says what a form can offer in one country: the categories, the routes, the codes that are taken, and how codes are written
+there (`habit`). Where most billers are called `acme-power-ke`, Kilima Power becomes `kilima-power-ke`; where they are called `UMEME`, it becomes
+`KILIMA-POWER`. It comes from the list of billers.
+
+`POST /biller-ai/new` completes a record from a few values, and `/biller-ai/apply` creates it. A biller can be created together with its route: the
+route goes first. If the biller then fails, the route that is there already is linked and not created twice.
 
 ## Settings
 
@@ -46,7 +75,7 @@ Addresses are only in configuration, never in the code. The UI lists any that ar
 | `ESB_BEARER_TOKEN` | Token for these APIs | `JAVA_RUNTIME_BEARER_TOKEN` |
 | `ESB_SERVICE_ID`, `ESB_CHANNEL_NAME` | `x-service-id` and `x-channel-name` | `INGRESS_SERVICE_ID`, `INGRESS_CHANNEL_NAME` |
 | `ESB_APP_VERSION` | `x-app-version` | `1.0.0` |
-| `ESB_ALLOW_WRITES` | `true` or `false` | on only when the host name has a test label such as `uat`, `dev`, `sit` or `qa` |
+| `ESB_ALLOW_WRITES` | `true` or `false`. With `false` everything can be read and tried, the page says **Read only**, and nothing can be saved, created or replicated | on only when the host name has a test label such as `uat`, `dev`, `sit` or `qa` |
 | `TEMPLATE_LEARNING_EVERY_HOURS` | How often the live templates of every country are read again to learn from them. The first time is within a minute of the start | `0`: only when a person starts it |
 
 | Path setting | Sent with it |
@@ -87,22 +116,64 @@ before allowing changes outside test environments.
 
 The ingress must pass `x-auuid` through. The transformation APIs do not require it.
 
-## Sculpt templates and Transform
+## Working on a template
 
-- **Every template is tested when it is read.** Each side (request, response) is rendered with the sample saved in the template
-  (`requestInput`, `responsePayload`) and compared with the expected output (`idealRequestOutput`, `responseIdealResponse`).
-  Without a sample, one is made from the fields the template reads. Results: works, not as expected (with the fields that differ),
-  fails (with the renderer's error), or not tested (for example when the renderer is down).
-- **Find a template by flow name and tenant.** The tenant is the country unless it is given: in the Sculpt form (Tenant ID), or in words, "show template X tenant UG in Kenya".
-  A tenant that differs from the country is allowed, with a warning before saving.
-- **Saving does not test again.** Transformations are tested when they are built, so a template draft is not rendered a second time.
-  The template editor still tests as you edit, and Test runs it on demand.
-- **Review or change in Transform** opens the live template as a version in the transformation workbench, with what it maps and how it tested.
-  Asking "open template X in Kenya in Transform" does the same.
-- **Send to Sculpt** from Transform finds the flow: it prepares a change when it exists, otherwise a new template, then shows the differences
-  and tests. It sends the template, the sample and the expected output for each side.
+The template text is the only state. The page never parses one: it sends the whole text, and gets back the table that was read from it, the checks,
+and what it writes for the sample. All paths are under `/transformation-agent/api/v2/workbench`, and none of them saves anything.
 
-Rendering uses the same renderer as the transformation agent (`JAVA_RUNTIME_*`).
+| Call | What it does |
+|---|---|
+| `POST /live` | A live template by country and flow name: both sides as a table, and what is worth a look in them (`found`) |
+| `POST /open` | The same for any template text, with or without a sample |
+| `POST /build` | Templates for both sides from samples of the partner, or from anything pasted: JSON, XML, ISO lines, cURL with its reply, a template, a Sculpt record |
+| `POST /change` | One change, or several: `{"target": "status", "source": "result_code"}`, or in words, `send the date as 22/12/2026` |
+| `POST /approve` | Remembers how the fields are filled, for the next partner |
+| `POST /draft` | What saving to Sculpt would change, line by line. The answer goes to `/biller-ai/apply`, which saves it |
+| `POST /elsewhere` | The same change in the other countries of this partner, as a draft for each |
+| `POST /replicate` | The whole template for one or more other countries, as a draft for each |
+
+- **A change touches one expression.** Everything else in the template stays as it was, down to the spaces, and the result is read again to
+  make sure that the change did what was asked.
+- **What cannot be shown as a table** (macros of its own, plain text) opens as code, with its output beside it.
+- **The output is real.** Each side is rendered with the sample in the template (`requestInput`, `responsePayload`). Without one, a sample is made
+  from the fields that the template reads. It is only shown, never saved.
+- **A template is named by country and flow name.** The tenant is the country unless another one is given.
+- **`$body.x` without braces** is shown completed, but saved as it is, unless `complete` is set.
+
+**How a field is matched,** the most certain first: the same name, the same telling value in both samples, what was learned, the same meaning
+(`msisdn`, `mobileNo` and `telephone` are one thing; French and Portuguese names too), and then what is left when everything else is taken.
+A payer is never matched with a payee. Dates, phone numbers, decimals, cents and capitals are converted when the samples show that they must be.
+A status depends on the partner's result code, so a failure is never reported as a success.
+
+**What is not certain says so.** `check` is true, `reason` says why, and `suggestions` has the likely answers. A password never gets a value in
+the template: it is passed in `addProps`.
+
+**Names of new templates** follow the live ones. When most payments are called `acme-power-ke-ProcessTxn`, then Kilima Power in Uganda becomes
+`kilima-power-ug-ProcessTxn`: send `partner` and `api` to `/draft` instead of `name`.
+
+### The same change in other countries
+
+`/elsewhere` takes what `/draft` takes. It works out what was changed, field by field, and makes the same change in every country where the partner
+is live and that field was filled in the same way. Each country answers `ready` with a draft, `different` with the reason, or `already`. A template that
+would stop working is not offered. Nothing is saved until a person saves it.
+
+### The same template in other countries
+
+`/replicate` with `{"opco": "KE", "params": {"id": "acme-ke-ProcessTxn"}, "to": [{"opco": "UG"}, {"opco": "RW"}]}` prepares the template for each
+country. Without `to` it only says where the template (`there`) and the partner (`near`) are live already, without a call.
+
+What belongs to the country is changed: the currency, the dialling code, the country in every way of writing it, currency and country numbers, the time
+zone, the name of the flow and the tenant. Only texts of the output are touched, never the names of fields or the code, and `changed` lists each change.
+
+| | |
+|---|---|
+| Address | From another template of the partner in that country, when there is one. Otherwise the same address, with the country in it changed. `comes` says which |
+| Keys in headers | From that other template too. Otherwise the keys of the first country are used, and the page says so |
+| Live there already | Only its request and response templates are replaced. Its address, keys and samples stay |
+| Texts that name the country, such as “Kenya Power bill” | Not changed by themselves, because it can be the name of a company. `says` lists them, and `texts` in `to` writes them differently |
+| `name`, `tenant` in `to` | Another name or tenant. In the same country, a name of its own is needed |
+
+A template that would not run any more is not offered. Nothing is saved until a person saves it, and one country that fails does not stop the others.
 
 ## Learning from live templates
 
@@ -111,10 +182,10 @@ can be read and learned from. All of these do the same:
 
 | | |
 |---|---|
-| In the UI | **Transform**, **What it has learned**: all countries, or one |
+| In the UI | **Knowledge**, **Live templates**: all countries, or one |
 | Over HTTP | `POST /biller-ai/learning` with `{"opcos": ["KE", "UG"], "again": false}`. No `opcos` means every country. `GET /biller-ai/learning` shows how far it is, `POST /biller-ai/learning/stop` stops after the current page |
 | In a terminal | in `backend`: `python -m scripts.learn_from_templates --countries KE,UG`. It ends with 1 when a country failed |
-| By itself | every `TEMPLATE_LEARNING_EVERY_HOURS` hours, and within a minute of deploying a version that reads templates better |
+| By itself | every `TEMPLATE_LEARNING_EVERY_HOURS` hours, and within a minute of deploying a version that reads templates better. In between from every template that is opened, found or saved here: see [By itself](#by-itself) |
 
 **What happens**
 
@@ -131,6 +202,10 @@ can be read and learned from. All of these do the same:
 5. Six templates of each country are rendered once with made-up numbers, to confirm that they were read correctly. When more than a
    quarter come out differently, that country is not used and the page says so.
 6. The patterns and the model are rebuilt from everything that was read. The previous ones stay in use until then.
+7. Every template is looked at for mistakes. See [Worth a look](#worth-a-look).
+
+No sample or expected output is needed for any of this: `idealRequestOutput` and `responseIdealResponse` are not used. The mapping is in the
+template itself.
 
 **What is learned:** a field that is passed on, also when it is formatted on the way. A value that depends on a condition, is joined from
 several fields, or is fixed teaches nothing.
@@ -139,23 +214,83 @@ several fields, or is fixed teaches nothing.
 only fixed values, values that depend on conditions, the input passed on as it is, plain text, or disabled in Sculpt. The others *could not be
 read*: neither reading nor running shows what they map.
 
-**What is kept:** field names, formats, the flow name and tenant, how often a mapping is used, and a fingerprint that shows whether a template
-changed. Not kept, and never logged in any `LOG_PAYLOADS` mode: sample values, fixed values, headers, addresses and template text.
+**What is kept:** field names, formats, the flow name and tenant, how often a mapping is used, what is worth a look, and a fingerprint that shows
+whether a template changed. Not kept, and never logged in any `LOG_PAYLOADS` mode: sample values, fixed values, headers, addresses and template text.
 
 **How it is used,** in this order:
 
 1. What a person approved for the same payload.
 2. A live template with the same output fields, when this payload has every field that it reads. `data.live_template` names it.
 3. The field model. It learns from live templates first and from approvals after that, so an approval corrects what live templates say.
-   Its matches are always marked to be checked.
+   Its matches are marked to be checked, unless the name was seen with the same meaning often enough.
+
+### By itself
+
+A template that is saved to Sculpt from here is learned from at once. So is one that somebody opens, or that a search finds in Sculpt, when it is new or
+another one than before. It was read for that person anyway, so this makes no call of its own, and nobody waits for it: it happens in the background.
+
+The model is built again three minutes after the last such change, or after half an hour when people never stop. One instance does it. It takes a few
+seconds for 5000 templates, because the names that many of them share are learned from once.
+
+**A model that would mislead is not used.** When it does worse than the names alone, on partners that it was not shown, matching goes by names and
+rules until a later model is better. `held_back` in `GET /biller-ai/learning` says so, and the page does too.
+
+**Knowledge** shows what was learned: the names that partners use for each of our fields (`GET /biller-ai/knowledge`), and what it would do with a
+name that you type (`POST /biller-ai/knowledge/try`).
 
 After every run it is tested on a fifth of the partners, which it is not shown for that. The page and `GET /biller-ai/learning` give the result.
 
 This does not go through `POST /transformations/feedback`: that stores the payloads, renders every template twice, and keeps the newest 400
 approvals, so live templates would push out what people approved. The rows are in `knowledge_items` with the types `LIVE_TEMPLATE`,
-`LIVE_PATTERN`, `LIVE_MODEL` and `LEARNING_RUN`, without a migration. Deleting those rows makes it forget all of this and nothing else.
+`LIVE_PATTERN`, `LIVE_MODEL_2` and `LEARNING_RUN`, without a migration. Deleting those rows makes it forget all of this and nothing else. The lists of
+billers are in the same table with the type `BILLER_LIST`; without them, they are read again.
+
+**Deploying a new version** loses nothing. When it matches in another way, it builds its own model within seconds, from what was read already. The
+model of the version before (`LIVE_MODEL`) is kept for two weeks, so going back works at once. A version that reads templates better says so on
+the first page, and one click reads them again. With `TEMPLATE_LEARNING_EVERY_HOURS` that happens by itself.
+
+## Worth a look
+
+A template can work for years and still be wrong. While the live templates are read, these are found:
+
+| Kind | What it means |
+|---|---|
+| `broken` | FreeMarker stops at a mistake in the template, so every call with it fails |
+| `always` | The answer to our side is a fixed success, although the partner's reply says how it went |
+| `typo` | A field of ours that nobody else uses, a letter or two away from one that many templates use |
+| `bare` | `$body.x` without braces, when the renderer prints that as text. It is asked with one made-up value |
+| `reference` | A payment without any reference of ours, so the partner cannot tell when it is sent twice |
+| `secret` | A password or key that stands in the template |
+
+`POST /biller-ai/review` lists them for all countries or one (`{"opco": "KE"}`), the most serious first. `/workbench/live` gives them for one template
+with the change that puts it right, where there is one. Only the names of fields are kept, never a value. Typing errors are not learned from.
+
+These are hints for a person. Nothing is changed by itself.
+
+## Speed
+
+Measured with 5768 live templates, two instances and PostgreSQL, all on one computer with two processors:
+
+| | Alone | While both instances read and learn everything again |
+|---|---|---|
+| Finding a template or a partner | 14 ms | 50 ms |
+| Opening a template | 80 ms, and the time Sculpt takes for one template | 285 ms |
+| Everything that is worth a look | 80 ms | 275 ms |
+| Reading and learning all of them | about two minutes, in the background | |
+| Building the model again | about six seconds, in the background | |
+
+What someone waits for is mostly the organisation's APIs. So the page asks them as little as possible: nothing while someone types, one call to open a
+route, one for each part of a biller, and both sides of a template are rendered at the same time.
 
 ## API
 
-All under `/transformation-agent/api/v2/biller-ai`: `GET /status`, `POST /ask`, `POST /read`, `POST /new`, `POST /draft`, `POST /apply`, `GET /history`,
-`GET /learning`, `POST /learning`, `POST /learning/stop`.
+All under `/transformation-agent/api/v2/biller-ai`:
+
+| | |
+|---|---|
+| Find and read | `GET /status`, `POST /find`, `POST /billers`, `POST /partner`, `POST /choices`, `POST /ask`, `POST /read`, `POST /templates` |
+| Change | `POST /new`, `POST /draft`, `POST /apply`, `GET /history` |
+| Learn | `GET /learning`, `POST /learning`, `POST /learning/stop`, `GET /knowledge`, `POST /knowledge/try`, `POST /review` |
+| For older versions of the UI | `POST /template-test`, `POST /template-open` |
+
+`/ask` with a comparison lists real differences in `changes`, and the ones that every country has (currency, system IDs, addresses) in `usual`.

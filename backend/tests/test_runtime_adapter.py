@@ -21,13 +21,13 @@ def test_external_execution_and_health_share_settings(monkeypatch):
     settings=RuntimeSettings(base_url='https://java.example.test/service',transform_path='/execute',
         health_path='/status',timeout_seconds=7,bearer_token='secret-example')
     calls=[]
-    def post(url,**kwargs):
+    def post(method,url,**kwargs):
         calls.append((url,kwargs))
         return httpx.Response(200,json={'success':True,'output':'{}'},request=httpx.Request('POST',url))
     def get(url,**kwargs):
         calls.append((url,kwargs))
         return httpx.Response(200,json={'status':'UP'},request=httpx.Request('GET',url))
-    monkeypatch.setattr(httpx,'post',post);monkeypatch.setattr(httpx,'get',get)
+    monkeypatch.setattr('app.core.connections.send',post);monkeypatch.setattr(httpx,'get',get)
     client=FreeMarkerRuntimeClient(settings=settings)
     assert client.execute('{}',{},'RESPONSE')['output']=='{}'
     assert client.health()['status']=='UP'
@@ -40,7 +40,7 @@ def test_external_execution_and_health_share_settings(monkeypatch):
 
 @pytest.mark.parametrize('payload',[{},[],{'success':'true','output':'x'},{'success':True,'output':{}}])
 def test_bad_upstream_contract_is_not_template_failure(monkeypatch,payload):
-    monkeypatch.setattr(httpx,'post',lambda url,**kwargs:httpx.Response(200,json=payload,request=httpx.Request('POST',url)))
+    monkeypatch.setattr('app.core.connections.send',lambda method,url,**kwargs:httpx.Response(200,json=payload,request=httpx.Request('POST',url)))
     with pytest.raises(httpx.HTTPStatusError) as error:
         FreeMarkerRuntimeClient(settings=RuntimeSettings()).execute('x',{})
     assert error.value.response.status_code==502

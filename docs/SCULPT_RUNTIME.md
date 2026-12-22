@@ -35,6 +35,14 @@ Use app.main:app, not the limited anonymous preview. Keep legacy protocol only
 for the original local renderer. No calls to the organisation service were made
 during mocked contract tests. Rotate any bearer token pasted into chat.
 
+## Connections
+
+Calls that only read or render share open connections, which are closed after 20 seconds without a call. On HTTPS that saves a handshake for each call.
+No cookies are kept, so a call carries only the headers it was given. When an open connection was closed at that moment, the call is repeated once on a
+new one. Calls that change something always get a connection of their own and are never repeated. This holds for the organisation's other APIs too.
+
+Both sides of a template, and a failed reply when there is one, are rendered at the same time.
+
 ## HTTPS certificates
 
 If the log says the certificate was not accepted, mount your CA certificates as a PEM file and set `SSL_CERT_FILE` to its path.

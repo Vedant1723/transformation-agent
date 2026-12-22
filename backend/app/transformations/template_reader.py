@@ -14,7 +14,7 @@ from app.transformations.template_corrections import correct_bare_references
 from app.transformations.workbench import path_name
 
 # Part of a template's fingerprint: raise it when reading improves, and templates that did not change are read again.
-VERSION = 2
+VERSION = 4
 MAX_TEMPLATE = 300_000
 MAX_WRITTEN = 1_000_000
 MAX_VARIANTS = 4
@@ -23,6 +23,9 @@ MAX_DEPTH = 40
 # Private-use characters: allowed in JSON and XML text, and never part of a real template.
 OPEN, CLOSE = '\ue000', '\ue001'
 MARKER = re.compile(OPEN + r'(\d+)' + CLOSE)
+# With places=True: what follows stands at this position in the template.
+AT, TA = '\ue002', '\ue003'
+PLACE = re.compile(AT + r'(\d+)' + TA)
 
 
 class Unreadable(ValueError):
@@ -80,7 +83,7 @@ def _code_end(text, at, closing):
 
 
 def _pieces(text):
-    """('text', it), ('out', expression), ('open', name, parameters) and ('close', name), in order. Macros are named @name."""
+    """('text', it), ('out', expression), ('open', name, parameters) and ('close', name), in order, each with where it starts and ends. Macros are named @name."""
     found, at = [], 0
     while True:
         match = NEXT.search(text, at)
@@ -88,7 +91,7 @@ def _pieces(text):
             break
         start = match.start()
         if start > at:
-            found.append(('text', text[at:start]))
+            found.append(('text', text[at:start], at, start))
         what = match[0]
         if what == '<#--':
             end = text.find('-->', start)
@@ -97,19 +100,19 @@ def _pieces(text):
             end = _code_end(text, start + 2, '}')
             code = text[start + 2:end]
             # #{amount; m2M2} carries a number format.
-            found.append(('out', code.split(';')[0] if what == '#{' else code))
+            found.append(('out', code.split(';')[0] if what == '#{' else code, start, end + 1))
             at = end + 1
         else:
             name = TAG.match(text, match.end())
             if not name:
-                found.append(('text', what))
+                found.append(('text', what, start, match.end()))
                 at = match.end()
                 continue
             label = ('@' if '@' in what else '') + name[0]
             if what.startswith('</'):
                 end = text.find('>', name.end())
-                found.append(('close', label))
                 at = len(text) if end < 0 else end + 1
+                found.append(('close', label, start, at))
                 continue
             end = _code_end(text, name.end(), '>')
             code = text[name.end():end].strip()
@@ -117,16 +120,16 @@ def _pieces(text):
             if label == 'noparse':
                 stop = text.find('</#noparse', at)
                 stop = len(text) if stop < 0 else stop
-                found.append(('text', text[at:stop]))
+                found.append(('text', text[at:stop], at, stop))
                 after = text.find('>', stop)
                 at = len(text) if after < 0 else after + 1
                 continue
             alone = code.endswith('/')
-            found.append(('open', label, code[:-1].strip() if alone else code))
+            found.append(('open', label, code[:-1].strip() if alone else code, start, at))
             if alone and label.startswith('@'):
-                found.append(('close', label))
+                found.append(('close', label, start, at))
     if at < len(text):
-        found.append(('text', text[at:]))
+        found.append(('text', text[at:], at, len(text)))
     return found
 
 
@@ -154,7 +157,7 @@ class _Tree:
                 return found
             self.at += 1
             if piece[0] == 'open':
-                node = self.block(piece[1], piece[2])
+                node = self.block(piece[1], piece[2], piece[3])
                 if node:
                     found.append(node)
         if ends:
@@ -166,7 +169,7 @@ class _Tree:
         self.at += 1
         return found
 
-    def block(self, name, code):
+    def block(self, name, code, start=0):
         if name == 'if':
             branches = []
             while True:
@@ -214,7 +217,7 @@ class _Tree:
         if name in WRAPPERS:
             return 'group', self.body(name)
         if name.startswith('@'):
-            return 'call', name[1:], code, self.body(name)
+            return 'call', name[1:], code, self.body(name), start, self.pieces[self.at - 1][3]
         if name == 'nested':
             return 'nested',
         if name in ('include', 'import'):
@@ -475,18 +478,27 @@ def _read(code, env, free=False):
 
 # ------------------------------------------------------------------ writing the output once
 
+def _placed(text, start):
+    """The text with its position in front, and behind every > too, because the content of an XML element starts there."""
+    return f'{AT}{start}{TA}' + re.sub('>', lambda m: f'>{AT}{start + m.end()}{TA}', text)
+
+
 class _Writer:
     """The output with a marker for every value. `choice` says which branch of each condition is written."""
 
-    def __init__(self, env, macros, free):
+    def __init__(self, env, macros, free, places=False):
         self.env, self.macros, self.free = env, macros, free
         self.values, self.size, self.partly, self.running = [], 0, False, ()
+        # For every value: where its ${...} stands, what is in it, and which variables exist there.
+        self.places, self.origins, self.calls = places, [], {}
 
     def read(self, code):
         return _read(code, self.env, self.free)
 
-    def mark(self, value):
+    def mark(self, value, origin=None):
         self.values.append(value)
+        if self.places:
+            self.origins.append(origin and (*origin, dict(self.env), False))
         return f'{OPEN}{len(self.values) - 1}{CLOSE}'
 
     def write(self, nodes, choice, depth=0, nested=None):
@@ -496,10 +508,10 @@ class _Writer:
         for node in nodes:
             kind = node[0]
             if kind == 'text':
-                out.append(node[1])
+                out.append(_placed(node[1], node[2]) if self.places else node[1])
             elif kind == 'out':
                 value = self.read(node[1])
-                out.append(self.mark(value) if value.text is None else value.text)
+                out.append(self.mark(value, (node[2], node[3], node[1])) if value.text is None else value.text)
             elif kind == 'if':
                 branch = node[1][min(choice, len(node[1]) - 1)]
                 out.append(self.write(branch[1], choice, depth + 1, nested))
@@ -546,6 +558,17 @@ class _Writer:
             return Value(value.paths, 'direct')
         return value
 
+    def at_call(self, text, first, last, arguments):
+        """What <@text value=body.a/> writes stands where it is called, when that is one value. Its field is changed there, not in the macro."""
+        plain = PLACE.sub('', text)
+        if not re.fullmatch(r'\s*(?:"(?:\\.|[^"\\])*"|[^\s{}\[\]:,"<>]+|[^<>{}"]*)\s*', plain):
+            return text
+        for n in map(int, MARKER.findall(plain)):
+            code = arguments.get(id(self.values[n]))
+            self.origins[n] = self.origins[n] and (first, last, code or self.origins[n][2], self.env, code is not None)
+        self.calls[first] = last
+        return f'{AT}{first}{TA}{plain}{AT}{last}{TA}'
+
     def list(self, code, body, choice, depth, nested):
         found = re.match(r'(.*\S)\s+as\s+(\w+)(?:\s*,\s*(\w+))?$', code, re.S)
         value = self.assigned(found[1] if found else code)
@@ -586,7 +609,7 @@ class _Writer:
             self.env[name] = before
 
     def call(self, node, choice, depth, around):
-        _, name, code, inner = node
+        _, name, code, inner, first, last = node
         if name not in self.macros:
             self.partly = True
             return ''
@@ -608,6 +631,8 @@ class _Writer:
             text = self.mark(Value(whole[0].paths, 'passed') if whole else UNKNOWN)
         else:
             text = self.write(body, choice, depth + 1, (inner, around, outside))
+            if self.places and not outside:
+                text = self.at_call(text, first, last, {id(given[n]): c for n, c in _assignments(code) if n in given} or {id(v): code for v in given.values()})
         self.running = outside
         for n, value in before.items():
             self.restore(n, value)
@@ -645,18 +670,19 @@ def _macro(code):
 
 # ------------------------------------------------------------------ reading what was written
 
-JSON = re.compile(r'''\s+|//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{}\[\]:,]|[^\s{}\[\]:,"]+''', re.S)
+JSON = re.compile(r'''\s+|\ue002\d+\ue003|//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{}\[\]:,]|[^\s{}\[\]:,"]+''', re.S)
 
 
-def _json_leaves(text):
-    """([(path, text)], is it complete) of JSON output. Missing and extra commas are fine: conditions leave those behind. So are comments and single quotes."""
-    tokens, at = [], 0
+def _json_leaves(text, spans=None):
+    """([(path, text)], is it complete) of JSON output. `spans` gets, for each of them, where the key and the value start and end. Missing and extra commas are fine: conditions leave those behind. So are comments and single quotes."""
+    tokens, where, at = [], [], 0
     while at < len(text):
         match = JSON.match(text, at)
         if not match:
             raise Unreadable('its output is not JSON')
-        if not match[0].isspace() and match[0][:2] not in ('//', '/*'):
+        if not match[0].isspace() and match[0][:2] not in ('//', '/*') and match[0][0] != AT:
             tokens.append(match[0])
+            where.append(match.span())
         at = match.end()
     found, at, whole = [], 0, True
 
@@ -666,7 +692,7 @@ def _json_leaves(text):
     def plain(token):
         return bool(token) and token not in '{}[]:,'
 
-    def value(path):
+    def value(path, key_at=None):
         nonlocal at, whole
         if len(path) > 40:
             raise Unreadable('its output is nested too deeply')
@@ -691,17 +717,20 @@ def _json_leaves(text):
                     if not plain(key) or peek(1) != ':':
                         raise Unreadable('its output is not JSON')
                     at += 2
-                    value(path + (key[1:-1] if key[0] in '"\'' else key,))
+                    key = PLACE.sub('', key) if spans is not None else key
+                    value(path + (key[1:-1] if key[0] in '"\'' else key,), at - 2)
                 else:
                     value(path + (index,))
                     index += 1
         elif plain(token):
-            texts = [token]
+            texts, first = [token], at - 1
             # Two conditions can each write the same value: "a": <#if x>1</#if><#if !x>null</#if>.
             while plain(peek()) and peek(1) != ':':
                 texts.append(peek())
                 at += 1
             found.append((path, next((t for t in texts if OPEN in t), token)))
+            if spans is not None:
+                spans.append((where[key_at] if key_at is not None else None, (where[first][0], where[at - 1][1])))
         else:
             raise Unreadable('its output is not JSON')
 
@@ -815,7 +844,7 @@ WHOLE = ((), ('request',), ('inputRequest',))
 def _source(path, direction):
     """The name the workbench uses for an input field, or None when it cannot be mapped."""
     parts = [_local(p) if isinstance(p, str) else p for p in path]
-    if parts and parts[0] in HEADERS + PROPERTIES:
+    if parts and parts[0] in HEADERS + PROPERTIES and not (direction != 'REQUEST' and parts[0] == 'header' and len(parts) > 1):  # Many partners put the result code in a header object of the reply.
         if direction != 'REQUEST' or len(parts) == 1:
             return None
         parts[0] = 'headers' if parts[0] in HEADERS else 'addProps'

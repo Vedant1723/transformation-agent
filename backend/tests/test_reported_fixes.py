@@ -59,7 +59,7 @@ def test_namespaced_xml_uses_valid_xpath():
 def test_whole_number_fallback_stays_whole():
     _, template = mappings(direction='RESPONSE', source={'amount': 5}, target={'amount': 0}, validations=[
         {'field': 'amount', 'type': 'min', 'value': 1, 'on_failure': 'fallback', 'fallback_value': '7'}])
-    assert '${"7"}' in template
+    assert '<#else>7</#if>' in template
 
 
 def test_stop_message_requires_the_template_own_message():
@@ -72,7 +72,7 @@ def test_stop_message_requires_the_template_own_message():
 
 
 def test_sculpt_rejection_is_typed(monkeypatch):
-    monkeypatch.setattr(httpx, 'post', lambda url, **k: httpx.Response(200, request=httpx.Request('POST', url),
+    monkeypatch.setattr('app.core.connections.send', lambda method, url, **k: httpx.Response(200, request=httpx.Request('POST', url),
                         json={'st': False, 'validationError': 'amount required'}))
     runtime = FreeMarkerRuntimeClient(settings=RuntimeSettings(protocol='sculpt', request_path='/sculpt/template/validate/v3', response_path='/sculpt/template/validate/v2', base_url='https://example.test'))
     result = runtime.execute('<#stop "amount required">', {})

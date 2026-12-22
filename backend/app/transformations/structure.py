@@ -2,6 +2,7 @@
 from app.core.observability import traced as _log_traced, exception_event as _log_exception
 import re
 from difflib import SequenceMatcher
+from functools import lru_cache
 
 
 def local_name(value):
@@ -128,14 +129,36 @@ OPPOSITES = {'payer': 'payee', 'payee': 'payer', 'sender': 'receiver', 'receiver
              'source': 'destination', 'destination': 'source'}
 
 
+# Whose field it is, in any language: the one who pays, or the one who is paid. A customer's name is never the name of the biller.
+PAYS = {'payer', 'customer', 'client', 'subscriber', 'sender', 'debtor', 'buyer', 'consumer', 'tenant', 'student', 'patient', 'passenger', 'member', 'taxpayer', 'borrower', 'insured', 'owner', 'parent', 'candidate', 'resident', 'guest', 'donor', 'depositor'}
+IS_PAID = {'payee', 'biller', 'merchant', 'partner', 'beneficiary', 'receiver', 'recipient', 'creditor', 'seller', 'company', 'shop', 'store'}
+
+
 def _roles(path):
     return {re.sub(r'[^a-z]', '', local_name(str(p)).lower()) for p in path if not isinstance(p, int)} & set(OPPOSITES)
 
 
+@lru_cache(maxsize=8192)
+def party(path):
+    """'pays', 'is paid' or '' for the party that a field belongs to. The name itself counts first, then what is around it."""
+    from app.transformations.meaning import words
+    for part in reversed([p for p in path if not isinstance(p, int)]):
+        found = set(words(local_name(str(part))))
+        sides = [name for name, known in (('pays', PAYS), ('is paid', IS_PAID)) if found & known]
+        if len(sides) == 1:
+            return sides[0]
+        if sides:
+            return ''  # customerBillerId says both.
+    return ''
+
+
 def opposite(target_path, source_path):
-    """True when the target belongs to one party and the source to the other, such as payer and payee."""
+    """True when the target belongs to one party and the source to the other, such as payer and payee, or customer and biller."""
     mine, theirs = _roles(target_path), _roles(source_path)
-    return any(OPPOSITES[role] in theirs and role not in theirs for role in mine)
+    if any(OPPOSITES[role] in theirs and role not in theirs for role in mine):
+        return True
+    one, two = party(tuple(target_path)), party(tuple(source_path))
+    return bool(one and two and one != two)
 
 
 @_log_traced('app.transformations.structure.choose', level=10)

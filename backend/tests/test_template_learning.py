@@ -13,11 +13,12 @@ import pytest
 from sqlalchemy import create_engine, select, update
 from sqlalchemy.orm import sessionmaker
 
-from app.biller_ai import config, countries, learning
+from app.biller_ai import config, countries, learning, service as organisation
 from app.database.base import Base
 from app.knowledge.db_models import KnowledgeItemModel as Item
 from app.main import service
 from app.services import live_templates, template_check
+from app.transformations import field_model
 from app.transformations.payload_generator import generate_payload
 from app.transformations.runtime_client import FreeMarkerRuntimeClient
 from app.transformations.template_corrections import correct_bare_references
@@ -266,7 +267,7 @@ def test_every_country_is_read_and_learned_from(learn):
     state = learn()
     assert {c['opco'] for c in state['countries'] if c['state'] == 'done'} == set(countries.OPCOS) and not state['problem']
     # The simulator has one more template in each country, demo-cards.
-    assert sum(c['read'] for c in state['countries']) == len(ALL) + len(org_templates.everyday()) + 14 == len(rows(learn.db, live_templates.TEMPLATE))
+    assert sum(c['read'] for c in state['countries']) == len(ALL) + len(org_templates.everyday()) + len(org_templates.flawed()) + len(org_templates.local()) + 14 == len(rows(learn.db, live_templates.TEMPLATE))
     skipped = [s for c in state['countries'] for s in c['skipped']]
     reasons = {s['reason'] for s in skipped}
     assert {'Disabled in Sculpt', 'No request or response template', 'Only fixed values', 'Passes its input on as it is', 'Writes plain text, not fields'} < reasons
@@ -275,7 +276,7 @@ def test_every_country_is_read_and_learned_from(learn):
     learned = state['learned']
     assert learned['templates'] == sum(c['learned'] for c in state['countries']) > 200 and learned['fields'] > 400
     # It is checked on partners it was not shown, and helps there.
-    assert learned['check']['correct'] > learned['check']['correct_by_name_only'] * 1.2
+    assert learned['check']['correct'] > learned['check']['correct_by_name_only'] and learned['check']['correct'] >= learned['check']['tested'] * .98
 
 
 def test_only_names_are_kept(learn):
@@ -421,7 +422,21 @@ def test_an_instance_that_shuts_down_hands_its_job_back(learn):
         learning._country(learn.db, row, 'me')
     finally:
         learning._closing.clear()
-    assert learning._jobs(learn.db)['KE'].source == 'waiting'
+    assert learning._jobs(learn.db)['KE'].source == learning.WAITING
+
+
+def test_only_an_instance_that_reads_as_well_takes_a_job(learn):
+    learning._queue(learn.db, ['KE', 'UG'], False, 'x')
+    of = lambda key: learning._jobs(learn.db)[key]
+    waiting = lambda: sorted(row.key for row in learn.db.scalars(select(Item).where(learning._open())))
+    assert waiting() == ['KE', 'UG'] and of('KE').source == f'waiting {learning.VERSION}' and learning.busy(learn.db)
+    # A job of a later version is not for this one, but it can be stopped. One of an earlier version is.
+    for key, source in (('KE', f'waiting {learning.VERSION + 1}'), ('UG', 'waiting')):
+        learn.db.execute(update(Item).where(Item.id == of(key).id).values(source=source))
+    learn.db.commit()
+    assert waiting() == ['UG'] and learning._take(learn.db, of('UG'), 'me') and of('UG').metadata_json['version'] == learning.VERSION
+    learning.stop(learn.db)
+    assert of('KE').source == 'stopped' and of('UG').source == 'stopping'
 
 
 def test_automatic_runs(learn, monkeypatch):
@@ -459,7 +474,7 @@ def test_a_country_that_was_read_wrongly_is_not_used(learn, monkeypatch):
         side = sides[0]
         out = {}
         for i, target in enumerate(side['fields']):
-            org_templates.put(out, target, flat[-1 - i])
+            org_templates.put(out, target, flat[-1 - i % len(flat)])
         return {'success': True, 'output': json.dumps(out)}
     monkeypatch.setattr(FreeMarkerRuntimeClient, 'execute', swapped)
     state = learn(opcos=['KE'])
@@ -633,3 +648,111 @@ def test_reading_many_templates_does_not_fill_the_log(learn, monkeypatch):
         logger.removeHandler(handler)
     log = written.getvalue()
     assert 'Reading the live templates of Kenya' in log and 'requestTemplate' not in log and 'JsonUtils' not in log and 'demo-key' not in log
+
+
+# ------------------------------------------------------------------ in between, by itself
+
+MINE = {'flowName': 'kilima-power-ke-ProcessTxn', 'tenantId': 'KE', 'url': 'https://api.kilima.example/pay', 'status': 'ENABLED', 'requestTransformationType': 'JSONTOJSON', 'requestInput': '',
+        'requestTemplate': J + '{"compteurNo":"${body.request.orderDetails.accountNumber}","sommeTTC":"${body.request.payer.txnAmount.total}"}'}
+
+
+def test_what_a_person_opens_is_learned_from_once(learn):
+    assert learning.learn_seen(learn.db, 'KE', MINE)
+    row = rows(learn.db, live_templates.TEMPLATE)[0]
+    assert row.key == 'KE/KE/kilima-power-ke-ProcessTxn' and row.value['sides'][0]['fields'] == {'compteurNo': 'orderDetails.accountNumber', 'sommeTTC': 'payer.txnAmount.total'} and row.metadata_json['fingerprint'] == ''
+    # The same again is nothing new, and a summary says nothing.
+    assert not learning.learn_seen(learn.db, 'KE', MINE) and not learning.learn_seen(learn.db, 'KE', {'flowName': 'x', 'tenantId': 'KE'}) and len(rows(learn.db, live_templates.TEMPLATE)) == 1
+    assert learning.learn_seen(learn.db, 'KE', {**MINE, 'requestTemplate': MINE['requestTemplate'].replace('compteurNo', 'numeroCompteur')})
+    assert 'numeroCompteur' in rows(learn.db, live_templates.TEMPLATE)[0].value['sides'][0]['fields']
+
+
+def test_a_template_that_the_last_reading_knows_is_not_looked_at_again(learn):
+    learn(opcos=['KE'])
+    row = next(r for r in rows(learn.db, live_templates.TEMPLATE) if not r.metadata_json['why'])
+    record = organisation.fetch('template', 'KE', {'id': row.metadata_json['flow'], 'tenantId': row.metadata_json['tenant']})
+    before = row.updated_at
+    assert not learning.learn_seen(learn.db, 'KE', record) and rows(learn.db, live_templates.TEMPLATE)[0].updated_at <= before
+
+
+def test_opening_and_finding_teach_in_the_background_while_the_service_runs(learn, monkeypatch):
+    flow = next(record['flowName'] for country, record, _ in org_templates.templates() if country == 'KE' and record.get('requestTemplate'))
+    organisation.fetch('template', 'KE', {'id': flow})
+    assert learning._heard.empty()  # Nothing listens in a script or a test.
+    learning._listening.set()
+    try:
+        organisation.fetch('template', 'KE', {'id': flow})
+        organisation.search_templates('UG', 'process', 0, 3)
+        assert learning._heard.qsize() == 4
+        thread = threading.Thread(target=learning._listen, daemon=True)
+        thread.start()
+        for _ in range(100):
+            if len(rows(learn.db, live_templates.TEMPLATE)) == 4 and learning._heard.empty():
+                break
+            time.sleep(.05)
+        found = rows(learn.db, live_templates.TEMPLATE)
+        assert len(found) == 4 and found[0].metadata_json['flow'] == flow
+    finally:
+        learning._listening.clear()
+    # A burst is no reason to wait or to fail.
+    learning._listening.set()
+    try:
+        learning.noticed('KE', [MINE] * 1000)
+        assert learning._heard.full()
+    finally:
+        learning._listening.clear()
+        while not learning._heard.empty():
+            learning._heard.get_nowait()
+
+
+def test_the_model_follows_once_things_have_settled(learn, monkeypatch):
+    monkeypatch.setattr(learning, 'begin', learning.work)
+    old = lambda kind, **ago: (learn.db.execute(update(Item).where(Item.knowledge_type == kind).values(updated_at=learning._now() - timedelta(**ago))), learn.db.commit())
+    learning.look()
+    assert live_templates.summary(learn.db) is None and not learning._behind(learn.db)  # There is nothing yet.
+    learning.learn_seen(learn.db, 'KE', MINE)
+    learning.look()
+    assert live_templates.summary(learn.db) is None  # Someone may be at it still.
+    old(live_templates.TEMPLATE, minutes=4)
+    learning.look()
+    assert live_templates.summary(learn.db)['templates'] == 1 and not learning._behind(learn.db)
+    built = rows(learn.db, live_templates.MODEL)[0].id
+    learning.look()
+    assert rows(learn.db, live_templates.MODEL)[0].id == built  # Not without a reason.
+    # When people never stop, it is built after half an hour all the same.
+    learning.learn_saved(learn.db, 'KE', {**MINE, 'flowName': 'baobab-water-ke-ProcessTxn'})
+    assert not learning._behind(learn.db)
+    old(live_templates.MODEL, minutes=31)
+    assert learning._behind(learn.db)
+    learning.look()
+    assert live_templates.summary(learn.db)['templates'] == 2
+    # One that failed is not tried every minute.
+    learning.learn_saved(learn.db, 'KE', {**MINE, 'flowName': 'acacia-tv-ke-ProcessTxn'})
+    old(live_templates.TEMPLATE, minutes=4)
+    old(live_templates.MODEL, minutes=9)
+    learn.db.execute(update(Item).where(Item.knowledge_type == learning.RUN, Item.key == learning.LIBRARY).values(source='failed', updated_at=learning._now()))
+    learn.db.commit()
+    assert not learning._behind(learn.db)
+
+
+def test_a_model_that_would_mislead_is_not_used(learn, monkeypatch):
+    learn()
+    assert live_templates.base_model(learn.db).weights and live_templates.summary(learn.db)['held_back'] is False
+    monkeypatch.setattr(field_model, 'check', lambda model, rows: {'tested': 100, 'correct': 60, 'correct_by_name_only': 70})
+    live_templates.rebuild(learn.db)
+    assert live_templates.base_model(learn.db) is None and live_templates.summary(learn.db)['held_back'] is True
+    assert learn.org.client.get(LEARN).json()['data']['learned']['held_back'] is True
+
+
+def test_names_that_many_templates_share_are_learned_from_once(monkeypatch):
+    """With thousands of templates it took a minute while every pair of names was learned from as often as it was seen."""
+    rows_ = [(list(side['fields'].items()), side['sources']) for _, record, _ in org_templates.templates()[:60] for side in learning.read_record(record)[0] if side['fields']]
+    asked, features = [], field_model.features
+    monkeypatch.setattr(field_model, 'features', lambda *names: (asked.append(names), features(*names))[1])
+    one = field_model.train(rows_, most_wrong=99)
+    first = len(asked)
+    many = field_model.train(rows_ * 40, most_wrong=99)
+    assert len(asked) == 2 * first and len(set(asked)) == first
+    # And it knows the same.
+    pick = lambda model: [model.best(field_model.path_of(t), {s: field_model.path_of(s) for s in sources}) for mapped, sources in rows_ for t, _ in mapped]
+    right = lambda model: sum(bool(best) and best[0] == s for best, s in zip(pick(model), [s for mapped, _ in rows_ for _, s in mapped]))
+    assert right(one) == right(many) > 300
