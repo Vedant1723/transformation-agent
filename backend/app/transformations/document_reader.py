@@ -55,16 +55,15 @@ def read_docx(data):
         links = {r.get('Id'): r.get('Target') for r in part(package, 'word/_rels/document.xml.rels')}
     except (KeyError, ValueError, etree.XMLSyntaxError):
         links = {}
-    pictures = [0]
+    pictures = ocr.Allowance()
 
     def picture(node):
         """The text OCR reads in a picture of the paragraph, or '' when there is none or it cannot be read."""
         found = node.find('.//' + DRAWING)
         if found is None:
             return None
-        pictures[0] += 1
         target = links.get(found.get(RELATION + 'embed'), '')
-        if pictures[0] > ocr.MAX_PICTURES or not target or not ocr.available():
+        if not pictures.another() or not target:
             return ''
         name = 'word/' + target.lstrip('/').removeprefix('word/')
         try:
@@ -165,7 +164,7 @@ def read_pdf(data):
         document = pdfplumber.open(io.BytesIO(data))
     except (PdfminerException, ValueError, KeyError, TypeError) as exc:
         raise ValueError('This PDF is damaged or password protected. Save it again without a password.') from exc
-    pages, pictures = [], 0
+    pages, pictures = [], ocr.Allowance()
     with document:
         if len(document.pages) > MAX_PAGES:
             raise ValueError(f'This PDF has more than {MAX_PAGES} pages. Upload only the API sections.')
@@ -193,9 +192,8 @@ def read_pdf(data):
             # Pictures are read now, while the page is open; only as many as OCR will look at.
             for index, (top, kind, value) in enumerate(items):
                 if kind == 'image':
-                    pictures += 1
                     text = ''
-                    if pictures <= ocr.MAX_PICTURES and ocr.available():
+                    if pictures.another():
                         page_of, box = value
                         png = io.BytesIO()
                         page_of.crop(box).to_image(resolution=200).original.save(png, 'PNG')

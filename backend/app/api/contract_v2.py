@@ -43,8 +43,8 @@ async def log_body(request):
         body = json.loads(raw)
     except ValueError:
         return activity.step('api.body', f'The body is not valid JSON ({len(raw)} bytes)', logging.WARNING)
-    if isinstance(body, dict) and request.url.path.endswith('/documents'):
-        body = {**body, 'content': None, 'size': len(str(body.get('content', '')))}
+    if isinstance(body, dict) and '/documents' in request.url.path and body.get('content'):
+        body = {**body, 'content': None, 'characters': len(str(body['content']))}
     activity.step('api.body', f'Request body, {len(raw)} bytes', body=activity.dump(body))
 
 

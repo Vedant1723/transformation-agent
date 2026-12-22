@@ -6,7 +6,7 @@ All paths are under `/transformation-agent/api/v2/transformations`. No new prope
 |---|---|
 | `POST /documents` | Read a partner document and return its operations, samples and field rules |
 | `GET /presets`, `POST /presets` | The organisation's standard API formats (list; save or delete) |
-| `POST /documents/parts` | One part of a large document (at most about 750 KB), so no request is over a proxy's 1 MB limit; then `POST /documents` with `upload` and `parts` joins and reads them |
+| `POST /documents/parts` | One part of a large document. See [Large documents](#large-documents) |
 | `POST /documents/plan` | The document's mapping plan in the planning prompt's format; with `plan`, runs the prompt's final check on a plan written elsewhere; with `include_prompt`, returns the filled-in prompt |
 | `POST /onboard` | Build and test the request and response transformations for one operation; with `plan`, follow that operation's plan |
 | `GET /model` | Now also returns `data.field_model`: what has been learned and how well it works |
@@ -20,10 +20,11 @@ Send `{"filename": "partner.pdf", "content": "<base64>"}`, at most 10 MB before 
 Postman collections, OpenAPI/Swagger (JSON or YAML), Markdown and text. Scanned PDFs, `.doc`, `.xls` and password-protected files are
 refused with an explanation.
 
-Reading is done by fixed rules inside this service. The file is not stored and is not sent anywhere. Only damage that documents commonly
+Reading is done by fixed rules inside this service. The file is not kept and is not sent anywhere. Only damage that documents commonly
 cause is repaired (wrapped lines, curly quotes, comments, extra commas, `...` placeholders), and every repair is listed in `warnings`.
 
-The ingress must allow a body of about 14 MB on this path; many default to 1 MB and answer 413.
+A proxy in front of the service may refuse large requests with a 413 (ingress-nginx: over 1 MB). Documents can therefore also arrive in
+parts; see [Large documents](#large-documents).
 
 ## Standard APIs
 
@@ -96,9 +97,12 @@ receiver, debit and credit.
 rules by fixed code, so no outside model is needed. `POST /documents` returns the plan with each operation (`plan`, `skipped`, `review`),
 and `POST /onboard` with `plan` follows it.
 
-- **Classification** uses what the document says an operation does: never its name, URL or method. LOOKUP reads or validates (a
-  status check is a lookup). PROCESS_TRANSACTION pays, posts, confirms, reverses or records. OTHER and UNCERTAIN are listed in `skipped`
+- **Classification** uses the operation's description: never its name, URL or method, and never its field lists, codes or samples, which
+  mention payments and lookups in every kind of API. LOOKUP reads or validates (a status check is a lookup). PROCESS_TRANSACTION pays,
+  posts, confirms, reverses or records; an operation that validates and also pays is one. OTHER and UNCERTAIN are listed in `skipped`
   with a reason; an operation the document never describes is UNCERTAIN. In the UI a person can still choose a standard API for it.
+- **Standard API:** the one with the same purpose, by its keywords or by what the description is about: a customer, account or bill, or an
+  earlier transaction. When none has the same purpose, the plan asks.
 - **Evidence:** each operation, rule and result code carries an exact quote from the document. A result code with no quote gives no
   condition, and our status is then a question.
 - **Never guessed:** a field is mapped only when the name is the same, a known alias, or the same billing meaning, from the field's
@@ -129,15 +133,29 @@ Only what the plan needs is used. Everything else is left out, and the partner p
   - Without OCR, or when a picture cannot be read, the sample is never guessed: a blocking question says which sample is a picture, on
     which page, and asks for it as text.
 - **OCR is optional.** Build the image with `--build-arg INSTALL_OCR=true` to install Tesseract, and set `DOCUMENT_OCR=off` to turn it
-  off. It reads at most 25 pictures per document, each in its own process with a 20-second limit, and nothing leaves the server.
+  off. It reads at most 25 pictures per document and starts none after 30 seconds, so that the answer comes before a proxy gives up (usually
+  after 60). Each runs in its own process with a 20-second limit, and nothing leaves the server.
 
-## Large uploads
+## Large documents
 
-A proxy in front of the backend, such as ingress-nginx, refuses requests over 1 MB by default. The UI keeps every request under that:
+ingress-nginx refuses requests over 1 MB unless `proxy-body-size` is raised, and the service never sees them. So a document can also be
+sent in parts, and the UI does this by itself:
 
-- **Compression:** the file is gzipped in the browser when that makes it at least 10% smaller (`encoding: gzip`). JSON, YAML and XML
-  contracts shrink several times.
-- **Parts:** anything still over 600 KB (PDF, Word and Excel barely compress) is sent in parts of 600 KB to `POST /documents/parts`,
-  then `POST /documents` with `upload` and `parts` joins and reads them. Parts are kept per person in the existing knowledge table
-  (type `UPLOAD_PART`), so no migration is needed and any backend pod can join them. They are deleted once joined, or after an hour.
-- **Limit:** the file is still at most 10 MB, checked after joining and after unzipping.
+1. `POST /documents/parts` for each part: `{"upload": "<32 hex characters, new for each upload>", "index": 0, "content": "<base64>"}`.
+   At most 200 parts of about 750 KB each. Sending a part again replaces it.
+2. `POST /documents`: `{"filename": "...", "upload": "...", "parts": 2, "size": 913000}` joins and reads them. `size` is the number of
+   bytes sent, and is optional.
+
+- **Nothing is read half:** a missing part or a different `size` answers 409, and the document has to be sent again.
+- **Any instance can take any part.** Parts wait in the shared database (`knowledge_items`, type `UPLOAD_PART`), without a migration.
+- **They are not kept.** They are deleted once the document has been read, even when it could not be read. An upload that was never finished
+  is deleted after 30 minutes, also when nobody uploads anything else.
+- **Uploads are kept apart by their random ID,** not by person: behind the ingress every request has the same service identity.
+- **The limit is 10 MB,** however the document is sent, and also after unzipping. `"encoding": "gzip"` on `POST /documents` says that the
+  document, or its joined parts, is gzipped.
+- **The file never reaches the log,** also with `LOG_PAYLOADS=full`: only its name and length do.
+
+## Is the deployed backend new enough?
+
+`GET /transformation-agent/ready` returns `data.api_level` (`backend/app/version.py`). The UI compares it with the level it needs and says so
+when the deployed backend is older. Level 1: documents in parts. A backend without `api_level` is older than that.

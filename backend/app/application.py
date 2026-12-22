@@ -52,5 +52,6 @@ def create_application() -> FastAPI:
         result = readiness()
         return JSONResponse(result, status_code=200 if result['st'] else 503)
 
-    application.add_middleware(RequestLoggingMiddleware)
+    # Every endpoint without a value in its path is named in the log; anything else stays "an unknown path".
+    application.add_middleware(RequestLoggingMiddleware, routes={'/api/v2' + route.path for route in integration_api.routes if '{' not in route.path})
     return application

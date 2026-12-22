@@ -8,7 +8,7 @@ from app.models.user import UserModel
 from app.schemas.feedback import Feedback
 from app.schemas.transformations import TransformationChatRequest, TransformationTestRequest, TemplateToolsRequest, MappingDiscoveryRequest
 from app.schemas.onboarding import AppendRequest, ClassifyRequest, DocumentPart, DocumentRequest, FieldPresetRequest, OnboardRequest, PlanRequest, PresetRequest
-from app.services import contract_presets, onboarding, presets, transformations
+from app.services import contract_presets, onboarding, presets, transformations, uploads
 from app.services.feedback import submit_feedback
 from app.transformations import local_model
 
@@ -70,7 +70,7 @@ def documents(request: DocumentRequest, user: UserModel = Depends(get_current_us
 @router.post('/documents/parts')
 @_log_traced('app.api.transformation_handoff.document_part', level=10)
 def document_part(request: DocumentPart, user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
-    return onboarding.save_part(request, user, db)
+    return uploads.save_part(request, user, db)
 
 
 @router.post('/documents/plan')

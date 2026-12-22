@@ -7,7 +7,7 @@ from app.core import activity
 from app.core.observability import exception_event, traced
 from app.schemas.onboarding import OnboardRequest
 from app.schemas.transformations import TransformationChatRequest, TransformationTestRequest
-from app.services import presets, transformations
+from app.services import presets, transformations, uploads
 from app.services.field_learning import current_model
 from app.transformations import document_plan
 from app.transformations.document_parser import STATUS_NAMES, canonical, parse_document
@@ -17,84 +17,24 @@ from app.transformations.workbench import leaves, normalize, path_name, xml_root
 MAX_TESTS = 8
 
 
-MAX_DOCUMENT = 10_000_000
-
-
-PART_KIND = 'UPLOAD_PART'
-PART_LIFETIME = 3600
-
-
-def save_part(request, user, db):
-    """One part of a document sent in parts. Parts are the person's own and are deleted once joined, or after an hour."""
-    import time
-    from app.knowledge.db_models import KnowledgeItemModel as Item
-    now = time.time()
-    rows = db.query(Item).filter_by(user_id=user.id, knowledge_type=PART_KIND).all()
-    for row in rows:
-        if now - (row.metadata_json or {}).get('at', 0) > PART_LIFETIME:
-            db.delete(row)
-    key = f'{request.upload}:{request.index}'
-    row = next((r for r in rows if r.key == key), None)
-    if row is None and sum(r.key.startswith(request.upload + ':') for r in rows) >= 20:
-        raise HTTPException(422, 'This upload has too many parts.')
-    if row is None:
-        db.add(Item(knowledge_type=PART_KIND, key=key, value={'content': request.content}, confidence=0, scope='USER',
-                    user_id=user.id, source='upload', metadata_json={'at': now}))
-    else:
-        row.value, row.metadata_json = {'content': request.content}, {'at': now}
-    db.commit()
-    return {'success': True, 'data': {'upload': request.upload, 'index': request.index}}
-
-
-def joined(request, user, db):
-    """The parts of an upload, in order, as one file; they are deleted as they are read."""
-    import base64
-    from app.knowledge.db_models import KnowledgeItemModel as Item
-    rows = {r.key: r for r in db.query(Item).filter(Item.user_id == user.id, Item.knowledge_type == PART_KIND,
-                                                       Item.key.like(request.upload + ':%')).all()}
-    keys = [f'{request.upload}:{i}' for i in range(request.parts)]
-    if any(key not in rows for key in keys):
-        raise HTTPException(422, 'Part of the file did not arrive. Upload it again.')
-    data = b''.join(base64.b64decode(rows[key].value['content'], validate=True) for key in keys)
-    for row in rows.values():
-        db.delete(row)
-    db.commit()
-    return data
-
-
-def uploaded(request, user=None, db=None):
-    """The file's bytes: base64 decoded or joined from its parts, and unzipped when the browser compressed it, never past 10 MB."""
-    import base64
-    import zlib
-    data = joined(request, user, db) if request.upload else base64.b64decode(request.content, validate=True)
-    if len(data) > MAX_DOCUMENT + 1_000_000:
-        raise HTTPException(422, 'The file is larger than 10 MB. Upload only the API sections.')
-    if request.encoding == 'gzip':
-        unzip = zlib.decompressobj(16 + zlib.MAX_WBITS)
+def parsed(request, user, db):
+    """The document as operations. Whatever happens to it, nothing of the file is left behind."""
+    try:
+        data = uploads.received(request, user, db)
         try:
-            data = unzip.decompress(data, MAX_DOCUMENT + 1)
-        except zlib.error as exc:
-            raise HTTPException(422, 'The file did not arrive intact. Upload it again.') from exc
-        if len(data) > MAX_DOCUMENT or unzip.unconsumed_tail or not unzip.eof:
-            raise HTTPException(422, 'The file is larger than 10 MB. Upload only the API sections.')
-    return data
+            return parse_document(re.split(r'[\\/]', request.filename)[-1], data)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except Exception as exc:
+            exception_event('app.services.onboarding.read_document', exc, handled=True)
+            raise HTTPException(422, 'This document could not be read. Save it again, or upload it in another format.') from exc
+    finally:
+        uploads.discard(request, user, db)
 
 
 @traced('app.services.onboarding.read_document', level=10)
 def read_document(request, user, db):
-    import binascii
-    try:
-        data = uploaded(request, user, db)
-        result = parse_document(re.split(r'[\\/]', request.filename)[-1], data)
-    except HTTPException:
-        raise
-    except binascii.Error as exc:
-        raise HTTPException(422, 'The file did not arrive intact. Upload it again.') from exc
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
-    except Exception as exc:
-        exception_event('app.services.onboarding.read_document', exc, handled=True)
-        raise HTTPException(422, 'This document could not be read. Save it again, or upload it in another format.') from exc
+    result = parsed(request, user, db)
     available = presets.all_presets(user, db)
     plan = document_plan.build(result, available)
     attach_plan(result, plan)
@@ -127,10 +67,7 @@ def attach_plan(result, plan):
 @traced('app.services.onboarding.plan_document', level=10)
 def plan_document(request, user, db):
     """The plan alone, in the prompt's format. With `plan`, a plan written elsewhere is put through the prompt's final check."""
-    try:
-        result = parse_document(re.split(r'[\\/]', request.filename)[-1], uploaded(request, user, db))
-    except ValueError as exc:
-        raise HTTPException(422, str(exc) or 'The file did not arrive intact. Upload it again.') from exc
+    result = parsed(request, user, db)
     available = presets.all_presets(user, db)
     if request.plan is not None:
         plan, notes = document_plan.check(request.plan, result['text'], available)

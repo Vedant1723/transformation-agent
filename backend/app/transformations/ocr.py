@@ -8,16 +8,29 @@ import io
 import os
 import shutil
 import subprocess
+import time
 
 from PIL import Image, UnidentifiedImageError
 
 MAX_PICTURES = 25          # Per document: OCR is slow, and a document rarely has more sample pictures than this.
 MAX_PIXELS = 12_000_000    # Larger pictures are scaled down first.
 TIMEOUT = 20
+BUDGET = 30                # Seconds from the start of a document in which pictures are still read: proxies usually stop waiting after 60.
 
 
 def available():
     return os.getenv('DOCUMENT_OCR', 'auto').lower() not in ('off', 'false', '0', 'no') and shutil.which('tesseract') is not None
+
+
+class Allowance:
+    """How many pictures of one document may still be read. The rest are reported like any unreadable picture, never guessed."""
+
+    def __init__(self):
+        self.seen, self.until = 0, time.monotonic() + BUDGET
+
+    def another(self):
+        self.seen += 1
+        return self.seen <= MAX_PICTURES and time.monotonic() < self.until and available()
 
 
 def worth_reading(width, height):

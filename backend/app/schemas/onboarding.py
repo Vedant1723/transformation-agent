@@ -1,6 +1,9 @@
 """Public contracts for partner documents, standard APIs and one-click onboarding."""
 from typing import Any, Literal
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
+
+UPLOAD_ID = r'^[a-f0-9]{32}$'
+MAX_PARTS = 200  # 10 MB in parts of 50 KB, the smallest the UI falls back to.
 
 
 class DocumentRequest(BaseModel):
@@ -9,21 +12,16 @@ class DocumentRequest(BaseModel):
     content: str = Field(default='', max_length=13_400_000, description='The file, base64 encoded. At most 10 MB before encoding.')
     # gzip: the browser compressed the file first, so a contract fits under a proxy's request limit. At most 10 MB once unzipped.
     encoding: Literal['gzip'] | None = None
-    # Sent in parts instead (POST /documents/parts), so each request stays under a proxy's 1 MB limit: the upload and how many parts.
-    upload: str | None = Field(default=None, pattern=r'^[a-f0-9]{32}$')
-    parts: int | None = Field(default=None, ge=1, le=20)
-
-    @model_validator(mode='after')
-    def _one_way(self):
-        if bool(self.content) == bool(self.upload and self.parts):
-            raise ValueError('Send the file as content, or as an upload with its number of parts.')
-        return self
+    # Instead of content: a file already sent in parts (POST /documents/parts), so that no request is over a proxy's limit.
+    upload: str | None = Field(default=None, pattern=UPLOAD_ID)
+    parts: int | None = Field(default=None, ge=1, le=MAX_PARTS)
+    size: int | None = Field(default=None, ge=1, le=10_000_000, description='Bytes of all parts together, to check that everything arrived.')
 
 
 class DocumentPart(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    upload: str = Field(pattern=r'^[a-f0-9]{32}$')
-    index: int = Field(ge=0, lt=20)
+    upload: str = Field(pattern=UPLOAD_ID, description='The same random 32 hex digits for every part of one file.')
+    index: int = Field(ge=0, lt=MAX_PARTS)
     content: str = Field(min_length=1, max_length=1_000_000, description='One part of the file, base64 encoded.')
 
 

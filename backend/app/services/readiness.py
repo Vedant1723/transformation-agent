@@ -3,6 +3,7 @@ from app.core.observability import traced as _log_traced, exception_event as _lo
 import os
 from sqlalchemy import inspect, text
 from app.database.session import engine
+from app.version import API_LEVEL
 from app.transformations.local_model import status
 
 
@@ -25,6 +26,6 @@ def readiness():
     ready = all(checks.values())
     return {'st': ready, 'msg': 'success' if ready else 'failure',
             'msgId': 'SUCCESS' if ready else 'SERVICE_UNAVAILABLE',
-            'data': {'ready': ready, 'checks': checks, 'worker_liveness': 'not_checked',
+            'data': {'ready': ready, 'checks': checks, 'api_level': API_LEVEL, 'worker_liveness': 'not_checked',
                      'java_execution': 'not_checked',
                      'scope': 'Database/schema and optional model files only. Java execution is checked on actual transformation calls.'}}

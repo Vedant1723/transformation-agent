@@ -66,3 +66,20 @@ def test_ocr_quote_damage_is_repaired_and_names_confirmed():
     assert payload == {'amount': 1, 'meterNo': '1', 'extra': 2} and corrected == [('ramount', 'amount')] and unconfirmed == ['extra']
     # Two documented names one letter away: unclear, so nothing is changed.
     assert confirm_names({'cade': 1}, ['code', 'cafe'])[1] == []
+
+
+def test_reading_pictures_stops_before_a_proxy_gives_up(monkeypatch):
+    from app.transformations import ocr
+    now = [100.0]
+    monkeypatch.setattr(ocr.time, 'monotonic', lambda: now[0])
+    monkeypatch.setattr(ocr, 'available', lambda: True)
+    pictures = ocr.Allowance()
+    assert pictures.another()
+    now[0] += ocr.BUDGET - 1
+    assert pictures.another()
+    now[0] += 2
+    assert not pictures.another()
+    # One picture may still be under way when the time is up, so both together stay under the usual 60 seconds.
+    assert ocr.BUDGET + ocr.TIMEOUT < 60
+    pictures = ocr.Allowance()
+    assert [pictures.another() for _ in range(ocr.MAX_PICTURES + 1)] == [True] * ocr.MAX_PICTURES + [False]

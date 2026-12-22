@@ -139,21 +139,19 @@ def traced(operation, level=logging.DEBUG):
 
 
 class RequestLoggingMiddleware:
-    def __init__(self, app):
+    def __init__(self, app, routes=()):
         self.app = app
+        # Do not log arbitrary paths or query strings: either may contain secrets.
+        self.known = {'/health', '/ready', *routes}
 
     async def __call__(self, scope, receive, send):
         if scope['type'] != 'http':
             return await self.app(scope, receive, send)
         token = correlation_id.set(uuid4().hex)
         started, status = time.monotonic(), 500
-        # Do not log arbitrary paths or query strings: either may contain secrets.
-        known = {'/health', '/ready', '/api/v2/health', '/api/v2/docs', '/api/v2/openapi.json'}
-        known.update('/api/v2/transformations/' + action for action in ('mapping-fields', 'generate', 'test', 'tools', 'feedback', 'model', 'documents', 'presets', 'onboard'))
-        known.update('/api/v2/biller-ai/' + action for action in ('status', 'ask', 'read', 'new', 'draft', 'apply', 'history'))
         # Mounted applications receive the full path; compare without the context path.
         path = scope.get('path', '').removeprefix(scope.get('root_path', ''))
-        route = path if path in known else 'unmatched'
+        route = path if path in self.known else 'unmatched'
         # Kubernetes probes call these every few seconds; show them only when they fail.
         probe = route in ('/health', '/ready', '/api/v2/health')
         shown = scope.get('root_path', '') + route if route != 'unmatched' else 'an unknown path'
