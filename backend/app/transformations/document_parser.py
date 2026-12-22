@@ -23,8 +23,13 @@ REQUEST = re.compile(r'(?i)\b(requests?|req|inputs?|we send|you send|sent to)\b'
 RESPONSE = re.compile(r'(?i)\b(responses?|resp|outputs?|repl(?:y|ies)|returns?|callback)\b')
 FAILED = re.compile(r'(?i)\b(fail\w*|errors?|negative|invalid|unsuccessful|declined|rejected)\b')
 HEADERS = re.compile(r'(?i)\bheaders?\b')
-ENDPOINT = re.compile(r'(?i)\b(GET|POST|PUT|PATCH|DELETE)\b[\s:|]+((?:https?://|/)[^\s"\'<>|]+)')
+# An address, a path, or either behind a placeholder: "https://host/pay", "/v2/pay", "{baseUrl}/v2/pay", "{{base_url}}/v2/pay", "<host>/v2/pay".
+_BASE = r'(?:https?://|\{\{?[\w .-]{1,40}\}?\}(?=[/:])|<[\w .-]{1,40}>(?=[/:])|\[[\w .-]{1,40}\](?=[/:])|/(?=[\w{:]))'
+ENDPOINT = re.compile(r'(?i)\b(GET|POST|PUT|PATCH|DELETE)\b[\s:|]+(' + _BASE + r'[^\s"\'<>|]*)')
 URL = re.compile(r'(?i)https?://[^\s"\'<>|]+')
+# After "URL:" or "Endpoint:" the address may also be a bare path: "URL: v2/invoices/details", "Endpoint | api.example.com/pay".
+LABELLED_URL = re.compile(r'(?i)\b(?:url|uri|end-?point|path|resource|address)\b[\w ()]{0,20}?\s*[:|=–-]\s*(?:(?:GET|POST|PUT|PATCH|DELETE)\b[\s:|]+)?'
+                          r'(' + _BASE + r'[^\s"\'<>|]*|[\w.-]{2,}(?::\d+)?/[^\s"\'<>|]+)')
 STATUS_NAMES = ('responsecode', 'statuscode', 'resultcode', 'respcode', 'returncode', 'code', 'status', 'result', 'txnstatus',
                 'transactionstatus', 'success', 'errorcode')
 COLUMNS = {
@@ -372,7 +377,8 @@ def parse_blocks(blocks):
 
     def endpoint(text, page):
         match = ENDPOINT.search(text)
-        link = match[2] if match else (URL.search(text) or [''])[0] if re.search(r'(?i)\b(url|uri|endpoint|curl)\b', text) else ''
+        labelled = LABELLED_URL.search(text)
+        link = match[2] if match else labelled[1] if labelled else (URL.search(text) or [''])[0] if re.search(r'(?i)\b(url|uri|endpoint|curl)\b', text) else ''
         method = match[1].upper() if match else (re.search(r'(?i)\bmethod\b\W{0,4}(GET|POST|PUT|PATCH|DELETE)\b', text) or ['', ''])[1].upper()
         if not link and not method:
             return

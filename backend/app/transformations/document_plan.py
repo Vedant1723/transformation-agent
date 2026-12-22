@@ -22,26 +22,63 @@ PROMPT = Path(__file__).with_name('prompts') / 'document_plan.md'
 CATEGORIES = ('LOOKUP', 'PROCESS_TRANSACTION')
 
 # What an operation does, in the document's own words. Names, URLs and methods are never read.
+# Each rule is an action and what it acts on: (weight, pattern). The first action in a sentence says what the operation does,
+# so "posts a payment and returns the payment status" is a payment and "returns the status of a payment" is a lookup.
+_FEW = r"(?:[\w'’-]+ ){0,4}?"
+_PAYMENT = r'(?:payments?|transactions?|purchases?|transfers?|collections?|orders?|sales?)\b(?! (?:status|history|details? of))'
+_READABLE = (r'(?:(?:payment|transaction|order) (?:status|history|details?|information|records?|list)|customers?|clients?|subscribers?|students?|taxpayers?|members?|accounts?|'
+             r'bills?|billers?|invoices?|receipts?|meters?|balances?|amounts?|fees?|arrears|debts?|outstanding|details?|information|info|names?|status|records?|history|'
+             r'statements?|products?|packages?|bundles?|tariffs?|prices?|references?|profiles?|declarations?|transactions?)\b')
 DOES = {
     'LOOKUP': [
-        (3, r'\b(?:status of (?:a |an |the )?(?:\w+ ){0,2}(?:payment|transaction|request|order|transfer)s?|(?:payment|transaction|txn|order) status|check(?:s|ing)? (?:the )?status)\b'),
-        (2, r'\b(?:validat\w*|verif\w*|look ?ups?|enquir\w*|inquir\w*|retriev\w*|fetch\w*)\b'),
-        (2, r'\b(?:gets?|returns?|reads?|shows?|queries|query) (?:the |a |an )?(?:customer|account|bill|biller|balance|amount due|outstanding|details?|name|status)\b'),
-        (1, r'\b(?:balance|amount due|outstanding amount|customer details|account details|bill details)\b'),
+        (3, r'\b(?:status of (?:a |an |the )?(?:\w+ ){0,2}(?:payment|transaction|request|order|transfer)s?|(?:quer(?:y|ies)|check(?:s|ing)?|get|gets|returns?|enquir\w*) (?:the )?(?:payment |transaction |txn |order )?status)\b'),
+        (2, r'\b(?:validat\w*|verif\w*|look(?:s|ing)?[ -]?ups?|enquir\w*|inquir\w*|retriev\w*|fetch\w*|check(?:s|ing)?|quer(?:y|ies|ying)|search(?:es|ing)?|finds?|finding|know(?:s|ing)?)\b'),
+        (2, r'\bconfirm(?:s|ing)? (?:that|whether|if|(?:the |a )?(?:\w+ )?(?:details?|names?|identity|existence|validity|account|customer))\b'),
+        (2, r'\b(?:gets?|getting|returns?|reads?|shows?|displays?|lists?|views?|gives?|provid\w*|obtain\w*|(?<!this )(?<!the )(?<!an )(?<!a )(?<!api )(?<!following )(?<!each )(?<!post )(?<!get )requests?|sees?|pulls?) ' + _FEW + _READABLE),
         (2, r'\b(?:changes nothing|read[- ]only|does not change)\b'),
     ],
     'PROCESS_TRANSACTION': [
-        (3, r'\b(?:revers\w*|refund\w*|cancel\w* (?:a |the )?(?:payment|transaction))\b'),
-        (2, r'\b(?:pays?|paying|purchas\w*|debits?|debiting|credits? (?:the|a|an)|top ?ups?|recharg\w*|vend\w*|transfers?|settl\w*)\b'),
-        (2, r'\b(?:post\w*|process\w*|confirm\w*|record\w*|initiat\w*|start\w*|complet\w*|submit\w*|make\w*|execut\w*) (?:a |the |an )?(?:bill )?(?:payment|transaction|purchase|order|transfer)s?\b'),
-        (1, r'\bpayments?\b(?! status)'),
+        (3, r'\b(?:revers(?:e|es|ed|ing|al)\w*|refund\w*|void(?:s|ing)?|cancel\w* ' + _FEW + r'(?:payment|transaction)s?)\b'),
+        (3, r'\b(?:notif\w*|inform(?:s|ing)?|mark(?:s|ing)?|updat\w*|set(?:s|ting)?|chang\w*|report(?:s|ing)?)\b[^.;]{0,60}?\b(?:paid|settled|' + _PAYMENT + r'|(?:payment|transaction) status)'),
+        (2, r'\b(?:pays?|paying|buys?|buying|purchas\w*|debits?|debiting|credit(?:s|ing)? (?:the|a|an)|top(?:s|ping)?[ -]?ups?|recharg\w*|vend(?:s|ing)?|transfers?|transferring|'
+            r'settl\w*|disburs\w*|withdraw\w*|deposit\w*|remit\w*|redeem\w*)\b'),
+        (2, r'\b(?:post|process|confirm|record|initiat|start|complet|submit|submitt|mak|execut|perform|send|push|receiv|captur|register|sav|acknowledg|stor|insert|creat|trigger|request|'
+            r'forward|accept|finali[sz]|authori[sz]|approv)(?:s|es|e|ed|ing)? ' + _FEW + _PAYMENT),
+        (2, r'\b(?:post|process|record|register|sav|receiv|submit|captur|stor|report)(?:s|es|e|ing)? ' + _FEW + r'(?:fees?|bills?|invoices?|amounts?|money|funds|dues|premiums?|contributions?|tax(?:es)?) (?:paid|received|collected)\b'),
+        (2, r'\b(?:payment|transaction|purchase|transfer)s? (?:is|are|will be|gets?) (?:then )?(?:post|process|confirm|record|submitt|made|sent|sav|complet|execut|initiat)\w*'),
     ],
     'OTHER': [
-        (3, r'\b(?:creat\w*|open\w*|regist\w*|onboard\w*) (?:a |an |the )?(?:new )?(?:account|customer|user|wallet|subscriber)s?\b'),
-        (3, r'\b(?:log ?in|sign ?in|authenticat\w*|(?:generat\w*|get\w*|obtain\w*|refresh\w*) (?:an? |the )?(?:access )?token)\b'),
-        (2, r'\b(?:updat\w*|delet\w*|remov\w*|chang\w*) (?:the |a |an )?(?:customer|profile|account|user|subscriber|details?)\b'),
+        (3, r'\b(?:creat|open|regist|onboard|add|enrol|enroll)(?:s|es|e|ers|er|ing)? (?:a |an |the )?(?:new )?(?:\w+ )?(?:account|customer|user|wallet|subscriber|merchant|agent|operator|partner|teller|cashier|beneficiary|employee|device|till|role|webhook|session)s?\b'),
+        (3, r'\b(?:log(?:s|ging)? ?in|sign(?:s|ing)? ?in|authenticat\w*)\b'),
+        (3, r'\b(?:generat|get|obtain|refresh|request|issu|renew|retriev|return|creat|receiv)(?:s|es|e|ing)? (?:an? |the |your |new |valid |expired ){0,2}'
+            r'(?:(?:access|bearer|auth\w*|security|session|jwt|api|oauth2?|refresh) ){0,2}tokens?\b(?! (?:for|of) (?:the |a )?(?:\w+ )?(?:meter|purchase|payment|units|electricity))'),
+        (2, r"\b(?:updat|delet|remov|chang|modif|edit|reset|activat|deactivat|suspend|block)\w* (?:[\w'’-]+ ){0,3}?(?:customer|profile|account|user|subscriber|agent|details?|password|pin)\b"),
     ],
 }
+# Counted only when a sentence names no action: "Bill payment.", "Balance of the meter."
+MENTIONS = {'LOOKUP': r'\b(?:balance|amount due|outstanding amount|(?:customer|account|bill|invoice) details)\b', 'PROCESS_TRANSACTION': r'\bpayments?\b(?! (?:status|history|details))'}
+# When it is called, or which thing is meant; not what it does: "before paying", "so that the customer can pay", "bills to be paid".
+_IF = r"(?i)(?<!know )(?<!check )(?<!checks )(?<!confirm )(?<!confirms )(?<!verify )(?<!verifies )\b"
+CALLED_WHEN = re.compile(_IF + r"(?:after|once|when|whenever|while|if|in case)\b[^,.;]*")
+NOT_ITS_JOB = re.compile(
+    r"(?i)\b(?:before|prior to|ahead of|until|so that|so the)\b[^,.;]*|"
+    # "Notifies the utility that a bill has been paid" is about that payment, so this one stays.
+    # In "checks that the customer is registered" the clause is what it checks, so it stays as well.
+    r"(?<!check )(?<!checks )(?<!verify )(?<!verifies )(?<!confirm )(?<!confirms )(?<!ensure )(?<!ensures )(?<!validate )(?<!validates )"
+    r"\b(?:that|which|who) (?![\w ]{0,30}\bbeen (?:paid|settled|received|credited)\b)(?:(?:the |an? )?\w+ )?(?:was|were|has|have|had|is|are|will be|can|may|must|should|needs?|wants?|timed|failed)\b(?! (?:used|called|meant|for))[^,.;]*|"
+    r"\bto be (?:paid|settled|collected)\b|\b(?:has|have|wants?|needs?|amounts?) to pay\b[^,.;]*")
+# The sentence is about the operation itself: "This API ...", "The service allows ...", "It is used to ...", "Used for ...".
+CALL = r"(?:api|end-?point|(?:web ?)?service|method|operation|function|request|call|resource|interface|url|message)"
+ABOUT_IT = re.compile(r"(?i)\b(?:this|following|above|below)\s+(?:[\w-]+\s+){0,2}?" + CALL + r"s?\b|"
+                      r"^\W*(?:the |an? )?(?:[\w-]+\s+){0,3}?" + CALL + r"\s+(?:is|are|will|can|shall|should|must|may|to|for|that|which|used?|[a-z]+s)\b|"
+                      r"^\W*(?:it\b|(?:is |to be )?used? (?:to|for|by|when)\b)")
+# Labels. After "Request", "Fields" or "Response codes" come details; "Method", "URL" and "POST" only say how to call it.
+EXPLAINS = re.compile(r'(?i)(?:(?:short|brief|general|api|service|method|operation|functional) )?(?:description|purpose|summary|overview|objective|function(?:ality)?|usage|definition|about|introduction)')
+SECTION = (r'apis?|services?|end-?points?|operations?|methods?|functions?|calls?|requests?|responses?|parameters?|params?|samples?|examples?|payloads?|body|headers?|fields?|json|xml|'
+           r'success(?:ful)?|errors?|failures?|failed')
+HOW = SECTION + (r'|types?|descriptions?|details|inputs?|outputs?|codes?|formats?|tables?|lists?|mandatory|optional|required|https?|rest|soap|post|get|put|patch|delete|url|uri|path|verb|names?|'
+                 r'values?|keys?|versions?|protocols?|ports?|environments?|content|results?|status|data|the|of|for|and|is|are|as|with|follows|following|below|query|string')
+DETAILS = re.compile(r'(?i)\b(?:requests?(?! (?:method|url|uri|type|path))|responses?|inputs?|outputs?|param\w*|fields?|headers?|samples?|examples?|payloads?|body|errors?|failures?|codes?|results?|query)\b')
 STANDARD = {'LookupDetails': 'LOOKUP', 'TxnStatus': 'LOOKUP', 'AccountStatus': 'LOOKUP', 'ProcessTxn': 'PROCESS_TRANSACTION', 'CreateAccount': 'OTHER'}
 SECRET = re.compile(r'(?i)^(?:pass(?:word|wd)?|pwd|secret|.*token|api[-_]?key|apikey|access[-_]?key|private[-_]?key|client[-_]?secret|'
                     r'signature|pin|mpin|otp|cvv2?|authorization|credentials?|x-api-key)$')
@@ -92,23 +129,39 @@ def redact(value):
     return walk(copy.deepcopy(value))
 
 
+HEADING = 200     # Characters: nothing longer is a heading.
+STATEMENT = 2000  # Characters of a sentence that are read to find what an operation does.
+
+
+def bare(text, words=SECTION):
+    """A heading without its number and without words that every section has: "4.3 Confirm Payment Request:" is "confirm payment"."""
+    text = re.sub(r'(?i)^\s*(?:section |step )?\d+(?:\.\d+)*[.)]?\s+', '', str(text))
+    return ' '.join(re.findall(r'\w+', re.sub(rf'(?i)\b(?:{words})\b', ' ', text).lower()))
+
+
 def sentences(lines, name):
     """Prose only: not the heading, not samples, not field-table rows."""
+    title = bare(name)
     # A PDF gives each printed line on its own. A long line that does not end a sentence wraps onto the next one.
-    joined = []
+    # Only the last printed line is looked at, so the time grows with the text and not with its square.
+    joined, length = [], 0
     for row in '\n'.join(str(l or '') for l in lines).splitlines():
-        before = joined[-1] if joined else ''
-        if len(before) >= 50 and before.strip() != name and not re.search(r'[.!?:|}\]]\s*$', before) and re.match(r'\s*[A-Za-z(]', row) \
-                and ' | ' not in before and ' | ' not in row and not re.match(r'\s*[A-Z][\w ]{0,40}:', row):
-            joined[-1] = before.rstrip() + ' ' + row.strip()
+        last = joined[-1][-1] if joined else ''
+        wraps = length >= 50 and ' | ' not in last and ' | ' not in row and not last.rstrip().endswith(('.', '!', '?', ':', '|', '}', ']')) \
+            and re.match(r'\s*[A-Za-z(]', row) and not re.match(r'\s*[A-Z][\w ]{0,40}:', row) \
+            and not (len(joined[-1]) == 1 and len(last) <= HEADING and bare(last) == title)
+        if wraps:
+            joined[-1].append(row.strip())
+            length += len(row)
         else:
-            joined.append(row)
-    for line in ['\n'.join(joined)]:
-        for piece in re.split(r'(?<=[.!?])\s+|\n', line):
+            joined.append([row])
+            length = len(row)
+    for rows in joined:
+        for piece in re.split(r'(?<=[.!?])\s+', ' '.join(row.rstrip() for row in rows)):
             piece = piece.strip(' \t-•*–')
-            # The prompt forbids judging by URL or method, so their lines are not read.
-            if len(piece) < 8 or piece == name or ' | ' in piece or re.match(r'\s*[{}<\["]', piece) or re.search(r'[{}<>]', piece) \
-                    or re.search(r'(?i)https?://|^\s*(?:url|uri|endpoint|method|path|curl)\b', piece):
+            # The prompt forbids judging by name, URL or method, so lines that only give those are not read.
+            if len(piece) < 8 or len(piece) <= HEADING and bare(piece) in ('', title) or ' | ' in piece or re.match(r'\s*[{}<\["]', piece) or re.search(r'[{}<>]', piece) \
+                    or re.search(r'(?i)https?://|^\s*curl\b|^\s*(?:(?:api|service|operation|http) )?(?:url|uri|endpoint|method|path|name)\s*(?:[:|=-]|/|$|(?:get|post|put|patch|delete)\b(?! \w+ \w+))', piece):
                 continue
             yield piece
 
@@ -136,28 +189,78 @@ def in_document(evidence, document):
 
 # ---------------------------------------------------------------- what an operation does
 
+def described(lines, name):
+    """(text under a "Description" label, text before the request and response, text after them), as lists of lines.
+    Samples, tables, field lists, codes, URLs and methods are in none of them: they show how to call it, not what it does."""
+    labelled, lead, rest = [], [], []
+    part, opened, column = lead, lead, False
+    for line in '\n'.join(str(l or '') for l in lines).splitlines():
+        text = line.strip(' \t-•*–')
+        if not text or (name and bare(text) == bare(name) and bare(name)):
+            continue
+        split = re.match(r'([^:|]{1,40}?)\s*(?::|\||\s[-–—])\s+(.*)$', text)
+        head, tail = (split[1].strip(), split[2].strip()) if split else (text.rstrip(' :'), '')
+        if EXPLAINS.fullmatch(bare(head, 'the|of') if re.match(r'\d', head) else head) and not column:
+            part = labelled
+            if tail:
+                labelled.append(tail)
+            continue
+        label = not bare(head, HOW) and not text.endswith('.')
+        detail = label and bool(DETAILS.search(head))
+        # "Parameter", "Type", "Description" on lines of their own are a table's column names.
+        column = label and not tail and (detail or column or bool(re.fullmatch(r'(?i)types?|mandatory|optional|required|names?|values?|keys?', head)))
+        field = bool(tail) and re.fullmatch(r'[A-Za-z_][\w.\[\]]*', head) and not re.fullmatch(r'(?i)notes?|important|authentication|authori[sz]ation|security|encryption|signing', head)
+        if detail or field or re.match(r'[{}<\["]|(?i:curl)\b|\d{2,4}\s', text) or (' | ' in text and not label):
+            part = opened = rest
+        elif label or re.fullmatch(r'(?:GET|POST|PUT|PATCH|DELETE|HEAD)\s+\S+', text):
+            part = opened
+        else:
+            part.append(line)
+    return labelled, lead, rest
+
+
+def action(sentence):
+    """({category: weight}, is it certain, does it open the sentence) for what a sentence says is done; {} when it names no action."""
+    its_job = NOT_ITS_JOB.sub(' ', sentence[:STATEMENT])
+    # "Called when the customer pays" names no action of its own, so when it is called is a hint. "Called before ..." is none.
+    for text, certain in ((CALLED_WHEN.sub(' ', its_job), True), (its_job, False)):
+        hits = [(match.start(), -weight, kind) for kind, rules in DOES.items() for weight, pattern in rules for match in re.finditer(pattern, text, re.I)]
+        if not hits:
+            continue
+        start = min(hits)[0]
+        # "Validates the account and posts the payment" does both, so it is not a lookup.
+        both = [hit for hit in hits if hit[2] == 'PROCESS_TRANSACTION' and hit[0] > start and re.search(r'(?i)(?:,|\b(?:and|then|also|or))\s*$', text[:hit[0]])]
+        if both and certain:
+            return {'PROCESS_TRANSACTION': -both[0][1]}, True, not text[:start].strip()
+        # The earliest action counts. When one phrase fits two categories, the more telling rule does.
+        weight = min(hit[1] for hit in hits if hit[0] == start)
+        kinds = {kind: -weight for at, value, kind in hits if at == start and value == weight}
+        return kinds, certain, not re.sub(r'(?i)^\W*(?:to|for|and|then|also|it)?\W*$', '', text[:start])
+    return {}, False, False
+
+
 def classify(item):
-    """(category, evidence, reason). Judged on what the document says the operation does."""
-    best, scores = {}, {kind: 0 for kind in DOES}
-    for sentence in describes(item.get('text') or [], item['name']):
-        low = sentence.lower()
-        hits = {kind: sum(weight for weight, pattern in rules if re.search(pattern, low)) for kind, rules in DOES.items()}
-        # "Check the status of a payment" reads a status: the word payment does not make it a payment.
-        if re.search(DOES['LOOKUP'][0][1], low):
-            hits['PROCESS_TRANSACTION'] = 0
-        for kind, hit in hits.items():
-            scores[kind] += hit
-            if hit and (kind not in best or hit > best[kind][0]):
-                best[kind] = (hit, sentence)
-    ranked = sorted(scores.items(), key=lambda pair: pair[1], reverse=True)
-    (top, score), (_, second) = ranked[0], ranked[1]
-    if not score:
-        return 'UNCERTAIN', None, 'The document does not say what this operation does.'
-    if score == second:
-        return 'UNCERTAIN', None, 'The document describes this operation in ways that fit more than one category.'
-    if top == 'OTHER':
-        return 'OTHER', quote(best[top][1]), 'It neither reads data nor handles a transaction.'
-    return top, quote(best[top][1]), ''
+    """(category, evidence, reason). Judged on what the document says the operation does: its description decides."""
+    labelled, lead, rest = described(item.get('text') or [], item['name'])
+    for lines, about in ((labelled, False), (lead, False), (rest, True)):
+        said = [(sentence, *action(sentence), bool(ABOUT_IT.search(sentence[:STATEMENT]))) for sentence in describes(lines, item['name'])]
+        # Among the details, only a sentence about the operation itself can say what it does.
+        said = [one for one in said if one[1] and (one[4] and one[2] or not about)]
+        # The first sentence about the operation, before one about the bank or the customer, and a plain statement before a hint.
+        said.sort(key=lambda one: (not one[2], not (one[3] or one[4])))
+        if said:
+            sentence, kinds, *_ = said[0]
+            if len(kinds) > 1 or 'LOOKUP' in kinds and any('PROCESS_TRANSACTION' in other[1] and other[2] and other[4] for other in said):
+                return 'UNCERTAIN', None, 'The document describes this operation in ways that fit more than one category.'
+            kind = next(iter(kinds))
+            return kind, quote(sentence), 'It neither reads data nor handles a transaction.' if kind == 'OTHER' else ''
+        if not about:
+            # "Bill payment." or "Balance of the agent" names no action, but says enough.
+            for sentence in describes(lines, item['name']):
+                found = [kind for kind, pattern in MENTIONS.items() if len(sentence.split()) <= 6 and re.search(pattern, sentence, re.I)]
+                if len(found) == 1:
+                    return found[0], quote(sentence), ''
+    return 'UNCERTAIN', None, 'The document does not say what this operation does.'
 
 
 def preset_category(preset):
@@ -174,17 +277,41 @@ def preset_category(preset):
 UNDOES = re.compile(r'(?i)\b(?:revers\w*|refund\w*|cancel\w*|void\w*|roll ?back)\b')
 
 
+# What a lookup is about: an earlier transaction, or a customer, an account or a bill.
+A_TRANSACTION = re.compile(r'(?i)\b(?:payments?|transactions?|txns?|transfers?|purchases?)\b')
+A_BILL = re.compile(r'(?i)\b(?:bills?|invoices?|customers?|clients?|consumers?|subscribers?|accounts?|meters?|smart ?cards?|students?|pupils?|taxpayers?|members?|payers?|polic(?:y|ies)|loans?|'
+                    r'fees?|dues|arrears|debts?|amounts?|outstanding|control numbers?|declarations?|assessments?|licen[cs]es?)\b')
+OF_A_TRANSACTION = re.compile(r'(?i)\b(?:details?|information|results?|outcome|state|records?) (?:of|about|for|on) (?:an? |the |any )?(?:\w+ ){0,2}(?:payment|transaction|transfer|purchase)s?\b|'
+                              r'\btransaction (?:details?|results?|history|records?)\b')
+
+
+def by_purpose(text, category, presets):
+    """The standard API for what a description is about, when it has none of their keywords."""
+    if category == 'PROCESS_TRANSACTION':
+        found = 'ProcessTxn'
+    else:
+        hits = [(hit.start(), name) for pattern, name in ((A_TRANSACTION, 'TxnStatus'), (A_BILL, 'LookupDetails')) if (hit := pattern.search(text))]
+        found = min(hits)[1] if hits else None
+    return found if found in presets else None
+
+
 def choose_preset(item, category, evidence, presets):
-    """The standard API with the same business purpose, by its keywords. None when nothing fits."""
+    """The standard API with the same business purpose. None when nothing fits."""
     from app.services.presets import suggest
     fitting = {key: p for key, p in presets.items() if preset_category(p) == category}
     # Undoing a transaction is its own purpose: only a standard API made for that fits.
     if evidence and UNDOES.search(evidence):
         fitting = {key: p for key, p in fitting.items() if UNDOES.search(p.get('name', '') + ' ' + (p.get('keywords') or ''))}
-    if not fitting:
+        return suggest(evidence, fitting) or suggest(item['name'], fitting)
+    if not fitting or not evidence:
         return None
+    # "Tariffs that can be bought by the customer" is about tariffs. When it is called counts only if nothing else says the purpose.
+    called = NOT_ITS_JOB.sub(' ', evidence)
+    job = CALLED_WHEN.sub(' ', called)
+    if category == 'LOOKUP' and 'TxnStatus' in fitting and OF_A_TRANSACTION.search(job):
+        return 'TxnStatus'
     # The operation's own description says its purpose; its name is a hint only when the description agrees.
-    return suggest(evidence or '', fitting) or (suggest(item['name'], fitting) if evidence else None)
+    return suggest(job, fitting) or suggest(item['name'], fitting) or by_purpose(job, category, fitting) or suggest(called, fitting) or by_purpose(called, category, fitting)
 
 
 # ---------------------------------------------------------------- mapping
@@ -213,6 +340,10 @@ def described_concept(text):
     return found[0] if len(set(found)) == 1 else None
 
 
+DUE = re.compile(r'(?i)\b(?:amount|total|balance|sum|fees?)\b(?![^.;,]{0,25}\b(?:want|wish|like|choos|decid|prefer)\w*)[^.;,]{0,25}?\b(?:due|payable|outstanding|unpaid|owed|to (?:be )?(?:paid|pay|settled?|collected?))\b|'
+                 r'\b(?:due|payable|outstanding|unpaid) (?:amount|balance|total|sum|fees?)\b')
+
+
 def concept_of(path, description=None):
     found = billing_terms.concept(tuple(p for p in path if not isinstance(p, int)))
     return found[0] if found else described_concept(description)
@@ -234,6 +365,9 @@ def match(target, targets_described, pool, pool_described):
     if not wanted:
         return None
     hits = [n for n, p in allowed.items() if concept_of(p, pool_described.get(n)) == wanted]
+    if not hits and wanted == 'amount due':
+        # "amount: Amount to be paid" is what is due, because the document says so. An amount without such a description stays a question.
+        hits = [n for n, p in allowed.items() if concept_of(p) == 'amount' and DUE.search(str(pool_described.get(n) or ''))]
     # Two fields with the same meaning is unclear, so neither is chosen.
     return hits[0] if len(hits) == 1 else None
 
