@@ -1,4 +1,5 @@
 """Structured operational logging to stderr. Payload content only enters through app.core.activity."""
+import contextlib
 import contextvars
 import functools
 import inspect
@@ -14,6 +15,18 @@ from app.core import person
 
 correlation_id = contextvars.ContextVar('correlation_id', default='')
 logger = logging.getLogger('transformation_agent')
+# Steps up to this level are only logged with LOG_LEVEL=DEBUG; see quietly().
+quiet = contextvars.ContextVar('quiet', default=0)
+
+
+@contextlib.contextmanager
+def quietly(level=logging.INFO):
+    """While many records are read in the background: they do not fill the log, and payloads are not logged in any mode."""
+    token = quiet.set(level)
+    try:
+        yield
+    finally:
+        quiet.reset(token)
 
 
 class JsonFormatter(logging.Formatter):
@@ -78,7 +91,8 @@ def exception_event(operation, exc=None, handled=False):
                        'line': tb.tb_lineno, 'function': tb.tb_frame.f_code.co_name})
         tb = tb.tb_next
     event('exception.handled' if handled else 'operation.failed',
-          logging.WARNING if handled else logging.ERROR, operation=operation,
+          # Read quietly, one record that fails is no error of the service. Whoever goes on with the others says so.
+          logging.WARNING if handled else logging.DEBUG if quiet.get() else logging.ERROR, operation=operation,
           exception_type=type(exc).__name__, frames=frames[-8:])
 
 

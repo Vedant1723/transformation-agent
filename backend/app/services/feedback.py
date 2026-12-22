@@ -27,7 +27,7 @@ def learn_mappings(request: Feedback, user: UserModel, db: Session):
         if context.use_learned:
             # Write reused mappings out in full, so this payload shape is remembered on its own.
             context, learned, found = apply_learning(context, user.id, db)
-            rows = generate(context, learned, set(learned) if found['match'] == 'similar' else (), current_model(user.id, db))['mappings']
+            rows = generate(context, learned, set(learned) if found['match'] == 'similar' else (), current_model(user.id, db), found['from_live'])['mappings']
             controlled = {rule.get('target') for rule in context.conditions}
             context = context.model_copy(update={'mappings': {row['target_field']: row['source_field']
                 for row in rows if row['target_field'] not in controlled}})

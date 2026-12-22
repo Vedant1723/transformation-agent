@@ -1,10 +1,10 @@
-"""The agent's own field-matching model, trained only on approved mappings.
+"""The agent's own field-matching model, trained on the organisation's live templates and on approved mappings.
 
 A logistic regression over word pairs (“acct” with “account”) and name similarity.
-It is rebuilt from the approvals in the database, so every instance is up to date
-as soon as a mapping is approved, replaced approvals stop counting, and there are
-no weight files, GPU jobs or third-party services. It ranks fields; it does not
-write templates.
+It starts from what the live templates taught, when they were read, and is rebuilt from
+the approvals in the database on top of that. So every instance is up to date as soon as
+a mapping is approved, replaced approvals stop counting, and there are no weight files,
+GPU jobs or third-party services. It ranks fields; it does not write templates.
 """
 import hashlib
 import math
@@ -88,14 +88,16 @@ def examples_from(patterns):
     return rows
 
 
-def train(rows, version=''):
-    weights, pairs, chooser = {}, [], random.Random(23)
-    for mapped, sources in rows:
+def train(rows, version='', start=None, most_wrong=12):
+    """Learn from (mappings, input fields) rows, with an optional weight. `start`: a model to go on from."""
+    weights, pairs, chooser = dict(start.weights) if start else {}, [], random.Random(23)
+    for mapped, sources, *weight in rows:
+        weight = weight[0] if weight else 1.0
         for target, source in mapped:
             wrong = [s for s in sources if split(s) != split(source)]
-            wrong = chooser.sample(wrong, 12) if len(wrong) > 12 else wrong
-            pairs.append((features(target, source), 1.0, max(len(wrong) / 2, 1.0)))
-            pairs += [(features(target, s), 0.0, 1.0) for s in wrong]
+            wrong = chooser.sample(wrong, most_wrong) if len(wrong) > most_wrong else wrong
+            pairs.append((features(target, source), 1.0, max(len(wrong) / 2, 1.0) * weight))
+            pairs += [(features(target, s), 0.0, weight) for s in wrong]
     for epoch in range(EPOCHS):
         chooser.shuffle(pairs)
         rate = RATE / (1 + epoch * .25)
@@ -104,27 +106,38 @@ def train(rows, version=''):
             error = (answer - 1 / (1 + math.exp(-max(min(total, 30), -30)))) * min(importance, 4)
             for key, value in values.items():
                 weights[key] = weights.get(key, 0.0) * (1 - rate * DECAY) + rate * error * value
-    return FieldModel(weights, len(rows), sum(len(m) for m, _ in rows), version)
+    return FieldModel(weights, len(rows), sum(len(row[0]) for row in rows), version)
 
 
-def evaluate(rows):
-    """Hold out every fifth approval and compare with matching by name alone."""
+def path_of(name):
+    return tuple(int(p) if p.isdigit() else p for p in re.sub(r'\{[^}]*\}', '', name).split('.'))
+
+
+def check(model, rows):
+    """How often generation picks the right field, with this model and without it (by name and common billing terms)."""
+    from app.transformations import billing_terms
+    from app.transformations.structure import choose, opposite
+    tested = correct = baseline = 0
+    for mapped, sources, *_ in rows:
+        pool = {s: path_of(s) for s in sources}
+        for target, source in mapped:
+            path = path_of(target)
+            fits = {name: found for name, found in pool.items() if not opposite(path, found)}
+            by_name, confidence, _ = choose(path, {name: (found, '') for name, found in fits.items()})
+            without = by_name or billing_terms.suggest(path, fits) or ''
+            guess = model.best(path, fits) if confidence < 1 else None
+            tested += 1
+            baseline += without == source
+            correct += (guess[0] if guess else without) == source
+    return {'tested': tested, 'correct': correct, 'correct_by_name_only': baseline}
+
+
+def evaluate(rows, start=None):
+    """Hold out every fifth approval, learn from the others, and check on what was held out."""
     if len(rows) < 5:
         return None
-    from app.transformations.structure import choose
-    tested = correct = baseline = 0
     held = rows[::5]
-    model = train([row for i, row in enumerate(rows) if i % 5])
-    for mapped, sources in held:
-        pool = {s: tuple(int(p) if p.isdigit() else p for p in s.split('.')) for s in sources}
-        for target, source in mapped:
-            path = tuple(int(p) if p.isdigit() else p for p in target.split('.'))
-            by_name, confidence, _ = choose(path, {k: (v, '') for k, v in pool.items()})
-            guess = model.best(path, pool) if confidence < 1 else None
-            tested += 1
-            baseline += by_name == source
-            correct += (guess[0] if guess else by_name) == source
-    return {'tested': tested, 'correct': correct, 'correct_by_name_only': baseline, 'held_out_approvals': len(held)}
+    return {**check(train([row for i, row in enumerate(rows) if i % 5], start=start), held), 'held_out_approvals': len(held)}
 
 
 def version_of(rows):

@@ -17,7 +17,8 @@ PREAMBLE = '<#setting number_format="computer">\n<#setting boolean_format="c">\n
 CONFIRMED_REASON = 'Confirmed mapping from feedback'
 SIMILAR_REASON = 'Mapping from a similar approved scenario'
 LEARNED_REASONS = (CONFIRMED_REASON, SIMILAR_REASON)
-MODEL_REASON = 'Matched by the model from approved mappings'
+LIVE_REASON = 'Used in a live template'
+MODEL_REASON = 'Matched by the model from approved mappings and live templates'
 
 
 @_log_traced('app.transformations.workbench.literal', level=10)
@@ -226,7 +227,7 @@ def parse_instructions(message, fields):
 
 
 @_log_traced('app.transformations.workbench.generate', level=10)
-def generate(request, learned=None, similar=(), model=None):
+def generate(request, learned=None, similar=(), model=None, live=()):
     from app.transformations.collection_filters import validate_filter
     source = normalize(request.source.payload, request.source.format)
     if request.direction == 'REQUEST':
@@ -302,8 +303,8 @@ def generate(request, learned=None, similar=(), model=None):
         if chosen is None:
             chosen = (learned or {}).get(name)
             # Reuse from a different payload shape is a suggestion, not a confirmation.
-            confidence, reason = (.9, SIMILAR_REASON) if name in similar else (1.0, CONFIRMED_REASON)
-            if name in similar and chosen in sources and owner(sources[chosen][0]) != target_owner(path):
+            confidence, reason = (.95, LIVE_REASON) if name in live else (.9, SIMILAR_REASON) if name in similar else (1.0, CONFIRMED_REASON)
+            if (name in similar or name in live) and chosen in sources and owner(sources[chosen][0]) != target_owner(path):
                 chosen = None  # The list structure differs here; match this field afresh.
             if chosen != '' and chosen not in sources and not (isinstance(chosen,str) and chosen.startswith(('@','='))):
                 pool = {n:pair for n,pair in sources.items() if owner(pair[0]) == target_owner(path) and not n.startswith('@') and not any(isinstance(p,int) and p>0 for p in pair[0])

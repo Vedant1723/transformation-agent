@@ -59,9 +59,10 @@ Limits on optional fields are not turned into checks, because a check also rejec
 
 ## The field model
 
-The service's own model: a logistic regression over words in field names, trained only on approved mappings. It is rebuilt from the database
-after every approval, so all instances agree, a replaced approval stops counting, and there are no model files or GPU jobs. `GET /model` reports
-a held-out check once five payloads are approved.
+The service's own model: a logistic regression over words in field names, trained on the live Sculpt templates (see
+[BILLER_AI.md](BILLER_AI.md#learning-from-live-templates)) and then on approved mappings, which correct them. It is rebuilt from the database
+after every approval and after live templates were read, so all instances agree, a replaced approval stops counting, and there are no model files or GPU jobs. `GET /model` reports
+a held-out check once five payloads are approved, and `live` has the one on live templates.
 
 It matches fields. It does not write templates and is not a language model. It is separate from the experimental transformer in `model-runs/`,
 which still trains only when `FEEDBACK_AUTO_TRAIN` is enabled and is never activated automatically.
@@ -78,10 +79,11 @@ and `orderDetails` for a process transaction. A payload that fits neither clearl
 looked inside. `generate` now returns `data.contract`, judged on the organisation's side: the source of a request, the target of a
 response.
 
-Presets come in three kinds:
+Presets come in four kinds:
 
 - **Learned:** the `customerParameters` or `orderDetails` fields that appear together in your own transformations, most used first.
   Only field names are read, never values. Approved transformations count double, and rejected ones are ignored.
+- **From live templates:** the same, seen in the templates that run in Sculpt.
 - **Saved:** presets people save, up to 100. Like the standard APIs and learned mappings, they are shared by everyone using this backend.
 - **Common:** a few built-in ones, such as `user_id`, `meterNumber` and `productCode`.
 

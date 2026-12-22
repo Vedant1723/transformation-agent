@@ -22,7 +22,8 @@ from app.transformations.diagnostics import suggest, findings
 from app.schemas.transformations import TransformationTestRequest
 from app.transformations.json_validation import strict_json
 from app.transformations.runtime_client import FreeMarkerRuntimeClient
-from app.transformations.workbench import generate, normalize, xml_root, leaves, path_name, LEARNED_REASONS, MODEL_REASON
+from app.transformations.workbench import generate, normalize, xml_root, leaves, path_name, LEARNED_REASONS, LIVE_REASON, MODEL_REASON
+from app.services import live_templates
 from app.services.field_learning import current_model
 from app.transformations.template_corrections import correct_bare_references
 
@@ -219,8 +220,27 @@ def merge_validations(remembered, explicit):
 
 @_log_traced('app.services.transformations.apply_learning', level=10)
 def apply_learning(request, user_id, db):
-    """Return the request with remembered rules, learned mappings and reuse details."""
-    result = {'match': 'none', 'pattern_id': None, 'warnings': [],
+    """Return the request with remembered rules, learned mappings and reuse details.
+
+    What people approved comes first. A live template with the same output fields fills only what they left open.
+    """
+    request, learned, result = apply_approvals(request, user_id, db)
+    if result['match'] == 'exact' or result.pop('rejected', False):
+        return request, learned, result
+    found = live_templates.select_for(request, db)
+    if found:
+        targets = {path_name(path) for path, _ in leaves(normalize(request.target.payload, request.target.format))}
+        added = {target: source for target, source in found['fields'].items() if target in targets and target not in learned}
+        if added:
+            learned = {**learned, **added}
+            result.update(from_live=set(added), live_template={k: found[k] for k in ('flow', 'country', 'uses')})
+            if result['match'] == 'none':
+                result['status'] = f"The live template {found['flow']} has the same output fields, so its mappings are used. Review them before approving."
+    return request, learned, result
+
+
+def apply_approvals(request, user_id, db):
+    result = {'match': 'none', 'pattern_id': None, 'warnings': [], 'from_live': set(), 'live_template': None,
               'status': 'No compatible confirmed scenario found.'}
     pattern = select_memory(db, user_id, request)
     if pattern and pattern.metadata_json.get('status') != 'rejected':
@@ -234,7 +254,7 @@ def apply_learning(request, user_id, db):
                       status=f'Confirmed scenario #{pattern.id} loaded. Explicit review edits take priority.')
         return request, dict(pattern.value['mappings']), result
     if pattern:
-        result['status'] = f'Scenario #{pattern.id} was rejected; its mappings were not reused.'
+        result.update(rejected=True, status=f'Scenario #{pattern.id} was rejected; its mappings were not reused.')
         return request, {}, result
     pattern = select_similar(db, user_id, request)
     if pattern is None:
@@ -304,18 +324,20 @@ def compose(request: TransformationChatRequest, current_user: UserModel, db: Ses
             value = item.value
             learned[value.get('target_field', value.get('target', ''))] = value.get('source_field', value.get('source', ''))
     try:
-        learning = {'match': 'none', 'warnings': [], 'status': 'Learning reuse is off.'}
+        learning = {'match': 'none', 'warnings': [], 'status': 'Learning reuse is off.', 'from_live': set(), 'live_template': None}
         if request.use_learned:
             request, remembered, learning = apply_learning(request, current_user.id, db)
             learned.update(remembered)
         model = current_model(current_user.id, db) if request.use_learned else None
-        data = generate(request, learned, set(remembered) if learning['match'] == 'similar' else (), model)
+        data = generate(request, learned, set(remembered) if learning['match'] == 'similar' else (), model, learning['from_live'])
         data['warnings'] += learning['warnings']
         data['learned_pattern_used'] = learning['match'] != 'none'
         data['learned_match'] = learning['match']
         data['learning_status'] = learning['status']
         data['learned_mapping_count'] = sum(row['reason'] in LEARNED_REASONS for row in data['mappings'])
         data['model_mapping_count'] = sum(row['reason'] == MODEL_REASON for row in data['mappings'])
+        data['live_template'] = learning['live_template']
+        data['live_mapping_count'] = sum(row['reason'] == LIVE_REASON for row in data['mappings'])
         controlled = {rule['target'] for rule in request.conditions}
         data['unmapped_fields'] = [row['target_field'] for row in data['mappings']
                                    if not row['source_field'] and row['target_field'] not in controlled]
@@ -328,7 +350,7 @@ def compose(request: TransformationChatRequest, current_user: UserModel, db: Ses
     count = len(data['mappings'])
     unmapped = len(data['unmapped_fields'])
     activity.step('template.generated', f"Built a {request.source.format} to {request.target.format} {request.direction.lower()} template: "
-                  f"{count - unmapped} of {count} fields mapped, {data['learned_mapping_count']} from approvals, {data['model_mapping_count']} by the field model, "
+                  f"{count - unmapped} of {count} fields mapped, {data['learned_mapping_count']} from approvals, {data['live_mapping_count']} from a live template, {data['model_mapping_count']} by the field model, "
                   f"{len(data['validations'])} checks, {len(data['conditions'])} conditions",
                   learned_match=learning['match'], mappings=activity.mapping_list(data['mappings']))
     if unmapped:

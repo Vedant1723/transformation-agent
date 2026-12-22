@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.biller_ai import ask as agent
-from app.biller_ai import config, countries, records, sculpt, service
+from app.biller_ai import config, countries, learning, records, sculpt, service
 from app.core import person
 from app.core.auth import get_current_user
 from app.database.session import get_db
@@ -178,6 +178,33 @@ def templates(request: TemplateSearch, user: UserModel = Depends(get_current_use
 def template_open(request: TemplateTestRequest, user: UserModel = Depends(get_current_user)):
     """A template as transformations: samples, what it maps, and how it tests."""
     return {'success': True, 'data': {'sides': sculpt.workbench(request.body)}}
+
+
+class LearnRequest(BaseModel):
+    opcos: list[str] = Field(default_factory=list, max_length=len(countries.OPCOS), description='Country codes. None means every country.')
+    again: bool = Field(default=False, description='Read every template again, also those that did not change.')
+
+    @field_validator('opcos')
+    @classmethod
+    def opcos_known(cls, value):
+        return list(dict.fromkeys(known(v) for v in value if v))
+
+
+@router.get('/learning')
+def learning_status(user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
+    """How far each country is, and what was learned from all of them."""
+    return {'success': True, 'data': learning.status(db)}
+
+
+@router.post('/learning', status_code=202)
+def learn(request: LearnRequest, user: UserModel = Depends(get_current_user), db: Session = Depends(get_db), auuid: str = Depends(person.required)):
+    """Read the live templates of these countries and learn from them. It runs in the background; GET shows how far it is."""
+    return {'success': True, 'data': learning.start(db, request.opcos, request.again, auuid)}
+
+
+@router.post('/learning/stop')
+def stop_learning(user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
+    return {'success': True, 'data': learning.stop(db)}
 
 
 @router.get('/history')

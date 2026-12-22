@@ -47,6 +47,7 @@ Addresses are only in configuration, never in the code. The UI lists any that ar
 | `ESB_SERVICE_ID`, `ESB_CHANNEL_NAME` | `x-service-id` and `x-channel-name` | `INGRESS_SERVICE_ID`, `INGRESS_CHANNEL_NAME` |
 | `ESB_APP_VERSION` | `x-app-version` | `1.0.0` |
 | `ESB_ALLOW_WRITES` | `true` or `false` | on only when the host name has a test label such as `uat`, `dev`, `sit` or `qa` |
+| `TEMPLATE_LEARNING_EVERY_HOURS` | How often the live templates of every country are read again to learn from them. The first time is within a minute of the start | `0`: only when a person starts it |
 
 | Path setting | Sent with it |
 |---|---|
@@ -82,7 +83,7 @@ before allowing changes outside test environments.
 |---|---|
 | Conversation, open records and drafts (until the page is closed) | Billers, routes, pass-throughs and templates |
 | Transformations and partner documents (in their browser) | Standard APIs |
-| Their list of changes, and the country they last used | What the model learned from approvals |
+| Their list of changes, and the country they last used | What was learned from live templates and approvals |
 
 The ingress must pass `x-auuid` through. The transformation APIs do not require it.
 
@@ -103,6 +104,51 @@ The ingress must pass `x-auuid` through. The transformation APIs do not require 
 
 Rendering uses the same renderer as the transformation agent (`JAVA_RUNTIME_*`).
 
+## Learning from live templates
+
+The templates that run today already say which of our fields each partner name means. The listing API gives them for each country, so they
+can be read and learned from. All of these do the same:
+
+| | |
+|---|---|
+| In the UI | **Transform**, **What it has learned**: all countries, or one |
+| Over HTTP | `POST /biller-ai/learning` with `{"opcos": ["KE", "UG"], "again": false}`. No `opcos` means every country. `GET /biller-ai/learning` shows how far it is, `POST /biller-ai/learning/stop` stops after the current page |
+| In a terminal | in `backend`: `python -m scripts.learn_from_templates --countries KE,UG`. It ends with 1 when a country failed |
+| By itself | every `TEMPLATE_LEARNING_EVERY_HOURS` hours |
+
+**What happens**
+
+1. Each country is a job in the database, so one that fails does not stop the others. An instance works on three at a time, and instances
+   share the jobs. A job goes on in another instance at once when its own is stopped normally, and after five minutes when it was killed.
+2. The listing is read page by page: 48 templates at a time, and fewer when that takes too long.
+3. Only new and changed templates are processed (`again` processes all). What the listing no longer has is forgotten.
+4. `requestTransformationType` and `responseTransformationType` give the formats. `requestTemplate` and `responseTemplate` are read, not
+   run, to see which input field fills each output field. `requestInput` and `responsePayload` say which other fields there were to choose
+   from; a template without one gets a sample made from the fields it reads.
+5. Six templates of each country are rendered once with made-up numbers, to confirm that they were read correctly. When more than a
+   quarter come out differently, that country is not used and the page says so.
+6. The patterns and the model are rebuilt from everything that was read. The previous ones stay in use until then.
+
+**What is learned:** a field that is passed on, also when it is formatted on the way. A value that depends on a condition, is joined from
+several fields, or is fixed teaches nothing. Templates that are disabled, empty or cannot be followed are listed with the reason.
+
+**What is kept:** field names, formats, the flow name and tenant, how often a mapping is used, and a fingerprint that shows whether a template
+changed. Not kept, and never logged in any `LOG_PAYLOADS` mode: sample values, fixed values, headers, addresses and template text.
+
+**How it is used,** in this order:
+
+1. What a person approved for the same payload.
+2. A live template with the same output fields, when this payload has every field that it reads. `data.live_template` names it.
+3. The field model. It learns from live templates first and from approvals after that, so an approval corrects what live templates say.
+   Its matches are always marked to be checked.
+
+After every run it is tested on a fifth of the partners, which it is not shown for that. The page and `GET /biller-ai/learning` give the result.
+
+This does not go through `POST /transformations/feedback`: that stores the payloads, renders every template twice, and keeps the newest 400
+approvals, so live templates would push out what people approved. The rows are in `knowledge_items` with the types `LIVE_TEMPLATE`,
+`LIVE_PATTERN`, `LIVE_MODEL` and `LEARNING_RUN`, without a migration. Deleting those rows makes it forget all of this and nothing else.
+
 ## API
 
-All under `/transformation-agent/api/v2/biller-ai`: `GET /status`, `POST /ask`, `POST /read`, `POST /new`, `POST /draft`, `POST /apply`, `GET /history`.
+All under `/transformation-agent/api/v2/biller-ai`: `GET /status`, `POST /ask`, `POST /read`, `POST /new`, `POST /draft`, `POST /apply`, `GET /history`,
+`GET /learning`, `POST /learning`, `POST /learning/stop`.

@@ -1,0 +1,498 @@
+"""Learning from the live templates of every country, against the organisation API simulator over real HTTP."""
+import json
+import os
+import re
+import sys
+import threading
+import time
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+from sqlalchemy import create_engine, select, update
+from sqlalchemy.orm import sessionmaker
+
+from app.biller_ai import config, countries, learning
+from app.database.base import Base
+from app.knowledge.db_models import KnowledgeItemModel as Item
+from app.main import service
+from app.services import live_templates, template_check
+from app.transformations.payload_generator import generate_payload
+from app.transformations.runtime_client import FreeMarkerRuntimeClient
+from app.transformations.template_corrections import correct_bare_references
+from app.transformations.template_reader import Unreadable, read_template
+from test_biller_ai import org  # noqa: F401
+from test_regex_payload import TEMPLATE as UAT
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'local-app'))
+import org_templates  # noqa: E402
+
+ALL = org_templates.templates()
+TRANSFORM = '/transformation-agent/api/v2/transformations/'
+LEARN = '/transformation-agent/api/v2/biller-ai/learning'
+J = '<#assign body = JsonUtils.getJsonAsMap(input)>\n'
+X = "<#assign body = xml['child::node()']>\n"
+java = pytest.mark.skipif(os.getenv('RUN_JAVA_ACCEPTANCE') != '1', reason='needs the Java FreeMarker renderer')
+
+
+# ------------------------------------------------------------------ reading one template
+
+READS = {
+    'aliases': ('REQUEST', J + '<#assign r = body.request><#assign a = r.payer.account>{"m":"${a.msisdn!""}","n":${r.amount?number?c}}', {'m': 'payer.account.msisdn', 'n': 'amount'}),
+    'an alias that is set again': ('REQUEST', J + '<#assign v = body.request.a>{"m":"${v}",<#assign v = body.request.b>"n":"${v}"}', {'m': 'a', 'n': 'b'}),
+    'bare references': ('RESPONSE', J + '{"m":"$body.data.msg"}', {'m': 'data.msg'}),
+    'guards': ('REQUEST', J + '{"m": <#if body.request.a?has_content>"${body.request.a}"<#else>null</#if>, <#if !body.request.b??>"n":""<#else>"n":"${body.request.b}"</#if>}', {'m': 'a', 'n': 'b'}),
+    'then': ('REQUEST', J + '{"m":"${(body.request.a?has_content)?then(body.request.a, "")}"}', {'m': 'a'}),
+    'macros': ('REQUEST', J + '<#macro f n v="">"${n}":"${v}"</#macro>{<@f n="phone" v=body.request.a/>,<@f n="ref" v=body.request.b/>}', {'phone': 'a', 'ref': 'b'}),
+    'a captured block': ('REQUEST', J + '<#assign who>+${body.request.a}</#assign>{"m":"${who}"}', {'m': 'a'}),
+    'lists': ('REQUEST', J + '{"l":[<#list (body.request.items)![] as i>{"c":"${i.code}"}<#if i_has_next>,</#if></#list>]}', {'l.0.c': 'items.0.code'}),
+    'a filtered list': ('REQUEST', J + '{"l":[<#list body.request.items?filter(x -> x.on) as i>{"c":"${i.code}"}<#sep>,</#list>]}', {'l.0.c': 'items.0.code'}),
+    'soap': ('REQUEST', J + '<s:Envelope xmlns:s="urn:s"><s:Body><p:Tel xmlns:p="urn:p">${body.request.a?xml}</p:Tel></s:Body></s:Envelope>', {'{urn:s}Envelope.{urn:s}Body.{urn:p}Tel': 'a'}),
+    'an xml reply': ('RESPONSE', X + '{"c":"${body.STATUS}","n":"${body["soap:Body"].NAME}"}', {'c': 'STATUS', 'n': 'Body.NAME'}),
+    'headers and properties': ('REQUEST', J + '{"h":"${body.headers["x-id"]}","p":"${body.addProps.partner}"}', {'h': 'headers.x-id', 'p': 'addProps.partner'}),
+    'changed values': ('REQUEST', J + '{"m":"256${body.request.a?substring(1)}","n":"${DateUtils.format(body.request.ts, "yyyy")}"}', {'m': 'a', 'n': 'ts'}),
+    'a full name': ('REQUEST', J + '{"n":"${body.request.firstName} ${body.request.lastName}"}', {'n': '@fullname:firstName|lastName'}),
+    # These are not what a field means, so they teach nothing.
+    'conditions': ('RESPONSE', J + '{"s":"<#if body.code == "00">OK<#else>KO</#if>","t":"${(body.code == "00")?then("Y","N")}"}', {}),
+    'cut out of a message': ('RESPONSE', J + '<#assign n = body.msg?matches(r"\\d+")>{"m":"<#list n as x>${x}</#list>","p":"${body.name?split(" ")[0]}"}', {}),
+    'two fields in one': ('REQUEST', J + '{"m":"${body.request.a}${body.request.b}","t":"${body.request.x?number + body.request.y?number}"}', {}),
+    'fixed and made values': ('REQUEST', J + '{"key":"abc","now":"${.now}","id":"${1 + 2}"}', {}),
+    'a different field in each branch': ('REQUEST', J + '{<#if body.request.t == "A">"m":"${body.request.a}"<#else>"m":"${body.request.b}"</#if>}', {}),
+}
+
+
+@pytest.mark.parametrize('name', READS)
+def test_reader(name):
+    direction, template, fields = READS[name]
+    assert read_template(template, direction)['fields'] == fields
+
+
+DEEP = J + '{' + '<#if body.a?has_content>' * 60 + '"x":"${body.x}"' + '<#else>"x":"${body.y}"</#if>' * 60 + '}'
+
+
+@pytest.mark.parametrize('template, says', [(DEEP, 'nested too deeply'), (J + '<#macro m><@m/></#macro><@m/>', 'nested too deeply'), (J + '<#if body.a>{"a":1}', 'not closed'), (J + '{"a":"${body.a"}', 'not closed'), (J + 'plain ${body.a} text', 'not JSON'), ('x' * 300_001, 'too long')])
+def test_what_cannot_be_read_says_why(template, says):
+    with pytest.raises(Unreadable, match=says):
+        read_template(template, 'RESPONSE')
+
+
+def test_a_huge_template_does_not_hold_up_the_others():
+    # 250 KB with 3,000 conditions took 27 seconds while bare references were looked up one by one.
+    template = J + '{' + ',\n'.join(f'"f{i}": <#if body.request.a{i}?has_content>"$body.request.a{i}"<#else>null</#if>' for i in range(3000)) + '}'
+    began = time.monotonic()
+    sides, why = learning.read_record({'requestTemplate': template, 'requestTransformationType': 'JSONTOJSON'})
+    assert not why and len(sides[0]['fields']) == live_templates.MAX_FIELDS and time.monotonic() - began < 5
+    assert learning.read_record({'requestTemplate': J + '<#if body.a>' * 12000, 'requestTransformationType': 'JSONTOJSON'})[1].startswith('Could not be read')
+
+
+def test_reader_finds_what_the_simulated_templates_map():
+    for _, record, truth in ALL:
+        for side, fields in truth.items():
+            kind, template = record[f'{side}TransformationType'], record[f'{side}Template']
+            assert read_template(template, side.upper(), kind.split('TO')[1])['fields'] == fields, record['flowName']
+
+
+def test_a_real_template_from_uat():
+    # A regex result and a value that depends on the status are not learned.
+    assert live_templates.example('RESPONSE', UAT, 'XML', 'JSON')['fields'] == {'txn_status': 'root.TXNSTATUS', 'msgId': 'root.TXNSTATUS', 'msg': 'root.MESSAGE'}
+
+
+@java
+def test_freemarker_agrees_with_the_reader():
+    assert template_check.check(UAT, live_templates.example('RESPONSE', UAT, 'XML', 'JSON')) == 'same'
+    results = []
+    for _, record, truth in ALL:
+        sides, why = learning.read_record({**record, 'status': 'ENABLED'})
+        results += [template_check.check(record[f"{side['direction'].lower()}Template"], side) for side in sides if side['fields']]
+    assert len(results) > 350 and results.count('same') == len(results), {r: results.count(r) for r in set(results)}
+
+
+def test_a_template_that_was_read_wrongly_is_noticed(monkeypatch):
+    monkeypatch.setattr(FreeMarkerRuntimeClient, 'execute', lambda self, template, payload, *a, **k: {'success': True, 'output': json.dumps({'phone': payload['msisdn'], 'ref': payload['id']})})
+    side = {'direction': 'REQUEST', 'source_format': 'JSON', 'target_format': 'JSON', 'sources': ['msisdn', 'id'], 'fields': {'phone': 'msisdn', 'ref': 'id'}}
+    assert template_check.check('t', side) == 'same'
+    assert template_check.check('t', {**side, 'fields': {'phone': 'id'}}) == 'different'
+    assert learning.doubtful({'checked': 6, 'different': 2}) and not learning.doubtful({'checked': 6, 'different': 1}) and not learning.doubtful({'checked': 2, 'different': 2})
+
+
+# A template can give an object a short name first. The sample has to have the object, not a text in its place.
+SHORT_NAMES = {
+    'an object': (J + '<#assign txn = body.request.txn>{"txn":"${txn.ref}","b":"${body.request.txn.ts}"}', {'txn': {'ref': 'DEMO_ref', 'ts': 'DEMO_ts'}}),
+    'the request': (J + '<#assign req = body.request><#assign who = req.payer>{"m":"${who.msisdn}","a":"${req.amount}"}', {'amount': 10, 'payer': {'msisdn': 'DEMO_msisdn'}}),
+    'with a default, and a list': (J + '<#assign o = (body.request.order)!{}>{"l":[<#list o.items![] as i><#assign p = i.price>"${p.value}"<#sep>,</#list>]}', {'order': {'items': [{'price': {'value': 'DEMO_value'}}]}}),
+    'two at once, one set again': (J + '<#assign a = body.request.a b = body.request.b>{"x":"${a.k}",<#assign a = b>"y":"${a.k}"}', {'a': {'k': 'DEMO_k'}, 'b': {'k': 'DEMO_k'}}),
+    'a loop variable with the same name': (J + '<#assign i = body.request.top>{"t":"${i.x}","l":[<#list body.request.items as i>"${i.y}"</#list>]}', {'top': {'x': 'DEMO_x'}, 'items': [{'y': 'DEMO_y'}]}),
+    'words that only look like it': (J + '<#assign trim = body.request.a>{"trim":"${body.request.b?trim}","c":"${body.request.trim!"trim"}","a":"${trim.z}"}', {'a': {'z': 'DEMO_z'}, 'b': 'DEMO_b', 'trim': 'DEMO_trim'}),
+}
+
+
+@pytest.mark.parametrize('name', SHORT_NAMES)
+def test_samples_are_made_for_templates_with_short_names(name):
+    template, body = SHORT_NAMES[name]
+    assert generate_payload(template, 'JSON', 'REQUEST')['input_payload']['inputRequest'] == body
+
+
+@java
+def test_a_made_sample_renders():
+    for template, _ in SHORT_NAMES.values():
+        made = generate_payload(template, 'JSON', 'REQUEST')['input_payload']['inputRequest']
+        assert FreeMarkerRuntimeClient().execute(template, made, 'REQUEST')['success'], template
+    for _, record, truth in ALL:
+        for side in truth:
+            kinds = record[side + 'TransformationType'].split('TO')
+            made = generate_payload(record[side + 'Template'], kinds[0], side.upper())['input_payload']
+            body, more = (made['inputRequest'], {'additionalProperties': made['additionalProperties'], 'headers': made['inputHeaders']}) if side == 'request' else (made, {})
+            answer = FreeMarkerRuntimeClient().execute(correct_bare_references(record[side + 'Template'])[0], body, side.upper(), source_format=kinds[0], target_format=kinds[1], **more)
+            assert answer['success'], (record['flowName'], side, answer)
+
+
+# ------------------------------------------------------------------ learning from every country
+
+@pytest.fixture
+def learn(org, monkeypatch, tmp_path):  # noqa: F811
+    """The service with a database of its own, in which every thread has its own connection."""
+    import app.database.session as session
+    engine = create_engine(f"sqlite:///{tmp_path / 'learn.db'}")
+    Base.metadata.create_all(engine)
+    make = sessionmaker(bind=engine, autoflush=False)
+    def database():
+        with make() as db:
+            yield db
+    service.state.integration_api.dependency_overrides[session.get_db] = database
+    monkeypatch.setattr(session, 'SessionLocal', make)
+    monkeypatch.setattr(session, 'engine', engine)
+    db = make()
+    monkeypatch.setattr(learning, 'PAUSES', (0, 0, 0))
+    learning._closing.clear()
+    # Without a renderer: reading does not need one.
+    monkeypatch.setattr(FreeMarkerRuntimeClient, 'execute', lambda *a, **k: (_ for _ in ()).throw(ValueError('no renderer')))
+
+    def run(**body):
+        answer = org.client.post(LEARN, json=body)
+        assert answer.status_code == 202, answer.text
+        for _ in range(600):
+            state = org.client.get(LEARN).json()['data']
+            if not state['running'] and not learning._worker.locked():
+                return state
+            time.sleep(.05)
+        raise AssertionError(state)
+    run.org, run.db = org, db
+    yield run
+    db.close()
+    engine.dispose()
+
+
+def rows(db, kind):
+    db.expire_all()
+    return db.scalars(select(Item).where(Item.knowledge_type == kind).order_by(Item.key)).all()
+
+
+def of(state, opco):
+    return next(c for c in state['countries'] if c['opco'] == opco)
+
+
+def test_every_country_is_read_and_learned_from(learn):
+    state = learn()
+    assert {c['opco'] for c in state['countries'] if c['state'] == 'done'} == set(countries.OPCOS) and not state['problem']
+    # The simulator has one more template in each country, demo-cards.
+    assert sum(c['read'] for c in state['countries']) == len(ALL) + 14 == len(rows(learn.db, live_templates.TEMPLATE))
+    reasons = {s['reason'] for c in state['countries'] for s in c['skipped']}
+    assert 'Disabled in Sculpt' in reasons and any(r.startswith('Could not be read') for r in reasons) and all(s['example'] for c in state['countries'] for s in c['skipped'])
+    learned = state['learned']
+    assert learned['templates'] == sum(c['learned'] for c in state['countries']) > 200 and learned['fields'] > 400
+    # It is checked on partners it was not shown, and helps there.
+    assert learned['check']['correct'] > learned['check']['correct_by_name_only'] * 1.2
+
+
+def test_only_names_are_kept(learn):
+    learn()
+    kept = json.dumps([[r.key, r.value, r.metadata_json] for kind in (live_templates.TEMPLATE, live_templates.PATTERN, live_templates.MODEL, learning.RUN) for r in rows(learn.db, kind)])
+    keys = {record['headers']['x-api-key'] for _, record, _ in ALL}
+    for value in [*keys, *org_templates.VALUES.values(), 'https://', '.example', '${', '<#', 'x-api-key', 'JsonUtils']:
+        if value not in ('00', 'Success', 'amount'):
+            assert f'"{value}"' not in kept and (len(value) < 6 or value not in kept), value
+
+
+def test_the_second_run_reads_only_what_changed(learn):
+    first = learn(opcos=['KE'])
+    assert of(first, 'KE')['changed'] == of(first, 'KE')['read'] > 10 and of(first, 'UG')['state'] == 'never'
+    built = rows(learn.db, live_templates.MODEL)[0].id
+    again = of(learn(opcos=['KE']), 'KE')
+    assert again['changed'] == 0 and again['learned'] == of(first, 'KE')['learned'] and again['skipped'] == of(first, 'KE')['skipped']
+    assert rows(learn.db, live_templates.MODEL)[0].id == built  # Nothing changed, so nothing is rebuilt.
+    here = learn.org.server.countries['KE'].templates
+    gone, changed = list(here)[3], list(here)[4]
+    here.pop(gone)
+    here[changed]['requestTemplate'] = J + '{"brandNew":"${body.request.msisdn}"}'
+    third = of(learn(opcos=['KE']), 'KE')
+    assert (third['changed'], third['removed']) == (1, 1)
+    assert {r.metadata_json['flow'] for r in rows(learn.db, live_templates.TEMPLATE)} == set(here)
+    assert of(learn(opcos=['KE'], again=True), 'KE')['changed'] == len(here)
+
+
+def test_one_country_that_fails_does_not_stop_the_others(learn):
+    asked = []
+    def trouble(code, path, query):
+        asked.append(code)
+        return {'UG': 401, 'TZ': 500, 'RW': 503 if asked.count('RW') == 1 else None}.get(code)
+    learn.org.server.trouble = trouble
+    state = learn()
+    # A refused token stays refused; other failures can pass, as in RW.
+    assert asked.count('UG') == 1 and asked.count('TZ') == 2 and of(state, 'RW')['state'] == 'done'
+    assert of(state, 'UG')['state'] == of(state, 'TZ')['state'] == 'failed' and 'Uganda' in of(state, 'UG')['problem'] and '500' in of(state, 'TZ')['problem']
+    assert sum(c['state'] == 'done' for c in state['countries']) == 12 and state['learned']['templates'] > 150
+    learn.org.server.trouble = None
+    assert of(learn(opcos=['UG']), 'UG')['state'] == 'done'
+    # Once it was read, a failure takes nothing away.
+    learn.org.server.trouble = lambda *a: 403
+    after = learn(opcos=['UG'])
+    assert 'still used' in of(after, 'UG')['problem'] and 'still used' not in of(state, 'UG')['problem'] and after['learned']['templates'] > state['learned']['templates']
+
+
+def test_a_listing_that_is_suddenly_empty_or_gone_takes_nothing_away(learn):
+    before = learn(opcos=['KE'])['learned']['templates']
+    here = learn.org.server.countries['KE'].templates
+    kept = dict(here)
+    here.clear()
+    state = learn(opcos=['KE'])
+    assert of(state, 'KE')['state'] == 'failed' and f'there were {len(kept)} before. What was read before is still used.' in of(state, 'KE')['problem'] and state['learned']['templates'] == before
+    here.update(kept)
+    learn.org.server.trouble = lambda *a: 404
+    state = learn(opcos=['KE', 'UG'])
+    assert [of(state, c)['state'] for c in ('KE', 'UG')] == ['failed'] * 2 and 'found nothing' in of(state, 'UG')['problem'] and len(rows(learn.db, live_templates.TEMPLATE)) == len(kept)
+
+
+def test_a_country_without_templates(learn):
+    learn.org.server.countries['NE'] = type('Empty', (), {'templates': {}})()
+    assert of(learn(opcos=['NE']), 'NE')['state'] == 'done' and of(learn(opcos=['NE']), 'NE')['read'] == 0
+
+
+def test_a_page_that_fails_on_the_way_is_asked_for_again(learn):
+    asked = []
+    def trouble(code, path, query):
+        asked.append(int(query['page']))
+        return 503 if asked.count(1) in (1, 2) and int(query['page']) == 1 else None
+    learn.org.server.trouble, learn.org.server.largest_page = trouble, 7
+    found = of(learn(opcos=['KE']), 'KE')
+    # The API's own page size is smaller than what was asked for. Nothing is missed or read twice.
+    assert found['state'] == 'done' and found['read'] == len(learn.org.server.countries['KE'].templates) > 7 and asked.count(1) == 3
+
+
+def test_slow_pages_are_asked_for_in_smaller_pieces(monkeypatch):
+    from fastapi import HTTPException
+    asked = []
+    def call(operation, opco, *, params, **_):
+        page, size = params['page'], params['size']
+        asked.append((page, size))
+        if size > 12 and page * size >= 48:
+            raise HTTPException(504, 'slow')
+        found = [{'flowName': f'f{i}', 'tenantId': 'KE'} for i in range(100)][page * size:(page + 1) * size]
+        return {'content': found, 'totalElements': 100, 'size': size, 'last': (page + 1) * size >= 100}
+    monkeypatch.setattr(learning, 'call', call)
+    names = [row['flowName'] for page, _ in learning.pages('KE') for row in page]
+    assert names == [f'f{i}' for i in range(100)] and asked[:4] == [(0, 48), (1, 48), (2, 24), (4, 12)]
+    monkeypatch.setattr(learning, 'PAUSES', (0, 0, 0))
+    monkeypatch.setattr(learning, 'call', lambda *a, **k: (_ for _ in ()).throw(HTTPException(504, 'always slow')))
+    with pytest.raises(HTTPException, match='always slow'):
+        list(learning.pages('KE'))
+    monkeypatch.setattr(learning, 'call', lambda *a, **k: {'content': [{'flowName': 'same'}] * 48, 'totalElements': 100, 'size': 48, 'last': False})
+    with pytest.raises(HTTPException, match='same page twice'):
+        list(learning.pages('KE'))
+
+
+def test_stopping_keeps_what_was_read(learn, monkeypatch):
+    learn.org.server.largest_page = 3
+    reached = threading.Event()
+    def trouble(code, path, query):
+        if int(query['page']) >= 1:
+            reached.set()
+            time.sleep(.3)
+    learn.org.server.trouble = trouble
+    learn.org.client.post(LEARN, json={'opcos': ['KE', 'UG']})
+    assert reached.wait(10)
+    state = learn.org.client.post(LEARN + '/stop').json()['data']
+    assert of(state, 'KE')['state'] in ('stopping', 'stopped') and of(state, 'UG')['state'] in ('waiting', 'stopped', 'stopping')
+    for _ in range(200):
+        state = learn.org.client.get(LEARN).json()['data']
+        if not state['running'] and not learning._worker.locked():
+            break
+        time.sleep(.05)
+    assert of(state, 'KE')['state'] == 'stopped' and 0 < of(state, 'KE')['read'] < len(learn.org.server.countries['KE'].templates)
+    learn.org.server.trouble = None
+    assert of(learn(opcos=['KE']), 'KE')['state'] == 'done'
+
+
+def test_a_job_left_behind_is_taken_over_but_one_at_work_is_not(learn):
+    learning._queue(learn.db, ['KE', 'UG'], False, 'x')
+    jobs = learning._jobs(learn.db)
+    assert learning._take(learn.db, jobs['KE'], 'one') and not learning._take(learn.db, learning._jobs(learn.db)['KE'], 'two')
+    learn.db.execute(update(Item).where(Item.key == 'UG', Item.knowledge_type == learning.RUN).values(source='running gone', updated_at=learning._now() - timedelta(minutes=6)))
+    learn.db.commit()
+    learning.work()
+    jobs = learning._jobs(learn.db)
+    assert jobs['UG'].source == 'done' and jobs['KE'].source == 'running one'
+    # The first one lost its job in the meantime, so what it writes no longer counts.
+    learn.db.execute(update(Item).where(Item.key == 'KE', Item.knowledge_type == learning.RUN).values(source='running two'))
+    learn.db.commit()
+    with pytest.raises(learning.Stopped):
+        learning._put(learn.db, jobs['KE'], 'one', value={})
+
+
+def test_an_instance_that_shuts_down_hands_its_job_back(learn):
+    learning._queue(learn.db, ['KE'], False, 'x')
+    row = learning._jobs(learn.db)['KE']
+    assert learning._take(learn.db, row, 'me')
+    learning._closing.set()
+    try:
+        learning._country(learn.db, row, 'me')
+    finally:
+        learning._closing.clear()
+    assert learning._jobs(learn.db)['KE'].source == 'waiting'
+
+
+def test_automatic_runs(learn, monkeypatch):
+    assert learning.due(learn.db) == []  # Off unless it is set.
+    monkeypatch.setenv('TEMPLATE_LEARNING_EVERY_HOURS', '24')
+    assert learning.due(learn.db) == list(countries.OPCOS)
+    monkeypatch.setattr(learning, 'begin', learning.work)
+    learning.look()
+    assert learning.due(learn.db) == [] and learning.status(learn.db)['learned']['templates'] > 200
+    learn.db.execute(update(Item).where(Item.key == 'KE', Item.knowledge_type == learning.RUN).values(updated_at=learning._now() - timedelta(hours=25)))
+    learn.db.commit()
+    assert learning.due(learn.db) == ['KE']
+    monkeypatch.setenv('TEMPLATE_LEARNING_EVERY_HOURS', 'daily')
+    with pytest.raises(ValueError, match='TEMPLATE_LEARNING_EVERY_HOURS'):
+        config.validate()
+
+
+def test_a_country_that_was_read_wrongly_is_not_used(learn, monkeypatch):
+    # Every field comes out with another field's value.
+    def swapped(self, template, payload, direction='REQUEST', *a, **k):
+        if not isinstance(payload, dict):
+            raise ValueError('xml')
+        flat = [str(v) for v in re.findall(r'\d{8}', json.dumps(payload))]
+        side = next(s for s in learning.read_record({'requestTemplate': template, 'requestTransformationType': 'JSONTOJSON'} if direction == 'REQUEST' else {'responseTemplate': template, 'responseTransformationType': 'JSONTOJSON'})[0])
+        out = {}
+        for i, target in enumerate(side['fields']):
+            org_templates.put(out, target, flat[-1 - i])
+        return {'success': True, 'output': json.dumps(out)}
+    monkeypatch.setattr(FreeMarkerRuntimeClient, 'execute', swapped)
+    state = learn(opcos=['KE'])
+    assert of(state, 'KE')['checked'] >= 3 and of(state, 'KE')['different'] >= 3 and 'is not used' in of(state, 'KE')['problem']
+    assert state['learned']['templates'] == 0
+
+
+# ------------------------------------------------------------------ using it
+
+def generate(learn, **body):
+    answer = learn.org.client.post(TRANSFORM + 'generate', json={'use_learned': True, **body})
+    assert answer.status_code == 200, answer.text
+    data = answer.json()['data']
+    return data, {r['target_field']: r['source_field'] for r in data['mappings']}, {r['target_field']: r['reason'] for r in data['mappings']}
+
+
+OURS = {'payer': {'account': {'details': {'msisdn': '1'}}, 'txnAmount': {'total': '1', 'currency': 'K'}}, 'payee': {'code': 'x'}, 'txn': {'ref': 'r', 'ts': 't', 'note': 'n', 'externalId': 'e'},
+        'orderDetails': {'accountNumber': '5'}, 'meta': {'channel': 'c'}}
+
+
+def test_a_new_partner_benefits_from_what_was_learned(learn):
+    partner = {'txnInfo': {'trxId': '', 'ccy': '', 'acctNo': '', 'mobile': '', 'trxTime': ''}}
+    before, fields, _ = generate(learn, direction='REQUEST', source=OURS, target=partner)
+    assert before['live_mapping_count'] == before['model_mapping_count'] == 0
+    learn()
+    after, fields, reasons = generate(learn, direction='REQUEST', source=OURS, target=partner)
+    assert fields == {'txnInfo.trxId': 'txn.ref', 'txnInfo.ccy': 'payer.txnAmount.currency', 'txnInfo.acctNo': 'orderDetails.accountNumber', 'txnInfo.mobile': 'payer.account.details.msisdn', 'txnInfo.trxTime': 'txn.ts'}
+    assert after['model_mapping_count'] > 0 and any('live templates' in r for r in reasons.values())
+    unused, fields, _ = generate(learn, direction='REQUEST', source=OURS, target=partner, use_learned=False)
+    assert unused['model_mapping_count'] == unused['live_mapping_count'] == 0
+
+
+def test_the_same_output_uses_the_live_mapping_and_approvals_come_first(learn, monkeypatch):
+    learn.org.server.countries.clear()
+    learn(opcos=['KE'])
+    strange = {'flowName': 'odd-ke-ProcessTxn', 'tenantId': 'KE', 'status': 'ENABLED', 'url': 'https://api.odd.example/x', 'requestTransformationType': 'JSONTOJSON',
+               'requestTemplate': J + '{"zz1":"${body.request.txn.note}","zz2":"${body.request.payee.code}","fixed":"SECRET-1"}', 'requestInput': json.dumps({'inputRequest': OURS, 'inputHeaders': {}, 'additionalProperties': {}})}
+    learn.org.server.countries['KE'].templates[strange['flowName']] = strange
+    learn(opcos=['KE'])
+    target = {'zz1': '', 'zz2': '', 'fixed': ''}
+    data, fields, reasons = generate(learn, direction='REQUEST', source=OURS, target=target)
+    assert (fields['zz1'], fields['zz2'], fields['fixed']) == ('txn.note', 'payee.code', '')
+    assert reasons['zz1'] == 'Used in a live template' and data['live_template'] == {'flow': 'odd-ke-ProcessTxn', 'country': 'KE', 'uses': 1} and data['learned_match'] == 'none'
+    assert 'odd-ke-ProcessTxn' in data['learning_status'] and data['unmapped_fields'] == ['fixed'] and 'SECRET-1' not in json.dumps(data)
+    # A payload without one of its fields is something else.
+    without = {k: v for k, v in OURS.items() if k != 'payee'}
+    assert generate(learn, direction='REQUEST', source=without, target=target)[0]['live_template'] is None
+    # What a person approves is used instead, from then on.
+    monkeypatch.setattr(FreeMarkerRuntimeClient, 'execute', lambda self, *a, **k: {'success': True, 'output': '{}'})
+    context = {'direction': 'REQUEST', 'source': OURS, 'target': target, 'mappings': {'zz1': 'txn.externalId', 'zz2': 'payee.code', 'fixed': '=A'}}
+    saved = learn.org.client.post(TRANSFORM + 'feedback', json={'context': context, 'template': 't', 'expected_output': '{}', 'approved': True, 'sanitized': True})
+    assert saved.json()['data']['learning']['saved'], saved.text
+    data, fields, _ = generate(learn, direction='REQUEST', source=OURS, target=target)
+    assert fields == {'zz1': 'txn.externalId', 'zz2': 'payee.code', 'fixed': '=A'} and data['learned_match'] == 'exact' and data['live_template'] is None
+
+
+def test_an_approval_corrects_what_live_templates_say(learn, monkeypatch):
+    learn()
+    target = {'wrap': {'narration': ''}, 'x': '', 'y': ''}
+    assert generate(learn, direction='REQUEST', source=OURS, target=target)[1]['wrap.narration'] == 'txn.note'
+    monkeypatch.setattr(FreeMarkerRuntimeClient, 'execute', lambda self, *a, **k: {'success': True, 'output': '{}'})
+    for name in ('narration', 'narrationText'):
+        context = {'direction': 'REQUEST', 'source': OURS, 'target': {name: '', 'other': 'x'}, 'mappings': {name: 'txn.externalId'}}
+        assert learn.org.client.post(TRANSFORM + 'feedback', json={'context': context, 'template': 't', 'expected_output': '{}', 'approved': True, 'sanitized': True}).json()['data']['learning']['saved']
+    assert generate(learn, direction='REQUEST', source=OURS, target=target)[1]['wrap.narration'] == 'txn.externalId'
+
+
+def test_status_and_presets_show_what_was_learned(learn):
+    assert learn.org.client.get(TRANSFORM + 'model').json()['data']['field_model']['live'] is None
+    learn()
+    shown = learn.org.client.get(TRANSFORM + 'model').json()['data']['field_model']
+    assert shown['live']['templates'] > 200 and shown['live']['updated_at'].endswith('Z') and shown['approved_payloads'] == 0
+    presets = learn.org.client.get(TRANSFORM + 'contracts/presets?kind=payment').json()['data']['presets']
+    assert any(p.get('live') and p['fields'].keys() == {'accountNumber'} and p['uses'] > 20 for p in presets)
+
+
+def test_requests_are_checked(learn, monkeypatch):
+    client = learn.org.client
+    assert client.post(LEARN, json={'opcos': ['XX']}).status_code == 422
+    assert client.post(LEARN, json={}, headers={'x-auuid': ''}).status_code == 401
+    monkeypatch.delenv('ESB_PATH_TEMPLATE_LIST')
+    answer = client.post(LEARN, json={})
+    assert answer.status_code == 503 and 'ESB_PATH_TEMPLATE_LIST' in answer.text
+
+
+def test_script(learn, monkeypatch, capsys):
+    from scripts import learn_from_templates as script
+    monkeypatch.setattr(sys, 'argv', ['x', '--countries', 'ke,ug'])
+    assert script.main() == 0
+    said = capsys.readouterr().out
+    assert said.count('Kenya') == said.count('Uganda') == 1 and 'field matches from' in said and 'Tanzania' not in said
+    learn.org.server.trouble = lambda *a: 403
+    monkeypatch.setattr(sys, 'argv', ['x', '--countries', 'TZ'])
+    assert script.main() == 1 and 'Tanzania           failed: The Tanzania API refused' in capsys.readouterr().out
+    monkeypatch.setattr(sys, 'argv', ['x', '--status'])
+    assert script.main() == 0 and 'Kenya' in capsys.readouterr().out
+    monkeypatch.setattr(script, 'follow', lambda *a: (_ for _ in ()).throw(KeyboardInterrupt))
+    monkeypatch.setattr(sys, 'argv', ['x', '--countries', 'KE'])
+    assert script.main() == 130 and not learning.status(learn.db)['running']
+    monkeypatch.delenv('ESB_PATH_TEMPLATE_LIST')
+    assert script.main() == 2 and 'ESB_PATH_TEMPLATE_LIST' in capsys.readouterr().err
+    monkeypatch.setattr(sys, 'argv', ['x', '--countries', 'Kenia'])
+    with pytest.raises(SystemExit):
+        script.main()
+
+
+def test_reading_many_templates_does_not_fill_the_log(learn, monkeypatch):
+    import io
+    import logging
+    from app.core.observability import JsonFormatter, logger
+    monkeypatch.setenv('LOG_PAYLOADS', 'full')
+    written = io.StringIO()
+    handler = logging.StreamHandler(written)
+    handler.setFormatter(JsonFormatter())
+    logger.addHandler(handler)
+    try:
+        learn(opcos=['KE'])
+    finally:
+        logger.removeHandler(handler)
+    log = written.getvalue()
+    assert 'Reading the live templates of Kenya' in log and 'requestTemplate' not in log and 'JsonUtils' not in log and 'demo-key' not in log

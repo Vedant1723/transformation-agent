@@ -10,12 +10,15 @@ CONTEXT_PATH = '/transformation-agent'
 @asynccontextmanager
 async def running(_app):
     # Only the outermost application gets start and stop events, so background work starts here.
+    from app.biller_ai import learning
     from app.services import uploads
-    cleaning = asyncio.create_task(uploads.keep_clean())
+    background = [asyncio.create_task(uploads.keep_clean()), asyncio.create_task(learning.keep_learning())]
     try:
         yield
     finally:
-        cleaning.cancel()
+        for task in background:
+            task.cancel()
+        await asyncio.to_thread(learning.close)
 
 
 # Mount the complete service so APIs, documentation and probes share a prefix.

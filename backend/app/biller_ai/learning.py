@@ -1,0 +1,463 @@
+"""Learn from the live Sculpt templates of every country.
+
+Each country is a job of its own, kept in knowledge_items (LEARNING_RUN), so one that cannot be reached does not stop the others,
+any instance can take a job, and a job whose instance was stopped is taken over. A country is read page by page; only templates
+that are new or changed are processed. When all countries are done, the patterns and the model are rebuilt from everything read.
+
+What is kept is names only; see app/services/live_templates.py.
+"""
+import asyncio
+import hashlib
+import logging
+import re
+import threading
+import time
+import uuid
+from collections import Counter
+from datetime import datetime, timedelta
+from urllib.parse import urlsplit
+
+import httpx
+from fastapi import HTTPException
+from sqlalchemy import and_, delete, or_, select, update
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.biller_ai import config, countries, records, sculpt
+from app.biller_ai.client import NotFound, Refused, call
+from app.core import activity
+from app.core.observability import correlation_id, exception_event, quietly
+from app.knowledge.db_models import KnowledgeItemModel as Item
+from app.services import live_templates, template_check
+from app.transformations.template_reader import VERSION, Unreadable
+
+RUN = 'LEARNING_RUN'
+# The last step, after all countries. Its row stands beside theirs.
+LIBRARY = 'library'
+PARALLEL = 3
+# Each half of the one before, so a page that takes too long can be asked for again in smaller pieces from the same place.
+SIZES = (48, 24, 12, 6)
+PAUSES = (2, 5, 15)
+# Templates per country that are run once to see whether they were read correctly.
+CHECKS = 6
+# A job that has not been heard of for this long belonged to an instance that was stopped.
+STALE = timedelta(minutes=5)
+LOOK_EVERY = 60
+BUSY = ('waiting', 'running', 'stopping')
+_worker = threading.Lock()
+_closing = threading.Event()
+
+
+class Stopped(Exception):
+    """A person stopped this job, or another instance took it over."""
+
+
+class Leaving(Exception):
+    """This instance is shutting down, so another one has to go on."""
+
+
+def _now():
+    return datetime.utcnow()
+
+
+# ------------------------------------------------------------------ one template
+
+def family_of(flow, opco):
+    """acme-ke-ProcessTxn and acme-ug-ProcessTxn are the same flow in two countries."""
+    drop = {opco.lower(), countries.name(opco).lower()}
+    return '-'.join(part for part in re.split(r'[-_.\s]+', flow.lower()) if part and part not in drop)
+
+
+def read_record(record):
+    """(what each side maps, why nothing was learned). Nothing but names leaves this function."""
+    if str(record.get('status') or '').upper() == 'DISABLED':
+        return [], 'Disabled in Sculpt'
+    sides, problems = [], []
+    for side, (template, sample, ideal, kind) in sculpt.SIDES.items():
+        text = record.get(template)
+        if not isinstance(text, str) or not sculpt.has_body(text):
+            continue
+        source, target = sculpt.formats(record.get(kind))
+        body, headers, properties = sculpt.unwrap(record.get(sample)) if side == 'request' else (sculpt._text(record.get(sample)), {}, {})
+        try:
+            sides.append(live_templates.example(side.upper(), text, source, target, '' if sculpt._empty(body, source) else body, sculpt._text(record.get(ideal)), headers, properties))
+        except Unreadable as exc:
+            problems.append(f'Could not be read: {exc}')
+        except RecursionError:
+            problems.append('Could not be read: its conditions or macros are nested too deeply')
+        except (ValueError, TypeError, KeyError, IndexError) as exc:
+            exception_event('app.biller_ai.learning.read_record', exc, handled=True)
+            problems.append('Could not be read')
+    if any(side['fields'] for side in sides):
+        return sides, ''
+    return [], problems[0] if problems else 'Only fixed or calculated values' if sides else 'No request or response body'
+
+
+def fingerprint(record):
+    used = [record.get(field) for fields in sculpt.SIDES.values() for field in fields]
+    return records.fingerprint([VERSION, str(record.get('status') or ''), used])
+
+
+# ------------------------------------------------------------------ one country
+
+def pages(opco):
+    """(templates, how many there are) for every page of a country's listing."""
+    done, sizes, tries, first = 0, list(SIZES), 0, None
+    while True:
+        try:
+            data = call('template.list', opco, params={'name': '', 'flowName': '', 'paged': 'true', 'page': done // sizes[0], 'size': sizes[0], 'sort': ''}, extra={'opco': opco})
+        except NotFound as exc:
+            if done:
+                return
+            raise HTTPException(502, f'The listing API of {countries.name(opco)} found nothing' + (f': {exc}' if str(exc) else '.')) from exc
+        except Refused:
+            raise
+        except HTTPException as exc:
+            if exc.status_code == 504 and len(sizes) > 1:
+                sizes.pop(0)
+                continue
+            # A failure can pass. A country that gave nothing yet gets one more try, so that one that is down does not hold up the others.
+            if exc.status_code in (502, 503, 504) and tries < (len(PAUSES) if done else 1):
+                time.sleep(PAUSES[tries])
+                tries += 1
+                continue
+            raise
+        tries = 0
+        page = data if isinstance(data, dict) else {}
+        rows = page['content'] if isinstance(page.get('content'), list) else records.rows(data)
+        rows = [row for row in rows if isinstance(row, dict)]
+        names = [(row.get('flowName'), row.get('tenantId')) for row in rows]
+        if not rows:
+            return
+        if names == first:
+            raise HTTPException(502, 'The listing API gave the same page twice, so not every template could be read.')
+        yield rows, int(page.get('totalElements') or 0)
+        first = first or names
+        if len(rows) < sizes[0] and not page.get('last', True):
+            # The API has a largest page size of its own.
+            own = int(page.get('size') or 0)
+            sizes = [own if 0 < own < sizes[0] else len(rows)]
+        done += len(rows)
+        if page.get('last', len(rows) < sizes[0]):
+            return
+
+
+def complete(record, opco):
+    """The listing has whole templates. Should it only have summaries, this one is read by itself."""
+    if any(fields[0] in record for fields in sculpt.SIDES.values()):
+        return record
+    try:
+        data = call('template.get', opco, params={'flowName': record.get('flowName'), 'tenantId': record.get('tenantId') or opco})
+    except NotFound:
+        return record  # Deleted since it was listed.
+    return records.find(data, 'flowName', record.get('flowName')) or record
+
+
+def learn_country(opco, db, again, progress):
+    """Read one country. `progress(counts)` is called after every page and raises Stopped when the job is no longer ours."""
+    known, twice = {}, []
+    for ident, key, meta in db.execute(select(Item.id, Item.key, Item.metadata_json).where(Item.knowledge_type == live_templates.TEMPLATE, Item.key.startswith(f'{opco}/')).order_by(Item.id)).all():
+        if key in known:
+            twice.append(ident)  # Two instances read this country at the same moment, once.
+        else:
+            known[key] = (ident, meta)
+    seen, skipped, total, received = set(), Counter(), 0, 0
+    counts = {'total': 0, 'read': 0, 'learned': 0, 'changed': 0, 'removed': 0, 'skipped': [], 'examples': {}, 'checked': 0, 'different': 0}
+    can_check = True
+    progress(counts)
+    for rows, there in pages(opco):
+        total, received = max(total, there), received + len(rows)
+        for row in rows:
+            flow = str(row.get('flowName') or '').strip()
+            tenant = str(row.get('tenantId') or opco)
+            key = f'{opco}/{tenant}/{flow}'[:500]
+            if not flow or key in seen:
+                continue
+            seen.add(key)
+            row = complete(row, opco)
+            mark = fingerprint(row)
+            ident, meta = known.get(key, (None, {}))
+            if again or meta.get('fingerprint') != mark:
+                sides, why = read_record(row)
+                host = (urlsplit(str(row.get('url') or '')).hostname or '').lower()
+                meta = {'country': opco, 'tenant': tenant, 'flow': flow, 'family': family_of(flow, opco), 'why': why, 'fingerprint': mark,
+                        'partner': hashlib.sha256(host.encode()).hexdigest()[:12] if host else ''}
+                if can_check and counts['checked'] < CHECKS and sides:
+                    try:
+                        found = {template_check.check(row[sculpt.SIDES[side['direction'].lower()][0]], side) for side in sides if side['fields']}
+                        counts['checked'] += bool(found - {None})
+                        counts['different'] += 'different' in found
+                    except (httpx.HTTPError, ValueError):
+                        can_check = False  # The renderer is not available. Reading does not need it.
+                if ident is None:
+                    db.add(Item(**live_templates.EVERYONE, knowledge_type=live_templates.TEMPLATE, key=key, source='sculpt', value={'sides': sides}, metadata_json=meta))
+                else:
+                    db.execute(update(Item).where(Item.id == ident).values(value={'sides': sides}, metadata_json=meta), execution_options={'synchronize_session': False})
+                counts['changed'] += 1
+            if meta['why']:
+                skipped[meta['why']] += 1
+                counts['examples'].setdefault(meta['why'], flow)
+            else:
+                counts['learned'] += 1
+        counts.update(read=len(seen), total=max(total, len(seen)), skipped=skipped.most_common(8))
+        progress(counts)
+    if known and not seen:
+        raise HTTPException(502, f'The listing API of {countries.name(opco)} gave no templates, although there were {len(known)} before.')
+    # What a complete listing no longer has was deleted in Sculpt.
+    gone = [ident for key, (ident, _) in known.items() if key not in seen] if received >= total else []
+    drop = gone + twice
+    for start in range(0, len(drop), 500):
+        db.execute(delete(Item).where(Item.id.in_(drop[start:start + 500])), execution_options={'synchronize_session': False})
+    counts.update(removed=len(gone), total=len(seen))
+    progress(counts)
+    return counts
+
+
+def doubtful(value):
+    """Running a few templates gave something else than was read, so this country is not used."""
+    return value.get('checked', 0) >= 3 and value.get('different', 0) * 4 > value['checked']
+
+
+# ------------------------------------------------------------------ jobs
+
+def _jobs(db):
+    """The job of each country and of the last step. Two instances that start at once can both add one; the first counts."""
+    jobs = {}
+    for row in db.scalars(select(Item).where(Item.knowledge_type == RUN).order_by(Item.id).execution_options(populate_existing=True)).all():
+        if row.key in jobs:
+            db.delete(row)
+        else:
+            jobs[row.key] = row
+    db.commit()
+    return jobs
+
+
+def _queue(db, opcos, again, by):
+    """Put countries in the queue, unless they are already in it."""
+    jobs = _jobs(db)
+    for opco in opcos:
+        meta = {'again': again, 'by': by, 'asked_at': _now().isoformat() + 'Z'}
+        if opco not in jobs:
+            db.add(Item(**live_templates.EVERYONE, knowledge_type=RUN, key=opco, source='waiting', value={}, metadata_json=meta))
+        else:
+            row = jobs[opco]
+            db.execute(update(Item).where(Item.id == row.id, Item.source.in_(('done', 'failed', 'stopped'))).values(source='waiting', metadata_json={**row.metadata_json, **meta}),
+                       execution_options={'synchronize_session': False})
+    db.commit()
+
+
+def _open():
+    """Jobs that can be taken: waiting, or left behind by an instance that was stopped."""
+    free = or_(Item.source == 'waiting', and_(or_(Item.source.startswith('running'), Item.source == 'stopping'), Item.updated_at < _now() - STALE))
+    return and_(Item.knowledge_type == RUN, free)
+
+
+def _take(db, row, me):
+    """Only one instance gets a job, whoever writes first."""
+    taken = db.execute(update(Item).where(Item.id == row.id, _open()).values(source=f'running {me}', updated_at=_now(), metadata_json={**row.metadata_json, 'started_at': _now().isoformat() + 'Z', 'problem': ''}),
+                       execution_options={'synchronize_session': False}).rowcount == 1
+    db.commit()
+    return taken
+
+
+def _put(db, row, me, **values):
+    """Change a job that is still ours, and save what was read with it."""
+    ours = db.execute(update(Item).where(Item.id == row.id, Item.source == f'running {me}').values(updated_at=_now(), **values), execution_options={'synchronize_session': False}).rowcount == 1
+    db.commit()
+    if not ours:
+        raise Stopped
+    if _closing.is_set():
+        raise Leaving
+
+
+def _finish(db, row, me, state, problem='', value=None):
+    db.rollback()
+    db.execute(update(Item).where(Item.id == row.id, or_(Item.source == f'running {me}', Item.source == 'stopping')).values(
+        source=state, updated_at=_now(), metadata_json={**row.metadata_json, 'finished_at': _now().isoformat() + 'Z', 'problem': problem}, **({'value': value} if value is not None else {})),
+        execution_options={'synchronize_session': False})
+    db.commit()
+
+
+def _failed(db, row, me, problem):
+    db.rollback()
+    before = db.scalar(select(Item.id).where(Item.knowledge_type == live_templates.TEMPLATE, Item.key.startswith(f'{row.key}/')).limit(1))
+    _finish(db, row, me, 'failed', problem + (' What was read before is still used.' if before else ''))
+    activity.step('learning.country_failed', f'{countries.name(row.key)} could not be read: {problem}', logging.WARNING)
+
+
+def _country(db, row, me):
+    opco, latest = row.key, {}
+    correlation_id.set(f'learn-{opco}')
+    activity.step('learning.country', f'Reading the live templates of {countries.name(opco)}')
+
+    def progress(counts):
+        latest.update(counts)
+        _put(db, row, me, value=dict(latest))
+    try:
+        with quietly():
+            learn_country(opco, db, bool(row.metadata_json.get('again')), progress)
+    except Leaving:
+        _finish(db, row, me, 'waiting')
+        return
+    except Stopped:
+        # What was read stays; it is not read again next time.
+        _finish(db, row, me, 'stopped')
+        if latest.get('changed'):
+            _want_library(db)
+        return
+    except HTTPException as exc:
+        _failed(db, row, me, str(exc.detail))
+        return
+    except Exception as exc:
+        exception_event('app.biller_ai.learning.country', exc, handled=True)
+        _failed(db, row, me, 'Something went wrong while reading this country. The log says what.')
+        return
+    problem = 'Running a few of its templates gave something else than was read, so this country is not used.' if doubtful(latest) else ''
+    _finish(db, row, me, 'done', problem)
+    activity.step('learning.country_done', f"{countries.name(opco)}: {latest['learned']} of {latest['read']} templates can be learned from, {latest['changed']} new or changed, {latest['removed']} removed",
+                  logging.WARNING if problem else logging.INFO)
+    if latest['changed'] or latest['removed']:
+        _want_library(db)
+
+
+def _want_library(db):
+    """Something changed, so the patterns and the model have to be rebuilt once the countries are done."""
+    row = _jobs(db).get(LIBRARY)
+    if row is None:
+        db.add(Item(**live_templates.EVERYONE, knowledge_type=RUN, key=LIBRARY, source='waiting', value={}, metadata_json={}))
+    else:
+        db.execute(update(Item).where(Item.id == row.id).values(source='waiting', updated_at=_now()), execution_options={'synchronize_session': False})
+    db.commit()
+
+
+def _library(db, me):
+    jobs = _jobs(db)
+    row = jobs.get(LIBRARY)
+    if row is None or any(job.source.startswith(BUSY) for key, job in jobs.items() if key != LIBRARY) or not _take(db, row, me):
+        return
+    try:
+        learned = live_templates.rebuild(db, {key for key, job in jobs.items() if doubtful(job.value)})
+        _finish(db, row, me, 'done', value=learned)
+        activity.step('learning.done', f"Learned {learned['fields']} field matches from {learned['templates']} live templates", check=learned['check'])
+    except Exception as exc:
+        exception_event('app.biller_ai.learning.library', exc, handled=True)
+        _finish(db, row, me, 'failed', 'The model could not be built. The log says why. The previous one stays in use.')
+
+
+def _one_by_one(me):
+    from app.database.session import SessionLocal
+    try:
+        with SessionLocal() as db:
+            while not _closing.is_set():
+                row = db.scalar(select(Item).where(_open(), Item.key != LIBRARY).order_by(Item.id).limit(1))
+                if row is None:
+                    return
+                if _take(db, row, me):
+                    _country(db, row, me)
+    except SQLAlchemyError as exc:
+        # The job is taken over once it has not been heard of for a while.
+        exception_event('app.biller_ai.learning.one_by_one', exc, handled=True)
+
+
+def work():
+    """Take jobs until none is left. Returns at once when this instance is already doing that."""
+    from app.database.session import SessionLocal, engine
+    if not _worker.acquire(blocking=False):
+        return
+    try:
+        # SQLite, on a developer's computer, writes for one at a time.
+        parallel = 1 if engine.dialect.name == 'sqlite' else PARALLEL
+        # Daemon threads: a pod that has to stop does not wait for them.
+        threads = [threading.Thread(target=_one_by_one, args=(uuid.uuid4().hex[:8],), name=f'learning-{n}', daemon=True) for n in range(parallel)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        if not _closing.is_set():
+            with SessionLocal() as db:
+                _library(db, uuid.uuid4().hex[:8])
+    except SQLAlchemyError as exc:
+        exception_event('app.biller_ai.learning.work', exc, handled=True)
+    finally:
+        _worker.release()
+
+
+def begin():
+    threading.Thread(target=work, name='learning', daemon=True).start()
+
+
+def close(wait=8):
+    """Hand the jobs of this instance back, so that another one goes on at once."""
+    _closing.set()
+    if _worker.acquire(timeout=wait):
+        _worker.release()
+
+
+# ------------------------------------------------------------------ what people and the clock can do
+
+def start(db, opcos=(), again=False, by=''):
+    """Queue these countries, or all, and start working in the background."""
+    if not config.address() or not config.path('template.list'):
+        raise HTTPException(503, 'Set ESB_BASE_URL and ESB_PATH_TEMPLATE_LIST first: the listing API says which templates there are.')
+    _queue(db, list(opcos) or list(countries.OPCOS), again, by)
+    begin()
+    return status(db)
+
+
+def stop(db):
+    """Stop after the current page. What was read is kept."""
+    db.execute(update(Item).where(Item.knowledge_type == RUN, Item.key != LIBRARY, Item.source == 'waiting').values(source='stopped'), execution_options={'synchronize_session': False})
+    db.execute(update(Item).where(Item.knowledge_type == RUN, Item.key != LIBRARY, Item.source.startswith('running')).values(source='stopping'), execution_options={'synchronize_session': False})
+    db.commit()
+    return status(db)
+
+
+def status(db):
+    """Every country's job, and what was learned from all of them."""
+    jobs, listed = _jobs(db), []
+    for opco in countries.OPCOS:
+        row = jobs.get(opco)
+        value, meta = (row.value, row.metadata_json) if row else ({}, {})
+        listed.append({'opco': opco, 'name': countries.name(opco), 'state': row.source.split(' ')[0] if row else 'never', 'problem': meta.get('problem') or '',
+                       **{k: value.get(k, 0) for k in ('total', 'read', 'learned', 'changed', 'removed', 'checked', 'different')},
+                       'skipped': [{'reason': reason, 'count': count, 'example': (value.get('examples') or {}).get(reason, '')} for reason, count in value.get('skipped') or []],
+                       'started_at': meta.get('started_at'), 'finished_at': meta.get('finished_at')})
+    library = jobs.get(LIBRARY)
+    hours = config.learning_hours()
+    return {'running': any(c['state'] in BUSY for c in listed) or bool(library and library.source.startswith(BUSY)), 'countries': listed, 'every_hours': hours,
+            'building': bool(library and library.source.startswith('running')), 'problem': (library.metadata_json.get('problem') or '') if library else '', 'learned': live_templates.summary(db)}
+
+
+def due(db):
+    """Countries whose last run, however it ended, is longer ago than TEMPLATE_LEARNING_EVERY_HOURS."""
+    hours = config.learning_hours()
+    if not hours or not config.address() or not config.path('template.list'):
+        return []
+    jobs, late = _jobs(db), _now() - timedelta(hours=hours)
+    return [opco for opco in countries.OPCOS if opco not in jobs or jobs[opco].source in ('done', 'failed', 'stopped') and jobs[opco].updated_at < late]
+
+
+def resume(db):
+    """Go on with jobs that nobody works on: those of an instance that was stopped."""
+    if db.scalar(select(Item.id).where(_open()).limit(1)):
+        begin()
+
+
+def look():
+    """Start what is due and take over what was left behind."""
+    from app.database.session import SessionLocal
+    try:
+        with SessionLocal() as db:
+            waiting = due(db)
+            if waiting:
+                _queue(db, waiting, False, 'schedule')
+            resume(db)
+    except SQLAlchemyError as exc:
+        exception_event('app.biller_ai.learning.look', exc, handled=True)
+
+
+async def keep_learning():
+    """For as long as the service runs."""
+    _closing.clear()
+    while True:
+        await asyncio.sleep(LOOK_EVERY)
+        await asyncio.to_thread(look)

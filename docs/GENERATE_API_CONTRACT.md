@@ -33,7 +33,7 @@ Approved feedback now stores its mappings and validations when they reproduce th
 
 To send a constant, map the target to `=VALUE`, for example `"channel": "=USSD"`. It is typed like the target sample; `=` alone sends a blank (null for numbers and booleans).
 
-With `use_learned: true`, fields that no saved scenario covers are ranked by the field model (see `PARTNER_DOCUMENTS.md`); `data.model_mapping_count` says how many it matched. Remaining fields may be matched by common billing terms at confidence 0.85.
+With `use_learned: true`, fields that no saved scenario covers are first taken from a live Sculpt template with the same output fields, when this payload has every field it reads: `data.live_template` is `{flow, country, uses}` or null, and `data.live_mapping_count` says how many mappings came from it (confidence 0.95). What is still open is ranked by the field model (see `PARTNER_DOCUMENTS.md`); `data.model_mapping_count` says how many it matched. Remaining fields may be matched by common billing terms at confidence 0.85.
 
 Namespaced XML (such as SOAP) is supported as a source. Field paths contain the namespace, for example `{urn:x}Envelope.{urn:x}Body.amount`; copy them from mapping-fields.
 

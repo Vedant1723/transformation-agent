@@ -156,7 +156,7 @@ def learned(rows, kind=None):
         meta = row.metadata_json or {}
         if meta.get('status') == 'rejected':
             continue
-        weight = 2 if row.source == 'user-feedback' else 1
+        weight = 2 if row.source == 'user-feedback' else getattr(row, 'uses', 1)
         for side in ('source_paths', 'target_paths'):
             groups = {}
             for path in meta.get(side) or []:

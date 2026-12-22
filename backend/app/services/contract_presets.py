@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from app.core.observability import traced
 from app.knowledge.db_models import KnowledgeItemModel as Item
+from app.services import live_templates
 from app.transformations import contracts
 
 KIND = 'FIELD_PRESET'
@@ -29,9 +30,11 @@ def _own(row):
 def listing(user, db, kind=None):
     own = [_own(row) for row in _rows(user, db)]
     keep = lambda preset: not kind or preset['kind'] == kind
+    mine = contracts.learned(_patterns(user, db), kind)
+    live = [p for p in live_templates.presets(db, kind) if p['id'] not in {m['id'] for m in mine}]
     return {'success': True, 'data': {
         'kinds': [{'kind': k, 'label': spec['label'], 'bag': spec['bag']} for k, spec in contracts.KINDS.items()],
-        'presets': [p for p in own if keep(p)] + [p for p in contracts.learned(_patterns(user, db), kind)]
+        'presets': [p for p in own if keep(p)] + mine + live
                    + [{**p, 'custom': False} for p in contracts.BUILT_IN if keep(p)]}}
 
 

@@ -78,6 +78,14 @@ def writes_allowed():
     return bool(set(host.split('.')) & TEST_LABELS)
 
 
+def learning_hours():
+    """How often live templates are read again to learn from them. 0: only when a person starts it."""
+    value = os.getenv('TEMPLATE_LEARNING_EVERY_HOURS', '').strip() or '0'
+    if not re.fullmatch(r'\d{1,4}', value):
+        raise ValueError('TEMPLATE_LEARNING_EVERY_HOURS must be a whole number of hours, or 0.')
+    return int(value)
+
+
 def simulated():
     """The launcher's own stand-in runs on this computer; a real system never does."""
     return urlsplit(address().replace('{opco}', 'xx')).hostname in ('127.0.0.1', 'localhost')
@@ -102,4 +110,4 @@ def headers(opco):
 
 
 def validate():
-    missing(), writes_allowed()
+    missing(), writes_allowed(), learning_hours()

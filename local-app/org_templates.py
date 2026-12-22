@@ -1,0 +1,197 @@
+"""Invented Sculpt templates for the local stand-in: partners, countries and writing styles as varied as real ones.
+
+Every partner, name, number and key here is made up. The same seed always gives the same templates.
+"""
+import json
+import random
+import re
+import uuid
+
+COUNTRIES = {'CD': 'CDF', 'CG': 'XAF', 'GA': 'XAF', 'KE': 'KES', 'MG': 'MGA', 'MW': 'MWK', 'NE': 'XOF', 'NG': 'NGN', 'RW': 'RWF', 'SC': 'SCR', 'TD': 'XAF', 'TZ': 'TZS', 'UG': 'UGX', 'ZM': 'ZMW'}
+PARTNERS = ('acacia-power baobab-water cedar-tv dune-gas ebony-school falcon-net gazelle-fees harbor-tax impala-cable jackal-power kudu-water lagoon-tv marula-insure nectar-net okapi-power '
+            'pangolin-water quill-school raven-tv savanna-gas tamarind-tax umbra-net vervet-power willow-insure xeric-water yucca-tv zebu-fees').split()
+
+# What partners call the same thing.
+NAMES = {
+    'phone': 'mobile number|phone|msisdn|customer phone|phone number|mobile|payer phone|contact number|subscriber msisdn|customer msisdn',
+    'amount': 'amount|amt|txn amount|paid amount|payment amount|total|bill amount paid',
+    'currency': 'currency|ccy|currency code|curr',
+    'ref': 'transaction id|trx id|txn ref|request id|reference|client reference|external id|trans id|payment reference',
+    'account': 'account number|acct no|customer number|meter no|smartcard no|invoice number|student id|policy no|bill reference|control number',
+    'time': 'timestamp|transaction date|trx time|payment date|request time',
+    'channel': 'channel|source channel|payment channel|origin',
+    'note': 'narration|description|remarks|payment note',
+    'biller': 'biller code|merchant code|vendor id|service code',
+    'result': 'status code|response code|code|result code|err code',
+    'text': 'message|description|response message|status desc|result text',
+    'holder': 'customer name|name|full name|acct name|account holder name|cust name',
+    'due': 'amount due|balance|outstanding amount|bill amount|arrears|total due|amt due',
+    'receipt': 'receipt number|receipt no|receipt|provider reference|confirmation no|partner txn id',
+    'token': 'token|recharge pin|voucher code|electricity token',
+    'state': 'transaction status|txn state|payment status|status',
+}
+# Where the organisation keeps it: in the request for each API, and in its own response.
+OURS = {
+    'LookupDetails': ({'phone': 'msisdn', 'account': 'customerReferenceNo', 'channel': 'channel'}, {'text': 'message', 'result': 'code', 'holder': 'customer.name', 'account': 'customer.accountNumber', 'due': 'amountDue'}),
+    'ProcessTxn': ({'phone': 'payer.account.details.msisdn', 'amount': 'payer.txnAmount.total', 'currency': 'payer.txnAmount.currency', 'ref': 'txn.ref', 'account': 'orderDetails.accountNumber', 'time': 'txn.ts',
+                    'channel': 'meta.channel', 'note': 'txn.note', 'biller': 'payee.code'}, {'text': 'message', 'result': 'code', 'receipt': 'partnerReference', 'token': 'token'}),
+    'TxnStatus': ({'ref': 'transactionId', 'biller': 'billerCode'}, {'text': 'message', 'result': 'code', 'state': 'transactionStatus', 'receipt': 'partnerReference'}),
+}
+VALUES = {'phone': '0788000000', 'amount': '1500', 'currency': 'RWF', 'ref': 'REF-0001', 'account': '5550001112', 'time': '2026-01-01T00:00:00Z', 'channel': 'USSD', 'note': 'Bill payment', 'biller': 'DEMO', 'result': '00',
+          'text': 'Success', 'holder': 'Demo Customer', 'due': '2500', 'receipt': 'RCP-0001', 'token': '1111-2222', 'state': 'PAID'}
+CASES = {
+    'camel': lambda w: w[0] + ''.join(x.title() for x in w[1:]), 'pascal': lambda w: ''.join(x.title() for x in w), 'snake': '_'.join, 'upper': lambda w: ''.join(w).upper(),
+}
+STYLES = ('plain', 'alias', 'bare', 'guarded', 'default', 'macro', 'formatted')
+
+
+def put(tree, path, value):
+    parts = path.split('.')
+    for part in parts[:-1]:
+        tree = tree.setdefault(part, {})
+    tree[parts[-1]] = value
+
+
+class Partner:
+    """One way of naming fields, laying out messages and writing templates."""
+
+    def __init__(self, name, seed):
+        self.name, pick = name, random.Random(f'{seed}{name}')
+        self.pick, case = pick, CASES[pick.choice(['camel', 'camel', 'pascal', 'snake', 'snake', 'upper'])]
+        self.fields = {what: case(pick.choice(names.split('|')).split(' ')) for what, names in NAMES.items()}
+        # No two things have the same name.
+        for what in list(self.fields):
+            while list(self.fields.values()).count(self.fields[what]) > 1:
+                self.fields[what] = case((what + ' ' + pick.choice(['value', 'info', 'field'])).split(' '))
+        self.style = pick.choice(STYLES)
+        self.layout = pick.choice(['flat', 'flat', 'nested', 'wrapped', 'xml', 'soap'])
+        self.countries = sorted(pick.sample(sorted(COUNTRIES), pick.choice([1, 2, 3, 4, 6])))
+        self.key = ''.join(pick.choice('abcdef0123456789') for _ in range(24))
+
+    def paths(self, wants):
+        """Where each thing sits in this partner's message."""
+        root = {'flat': '', 'nested': 'data.', 'wrapped': 'payload.body.', 'xml': 'Message.', 'soap': 'Envelope.Body.Payment.'}[self.layout]
+        return {what: root + self.fields[what] for what in wants}
+
+
+def reference(style, path, root='body.request'):
+    """How a person writes one value. Every style means the same."""
+    whole = f'{root}.{path}'
+    if style == 'alias':
+        head, _, last = path.rpartition('.')
+        return f'"${{{"in_" + head.replace(".", "_") if head else "req"}.{last}}}"'
+    return {'plain': f'"${{{whole}}}"', 'bare': f'"${whole}"', 'guarded': f'<#if {whole}?has_content>"${{{whole}}}"<#else>null</#if>', 'default': f'"${{({whole})!""}}"',
+            'macro': f'<@text value=({whole})!""/>', 'formatted': f'"${{{whole}?string?json_string}}"'}[style]
+
+
+def header(style, paths, xml=False, root='body.request'):
+    lines = ["<#assign body = xml['child::node()']>" if xml else '<#assign body = JsonUtils.getJsonAsMap(input)>']
+    if style == 'alias':
+        lines.append(f'<#assign req = {root}>')
+        for head in sorted({p.rpartition('.')[0] for p in paths if '.' in p}):
+            lines.append(f'<#assign in_{head.replace(".", "_")} = {root}.{head}>')
+    if style == 'macro':
+        lines.append('<#macro text value>"${value}"</#macro>')
+    return '\n'.join(lines) + '\n'
+
+
+def write(partner, targets, style, extra, root='body.request', xml_source=False):
+    """(template, {output field: input field}) that fills the targets: {output path: input path}."""
+    truth, tree = {}, {}
+    for target, source in targets.items():
+        put(tree, target, ('@', source))
+        truth[target] = source
+    for path, value in extra.items():
+        put(tree, path, value)
+    if partner is None or partner.layout not in ('xml', 'soap'):
+        def text(node, indent=1):
+            if isinstance(node, dict):
+                inner = (',\n' + '  ' * indent).join(json.dumps(k) + ': ' + text(v, indent + 1) for k, v in node.items())
+                return '{\n' + '  ' * indent + inner + '\n' + '  ' * (indent - 1) + '}'
+            return reference(style, node[1], root) if isinstance(node, tuple) else node
+        return header(style, targets.values(), xml_source, root) + text(tree), truth
+    # XML has no quotes around values.
+    bare = lambda path: re.sub(r'^"(.*)"$', r'\1', reference('alias' if style == 'alias' else 'default' if style in ('guarded', 'macro', 'bare') else style, path, root)).replace('?json_string', '?xml')
+
+    def xml(node, name, indent=0):
+        tag = ('soapenv:' if name in ('Envelope', 'Body') else 'pay:') + name if partner.layout == 'soap' else name
+        space = ' xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:pay="urn:demo:pay"' if name == 'Envelope' else ''
+        if isinstance(node, dict):
+            return '  ' * indent + f'<{tag}{space}>\n' + ''.join(xml(v, k, indent + 1) for k, v in node.items()) + '  ' * indent + f'</{tag}>\n'
+        return '  ' * indent + f'<{tag}>' + (bare(node[1]) if isinstance(node, tuple) else re.sub('^"|"$', '', node)) + f'</{tag}>\n'
+    (name, node), = tree.items()
+    if partner.layout == 'soap':
+        ns = lambda part: '{http://schemas.xmlsoap.org/soap/envelope/}' + part if part in ('Envelope', 'Body') else '{urn:demo:pay}' + part
+        truth = {'.'.join(ns(p) for p in target.split('.')): source for target, source in truth.items()}
+    return header(style, targets.values(), xml_source, root) + '<?xml version="1.0" encoding="UTF-8"?>\n' + xml(node, name), truth
+
+
+def sample(paths, partner=None, numbers=()):
+    """An example message: {thing: path} filled with the usual values."""
+    tree = {}
+    for what, path in paths.items():
+        put(tree, path, int(VALUES[what]) if what in numbers else VALUES[what])
+    if partner is None or partner.layout not in ('xml', 'soap'):
+        return json.dumps(tree, indent=2)
+    xml = lambda node, name: f'<{name}>' + (''.join(xml(v, k) for k, v in node.items()) if isinstance(node, dict) else str(node)) + f'</{name}>'
+    (name, node), = tree.items()
+    return xml(node, name)
+
+
+def templates(partners=PARTNERS, seed=7):
+    """[(country, Sculpt record, {side: {output field: input field}})]. The last part is what a reader should find; it is not sent."""
+    made = []
+    for name in partners:
+        partner = Partner(name, seed)
+        for api, (asks, gives) in OURS.items():
+            for country in partner.countries:
+                pick = random.Random(f'{seed}{name}{api}{country}')
+                markup = partner.layout in ('xml', 'soap')
+                # Request: our fields to the partner's.
+                wants = {what: ours for what, ours in asks.items() if what in ('phone', 'account', 'ref', 'amount') or pick.random() < .75}
+                theirs = partner.paths(wants)
+                place = next(iter(theirs.values())).rpartition('.')[0]
+                inside = lambda key: (place + '.' if place else '') + key
+                extra = {inside('apiKey'): f'"demo-key-{partner.key}"', inside('requestDate'): '"${.now?string("yyyy-MM-dd")}"'}
+                request, request_truth = write(partner, {theirs[w]: wants[w] for w in wants}, partner.style, extra)
+                ours = sample({**{w: asks[w] for w in asks}})
+                envelope = json.dumps({'inputRequest': json.loads(ours), 'inputHeaders': {'x-id': '1'}, 'additionalProperties': {}})
+                # Response: the partner's fields to ours.
+                back = partner.paths(gives)
+                source = {what: re.sub(r'^\w+\.', '', path) if markup else path for what, path in back.items()}
+                code = f'body.{source["result"]}'
+                status = {'status': f'"<#if {code} == "00">SUCCESS<#else>FAILED</#if>"'}
+                response, response_truth = write(None, {gives[w]: source[w] for w in gives}, partner.style if partner.style != 'formatted' else 'plain', status, 'body', markup and partner.layout == 'xml')
+                if partner.layout == 'soap':
+                    response, response_truth = None, None  # Their replies are read by another flow.
+                flow = f'{name}-{country.lower()}-{api}'
+                record = {'id': uuid.uuid5(uuid.NAMESPACE_URL, flow).hex[:24], 'flowName': flow, 'tenantId': country, 'optLock': pick.randint(0, 9), 'status': 'ENABLED',
+                          'url': f'https://api.{name}.example/{api.lower()}', 'httpMethod': 'POST', 'connectionType': 'REST', 'headers': {'x-api-key': f'demo-key-{partner.key}'},
+                          'requestTransformationType': 'JSONTOXML' if markup else 'JSONTOJSON', 'requestTemplate': request, 'requestInput': envelope,
+                          'idealRequestOutput': sample(theirs, partner) if partner.layout != 'soap' else '',
+                          'responseTransformationType': ('XMLTOJSON' if markup else 'JSONTOJSON') if response else None, 'responseTemplate': response,
+                          'responsePayload': sample(back, partner) if response else None, 'responseIdealResponse': None,
+                          'requireValidation': False, 'downstreamName': 'Partner-aggregator', 'serviceNames': [], 'namespace': 'Biller', 'application': [], 'connectionDetails': {},
+                          'updatedAt': f'2026-{pick.randint(1, 12):02}-{pick.randint(1, 28):02}T09:00:00Z', 'updatedBy': 'demo', 'version': '1.0'}
+                truth = {'request': request_truth, **({'response': response_truth} if response else {})}
+                # Real systems have gaps.
+                luck = pick.random()
+                if luck < .3:
+                    record.update(requestInput=pick.choice([None, '', '{}']), idealRequestOutput=None, responsePayload=None)
+                elif luck < .36:
+                    record['status'] = 'DISABLED'
+                elif luck < .39:
+                    record['requestTemplate'] = request.replace('}', '', 1) if '<#if' not in request else request.replace('</#if>', '', 1)
+                    truth.pop('request')
+                elif luck < .42:
+                    record.update(requestTemplate='<#assign body = JsonUtils.getJsonAsMap(input)>', requestInput='{}', idealRequestOutput='')
+                    truth.pop('request')
+                made.append((country, record, truth))
+    return made
+
+
+if __name__ == '__main__':
+    found = templates()
+    print(len(found), 'templates in', len({c for c, _, _ in found}), 'countries')
+    for _, record, _ in found[:60:20]:
+        print('\n#', record['flowName'], record['requestTransformationType'], '\n' + record['requestTemplate'], '\n--- response\n' + str(record['responseTemplate']))

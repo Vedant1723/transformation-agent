@@ -11,7 +11,7 @@ import logging
 import os
 import re
 
-from app.core.observability import configure_logging, logger
+from app.core.observability import configure_logging, logger, quiet
 
 LIMIT = 32000
 CODES = re.compile(r'(?:JSON|XML|ISO)(?:TO(?:JSON|XML|ISO))?|REQUEST|RESPONSE')
@@ -26,7 +26,7 @@ def payload_mode():
     mode = os.getenv('LOG_PAYLOADS', 'masked').strip().lower()
     if mode not in ('masked', 'full', 'off'):
         raise ValueError('LOG_PAYLOADS must be masked, full or off.')
-    return mode
+    return 'off' if quiet.get() else mode
 
 
 def secret(key):
@@ -132,6 +132,8 @@ def curl(url, body, authorized, headers=None):
 def step(name, message, level=logging.INFO, **fields):
     """Log what is happening in plain words. Payload content must go through dump(), curl() or reason()."""
     configure_logging()
+    if level <= quiet.get():
+        level = logging.DEBUG
     logger.log(level, name, extra={'safe_fields': {'message': message, **{k: v for k, v in fields.items() if v is not None}}})
 
 

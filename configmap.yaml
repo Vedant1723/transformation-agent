@@ -45,6 +45,8 @@ data:
   ESB_SERVICE_ID: "integration_controlroom_web"
   # Read-only until reads work on UAT. Set to "true" to allow confirmed changes.
   ESB_ALLOW_WRITES: "false"
+  # The live templates of every country are read again this often, to learn from them. "0": only when a person starts it.
+  TEMPLATE_LEARNING_EVERY_HOURS: "24"
   FEEDBACK_AUTO_TRAIN: "false"
   FEEDBACK_TRAIN_STEPS: "50"
   TRAINING_OPERATOR_IDS: ""

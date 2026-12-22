@@ -8,6 +8,38 @@ from app.transformations.template_corrections import correct_bare_references
 from app.transformations.payload_scenarios import build_scenarios
 
 
+NAMING=re.compile(r'<#(?:assign|global|local)\s+(?P<set>[A-Za-z_]\w*\s*=[^<>]*?)\s*/?>|<#list\s[^<>]*?\sas\s+(?P<item>\w+)\s*>')
+SETS=re.compile(r'([A-Za-z_]\w*)(\s*=\s*)(.+?)(?=\s+[A-Za-z_]\w*\s*=[^=]|$)',re.S)
+# A path, perhaps with a default: body.request.txn, (txn.payer)!{}
+STANDS_FOR=re.compile(r'''[(\s]*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[(?:\d+|"[^"\n]*"|'[^'\n]*')\])*)[)\s]*(?:!\s*(?:\{\s*\}|\[\s*\]|"[^"]*"|'[^']*')?)?[)\s]*''')
+
+
+def written_out(template):
+    """The template without short names: after <#assign txn = body.request.txn>, txn.ref becomes body.request.txn.ref."""
+    names={};done=[];at=0
+    def expand(text):
+        if not names:return text
+        # Not where the word is a property, a string, a built-in, a parameter's name or a new loop variable.
+        return re.sub(r'''(?<![\w.$?"'</-])(?<!\bas\s)('''+'|'.join(names)+r''')\b(?!\s*=[^=]|["'(])''',lambda m:names[m[1]],text)
+    def assign(match):
+        name,equals,value=match[1],match[2],expand(match[3])
+        found=STANDS_FOR.fullmatch(value)
+        # body itself is what the template made of its input, such as xml["child::node()"].
+        if found and re.match(r'\w+',found[1])[0] not in ('true','false','input','xml') and found[1]!=name and len(found[1])<=300:names[name]=found[1]
+        else:names.pop(name,None)
+        return name+equals+value
+    for tag in NAMING.finditer(template):
+        done.append(expand(template[at:tag.start()]))
+        text=tag[0]
+        if tag['set']:
+            start=tag.start('set')-tag.start()
+            done.append(text[:start]+SETS.sub(assign,tag['set'])+text[start+len(tag['set']):])
+        else:
+            done.append(expand(text));names.pop(tag['item'],None)
+        at=tag.end()
+    return ''.join(done)+expand(template[at:])
+
+
 @_log_traced('app.transformations.payload_generator.generate_payload', level=10)
 def generate_payload(template, source_format='JSON', direction='REQUEST', xml_root='root'):
     if source_format not in ('JSON', 'XML', 'ISO'):
@@ -17,7 +49,7 @@ def generate_payload(template, source_format='JSON', direction='REQUEST', xml_ro
     if not isinstance(template, str) or not template.strip() or len(template)>50000:
         raise ValueError('Provide a template between 1 and 50000 characters.')
     template, corrections = correct_bare_references(template)
-    clean=re.sub(r'<#--[\s\S]*?-->','',template)
+    clean=written_out(re.sub(r'<#--[\s\S]*?-->','',template))
     warnings=['Synthetic input inferred from static references. Review values and run Test; validation rules and dynamic expressions may require edits.']
     # Resolve aliases within their lexical loop scope, including scalar lists.
     scopes=[]; chunks=[]; loop_paths=[]; derived={}; sample_hints={}
@@ -154,7 +186,7 @@ def generate_payload(template, source_format='JSON', direction='REQUEST', xml_ro
         if direction=='REQUEST' else serialize(data))
     scenarios = []
     try:
-        generated, coverage = build_scenarios(template, copy.deepcopy(data), copy.deepcopy(headers),
+        generated, coverage = build_scenarios(clean, copy.deepcopy(data), copy.deepcopy(headers),
             copy.deepcopy(props), direction, serialize, list(loop_paths), dict(sample_hints), source_format)
         labels = {'if':'If condition', 'elseif':'Else-if condition', 'else':'Else branch'}
         scenarios = [{'name': (labels[s['kind']] + ': ' + s['description']

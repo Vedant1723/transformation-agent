@@ -3,12 +3,16 @@
 Invented data only, kept in memory. It is not the organisation's system: it follows the real
 bodies, uses its own addresses (PATHS), and refuses calls without the agreed headers. Never deploy it.
 """
+import copy
+import functools
 import json
 import sys
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
+
+import org_templates
 
 CURRENCY = {'CD': 'CDF', 'CG': 'XAF', 'GA': 'XAF', 'KE': 'KES', 'MG': 'MGA', 'MW': 'MWK', 'NE': 'XOF', 'NG': 'NGN', 'RW': 'RWF', 'SC': 'SCR', 'TD': 'XAF', 'TZ': 'TZS', 'UG': 'UGX', 'ZM': 'ZMW'}
 # What the launcher puts in the ESB_PATH_ settings.
@@ -24,6 +28,11 @@ HEADERS = ('authorization', 'x-service-id', 'x-channel-name', 'x-app-version', '
 def mapping(i, name, seq, url, passthrough=None, flow=None, status='ENABLED'):
     return {'partnerId': 1, 'apiName': name, 'seq': seq, 'url': url, 'id': 600 + i, 'optlock': 3, 'passthroughId': passthrough, 'integrationType': 'BACKBONE' if flow else 'ARCHWAY',
             'partnerFlowName': flow, 'status': status, 'skipAPISequence': False}
+
+
+@functools.lru_cache(maxsize=1)
+def partner_templates():
+    return org_templates.templates()
 
 
 class Country:
@@ -63,6 +72,10 @@ class Country:
                 'flows': list(calls), 'flowSeq': {'0': 'LookupDetails', '1': 'ProcessTxn'} if 'LookupDetails' in calls else {'0': 'ProcessTxn'}, 'apiMappings': rows, 'formMappings': [], 'paymentModes': ['Wallet'],
                 'acceptsAdhoc': True, 'catalogSupported': False, 'sendForApproval': False, 'defaultCurrency': CURRENCY[code], 'supportedCurrency': [CURRENCY[code]], 'integrationStandard': 'BILLER_STANDARD'}
 
+        for country, record, _ in partner_templates():
+            if country == code:
+                self.templates[record['flowName']] = copy.deepcopy(record)
+
     def categories(self):
         return [{'code': c, 'name': c.capitalize()} for c in dict.fromkeys(b['categoryCode'] for b in self.billers.values())]
 
@@ -91,6 +104,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(status=401, message='Missing header: ' + ', '.join(absent))
         if code not in CURRENCY or self.headers['x-opco-id'] != code or self.headers['x-country'] != code:
             return self.reply(status=400, message='The country in the address and headers is different.')
+        # A test can make a country fail: trouble(code, path, query) returns a status, or None.
+        failed = self.server.trouble(code, path, query) if self.server.trouble else None
+        if failed:
+            return self.reply(status=failed, message='This country has a problem.')
         here = self.server.countries.setdefault(code, None) or self.server.countries.__setitem__(code, Country(code)) or self.server.countries[code]
         if body is None:
             if path == '/billers':
@@ -107,7 +124,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(status=400, message='opco header is required')
                 words = (query.get('flowName') or query.get('name') or '').lower()
                 rows = sorted((t for t in here.templates.values() if words in t['flowName'].lower()), key=lambda t: t['flowName'])
-                page, size = int(query.get('page', 0)), int(query.get('size', 10))
+                page, size = int(query.get('page', 0)), min(int(query.get('size', 10)), self.server.largest_page)
                 chunk = rows[page * size:(page + 1) * size]
                 body = json.dumps({'st': True, 'msgid': 'SPINE_200', 'msg': 'SPINE_200.SUCCESS', 'totalElements': len(rows), 'totalPages': max(1, -(-len(rows) // size)),
                                    'size': size, 'numberOfElements': len(chunk), 'number': page, 'last': (page + 1) * size >= len(rows), 'first': page == 0, 'content': chunk}).encode()
@@ -175,7 +192,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def serve(port):
     server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
-    server.countries = {}
+    server.countries, server.trouble, server.largest_page = {}, None, 200
     return server
 
 
