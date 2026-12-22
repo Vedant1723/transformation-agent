@@ -1,14 +1,30 @@
 """Public contracts for partner documents, standard APIs and one-click onboarding."""
 from typing import Any, Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class DocumentRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
     filename: str = Field(min_length=1, max_length=255)
-    content: str = Field(min_length=1, max_length=13_400_000, description='The file, base64 encoded. At most 10 MB before encoding.')
+    content: str = Field(default='', max_length=13_400_000, description='The file, base64 encoded. At most 10 MB before encoding.')
     # gzip: the browser compressed the file first, so a contract fits under a proxy's request limit. At most 10 MB once unzipped.
     encoding: Literal['gzip'] | None = None
+    # Sent in parts instead (POST /documents/parts), so each request stays under a proxy's 1 MB limit: the upload and how many parts.
+    upload: str | None = Field(default=None, pattern=r'^[a-f0-9]{32}$')
+    parts: int | None = Field(default=None, ge=1, le=20)
+
+    @model_validator(mode='after')
+    def _one_way(self):
+        if bool(self.content) == bool(self.upload and self.parts):
+            raise ValueError('Send the file as content, or as an upload with its number of parts.')
+        return self
+
+
+class DocumentPart(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    upload: str = Field(pattern=r'^[a-f0-9]{32}$')
+    index: int = Field(ge=0, lt=20)
+    content: str = Field(min_length=1, max_length=1_000_000, description='One part of the file, base64 encoded.')
 
 
 class PlanRequest(DocumentRequest):

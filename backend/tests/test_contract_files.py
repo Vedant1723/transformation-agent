@@ -89,3 +89,49 @@ def test_compressed_uploads(client):
     plan = client.post('/transformation-agent/api/v2/transformations/documents/plan',
                        json={'filename': 'contract.json', 'content': base64.b64encode(packed).decode(), 'encoding': 'gzip'})
     assert plan.status_code == 200
+
+
+def test_a_document_sent_in_parts(client):
+    import uuid
+    from pathlib import Path
+    pdf = (Path(__file__).resolve().parents[2] / 'sample-data' / 'partner-documents' / 'kilima-power.pdf').read_bytes()
+    api = '/transformation-agent/api/v2/transformations/'
+    size = len(pdf) // 3 + 1
+    pieces = [pdf[i:i + size] for i in range(0, len(pdf), size)]
+    upload = uuid.uuid4().hex
+    for index, piece in reversed(list(enumerate(pieces))):  # Order of arrival does not matter.
+        sent = client.post(api + 'documents/parts', json={'upload': upload, 'index': index, 'content': base64.b64encode(piece).decode()})
+        assert sent.status_code == 200, sent.text
+    whole = client.post(api + 'documents', json={'filename': 'kilima-power.pdf', 'upload': upload, 'parts': len(pieces)})
+    assert whole.status_code == 200, whole.text
+    assert [o['name'] for o in whole.json()['data']['operations']] == ['Bill Enquiry', 'Bill Payment']
+    # The parts are gone once joined, so the same upload cannot be read twice.
+    again = client.post(api + 'documents', json={'filename': 'kilima-power.pdf', 'upload': upload, 'parts': len(pieces)})
+    assert again.status_code == 422 and 'did not arrive' in again.text
+    # A missing part is reported, never read as a shorter file.
+    upload = uuid.uuid4().hex
+    client.post(api + 'documents/parts', json={'upload': upload, 'index': 0, 'content': base64.b64encode(pieces[0]).decode()})
+    missing = client.post(api + 'documents', json={'filename': 'kilima-power.pdf', 'upload': upload, 'parts': 3})
+    assert missing.status_code == 422 and 'did not arrive' in missing.text
+    # Content or an upload: one of the two.
+    assert client.post(api + 'documents', json={'filename': 'x.pdf'}).status_code == 422
+    assert client.post(api + 'documents/parts', json={'upload': 'not-an-id', 'index': 0, 'content': 'AA=='}).status_code == 422
+    assert client.post(api + 'documents/parts', json={'upload': upload, 'index': 20, 'content': 'AA=='}).status_code == 422
+
+
+def test_old_parts_are_cleared(client):
+    import time
+    import uuid
+    from app.knowledge.db_models import KnowledgeItemModel as Item
+    from app.services import onboarding
+    api = '/transformation-agent/api/v2/transformations/'
+    old, new = uuid.uuid4().hex, uuid.uuid4().hex
+    client.post(api + 'documents/parts', json={'upload': old, 'index': 0, 'content': 'AA=='})
+    from app.database.session import get_db
+    db = client.app.state.integration_api.dependency_overrides[get_db]()
+    for row in db.query(Item).filter(Item.knowledge_type == onboarding.PART_KIND).all():
+        row.metadata_json = {'at': time.time() - onboarding.PART_LIFETIME - 1}
+    db.commit()
+    client.post(api + 'documents/parts', json={'upload': new, 'index': 0, 'content': 'AA=='})
+    keys = [r.key for r in db.query(Item).filter(Item.knowledge_type == onboarding.PART_KIND).all()]
+    assert keys == [f'{new}:0']

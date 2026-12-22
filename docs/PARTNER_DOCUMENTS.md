@@ -6,6 +6,7 @@ All paths are under `/transformation-agent/api/v2/transformations`. No new prope
 |---|---|
 | `POST /documents` | Read a partner document and return its operations, samples and field rules |
 | `GET /presets`, `POST /presets` | The organisation's standard API formats (list; save or delete) |
+| `POST /documents/parts` | One part of a large document (at most about 750 KB), so no request is over a proxy's 1 MB limit; then `POST /documents` with `upload` and `parts` joins and reads them |
 | `POST /documents/plan` | The document's mapping plan in the planning prompt's format; with `plan`, runs the prompt's final check on a plan written elsewhere; with `include_prompt`, returns the filled-in prompt |
 | `POST /onboard` | Build and test the request and response transformations for one operation; with `plan`, follow that operation's plan |
 | `GET /model` | Now also returns `data.field_model`: what has been learned and how well it works |
@@ -129,3 +130,14 @@ Only what the plan needs is used. Everything else is left out, and the partner p
     which page, and asks for it as text.
 - **OCR is optional.** Build the image with `--build-arg INSTALL_OCR=true` to install Tesseract, and set `DOCUMENT_OCR=off` to turn it
   off. It reads at most 25 pictures per document, each in its own process with a 20-second limit, and nothing leaves the server.
+
+## Large uploads
+
+A proxy in front of the backend, such as ingress-nginx, refuses requests over 1 MB by default. The UI keeps every request under that:
+
+- **Compression:** the file is gzipped in the browser when that makes it at least 10% smaller (`encoding: gzip`). JSON, YAML and XML
+  contracts shrink several times.
+- **Parts:** anything still over 600 KB (PDF, Word and Excel barely compress) is sent in parts of 600 KB to `POST /documents/parts`,
+  then `POST /documents` with `upload` and `parts` joins and reads them. Parts are kept per person in the existing knowledge table
+  (type `UPLOAD_PART`), so no migration is needed and any backend pod can join them. They are deleted once joined, or after an hour.
+- **Limit:** the file is still at most 10 MB, checked after joining and after unzipping.

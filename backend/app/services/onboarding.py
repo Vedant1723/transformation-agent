@@ -20,11 +20,55 @@ MAX_TESTS = 8
 MAX_DOCUMENT = 10_000_000
 
 
-def uploaded(request):
-    """The file's bytes: base64 decoded, and unzipped when the browser compressed it, never past 10 MB."""
+PART_KIND = 'UPLOAD_PART'
+PART_LIFETIME = 3600
+
+
+def save_part(request, user, db):
+    """One part of a document sent in parts. Parts are the person's own and are deleted once joined, or after an hour."""
+    import time
+    from app.knowledge.db_models import KnowledgeItemModel as Item
+    now = time.time()
+    rows = db.query(Item).filter_by(user_id=user.id, knowledge_type=PART_KIND).all()
+    for row in rows:
+        if now - (row.metadata_json or {}).get('at', 0) > PART_LIFETIME:
+            db.delete(row)
+    key = f'{request.upload}:{request.index}'
+    row = next((r for r in rows if r.key == key), None)
+    if row is None and sum(r.key.startswith(request.upload + ':') for r in rows) >= 20:
+        raise HTTPException(422, 'This upload has too many parts.')
+    if row is None:
+        db.add(Item(knowledge_type=PART_KIND, key=key, value={'content': request.content}, confidence=0, scope='USER',
+                    user_id=user.id, source='upload', metadata_json={'at': now}))
+    else:
+        row.value, row.metadata_json = {'content': request.content}, {'at': now}
+    db.commit()
+    return {'success': True, 'data': {'upload': request.upload, 'index': request.index}}
+
+
+def joined(request, user, db):
+    """The parts of an upload, in order, as one file; they are deleted as they are read."""
+    import base64
+    from app.knowledge.db_models import KnowledgeItemModel as Item
+    rows = {r.key: r for r in db.query(Item).filter(Item.user_id == user.id, Item.knowledge_type == PART_KIND,
+                                                       Item.key.like(request.upload + ':%')).all()}
+    keys = [f'{request.upload}:{i}' for i in range(request.parts)]
+    if any(key not in rows for key in keys):
+        raise HTTPException(422, 'Part of the file did not arrive. Upload it again.')
+    data = b''.join(base64.b64decode(rows[key].value['content'], validate=True) for key in keys)
+    for row in rows.values():
+        db.delete(row)
+    db.commit()
+    return data
+
+
+def uploaded(request, user=None, db=None):
+    """The file's bytes: base64 decoded or joined from its parts, and unzipped when the browser compressed it, never past 10 MB."""
     import base64
     import zlib
-    data = base64.b64decode(request.content, validate=True)
+    data = joined(request, user, db) if request.upload else base64.b64decode(request.content, validate=True)
+    if len(data) > MAX_DOCUMENT + 1_000_000:
+        raise HTTPException(422, 'The file is larger than 10 MB. Upload only the API sections.')
     if request.encoding == 'gzip':
         unzip = zlib.decompressobj(16 + zlib.MAX_WBITS)
         try:
@@ -40,7 +84,7 @@ def uploaded(request):
 def read_document(request, user, db):
     import binascii
     try:
-        data = uploaded(request)
+        data = uploaded(request, user, db)
         result = parse_document(re.split(r'[\\/]', request.filename)[-1], data)
     except HTTPException:
         raise
@@ -84,7 +128,7 @@ def attach_plan(result, plan):
 def plan_document(request, user, db):
     """The plan alone, in the prompt's format. With `plan`, a plan written elsewhere is put through the prompt's final check."""
     try:
-        result = parse_document(re.split(r'[\\/]', request.filename)[-1], uploaded(request))
+        result = parse_document(re.split(r'[\\/]', request.filename)[-1], uploaded(request, user, db))
     except ValueError as exc:
         raise HTTPException(422, str(exc) or 'The file did not arrive intact. Upload it again.') from exc
     available = presets.all_presets(user, db)
