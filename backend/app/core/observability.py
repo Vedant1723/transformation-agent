@@ -104,6 +104,14 @@ def exception_event(operation, exc=None, handled=False, step=False):
           exception_type=type(exc).__name__, frames=frames[-8:])
 
 
+def place(exc):
+    """TypeError at learning.py:121. It says where to look, and nothing about the data."""
+    last, tb = None, exc.__traceback__
+    while tb is not None:
+        last, tb = tb, tb.tb_next
+    return type(exc).__name__ + (f' at {os.path.basename(last.tb_frame.f_code.co_filename)}:{last.tb_lineno}' if last else '')
+
+
 def traced(operation, level=logging.DEBUG):
     """Preserve signatures and behavior; never log arguments or returned objects."""
     def decorate(function):

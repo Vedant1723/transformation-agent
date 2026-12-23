@@ -24,7 +24,7 @@ from app.services import template_check, template_review
 from app.transformations import contracts, conversions, field_model
 from app.transformations.payload_generator import generate_payload, referenced
 from app.transformations.template_outline import outline
-from app.transformations.template_reader import Unreadable, read_template
+from app.transformations.template_reader import read_template
 from app.transformations.workbench import leaves, normalize, path_name
 
 TEMPLATE, PATTERN, MODEL = 'LIVE_TEMPLATE', 'LIVE_PATTERN', f'LIVE_MODEL_{field_model.FEATURES}'
@@ -151,8 +151,8 @@ def details(direction, template, target_format, side):
     """How the values are written, and which field a condition asks: {'formats': {output: conversion}, 'rules': {output: input field}}. No texts of the template."""
     try:
         rows = outline(template, direction, target_format).rows
-    except (Unreadable, etree.XMLSyntaxError, RecursionError, ValueError, IndexError):
-        return {'formats': {}, 'rules': {}}
+    except Exception:
+        return {'formats': {}, 'rules': {}}  # This is only more about a template that was read already.
     own = lambda name: name if name in side['sources'] else next((s for s in side['sources'] if s.endswith('.' + name)), name)
     formats = {row.target: row.format for row in rows if row.format and row.target in side['fields'] and conversions.valid(row.format)}
     rules = {row.target: own(row.rule['branches'][0]['field']) for row in rows if row.rule}

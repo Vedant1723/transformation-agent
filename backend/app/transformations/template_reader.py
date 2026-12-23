@@ -14,7 +14,7 @@ from app.transformations.template_corrections import correct_bare_references
 from app.transformations.workbench import path_name
 
 # Part of a template's fingerprint: raise it when reading improves, and templates that did not change are read again.
-VERSION = 4
+VERSION = 5
 MAX_TEMPLATE = 300_000
 MAX_WRITTEN = 1_000_000
 MAX_VARIANTS = 4

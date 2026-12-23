@@ -29,7 +29,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.biller_ai import config, countries, records, sculpt
 from app.biller_ai.client import NotFound, Refused, call
 from app.core import activity
-from app.core.observability import correlation_id, exception_event, quietly
+from app.core.observability import correlation_id, exception_event, place, quietly
 from app.knowledge.db_models import KnowledgeItemModel as Item
 from app.services import live_templates, template_check, template_review
 from app.transformations.template_corrections import correct_bare_references
@@ -50,6 +50,8 @@ FAILURES = 5
 # While a page takes long, this often a sign of life, so that no other instance takes the job over.
 SIGN = 20
 UNREAD = 'Could not be read'
+# The reader itself failed. Where, says the rest.
+ODD = UNREAD + ' because of an error in Biller AI: '
 # A job that has not been heard of for this long belonged to an instance that was stopped.
 STALE = timedelta(minutes=5)
 LOOK_EVERY = 60
@@ -92,40 +94,16 @@ def read_record(record, run=None, extra=None):
     if str(record.get('status') or '').upper() == 'DISABLED':
         return [], 'Disabled in Sculpt'
     sides, problems, nothing, how = [], [], [], Counter()
-    for side, (template, sample, ideal, kind) in sculpt.SIDES.items():
-        text = sculpt._text(record.get(template))
-        if not sculpt.has_body(text):
-            continue
-        source, target = sculpt.formats(record.get(kind))
-        body, headers, properties = sculpt.unwrap(record.get(sample)) if side == 'request' else (sculpt._text(record.get(sample)), {}, {})
-        body = '' if sculpt._empty(body, source) else body
-        found, problem = None, ''
+    for side in sculpt.SIDES:
         try:
-            found = live_templates.example(side.upper(), text, source, target, body, sculpt._text(record.get(ideal)), headers, properties)
-            if not found['fields'] and found['how'].get('unknown'):
-                problem = UNREAD + ': its names or values are only known when it runs'
+            found, problem = _read_side(record, side, run, extra)
         except NoFields as exc:
             nothing.append(str(exc))
             continue
-        except Unreadable as exc:
-            problem = f'{UNREAD}: {exc}'
-        except RecursionError:
-            problem = UNREAD + ': its conditions or macros are nested too deeply'
-        except (ValueError, TypeError, KeyError, IndexError) as exc:
-            exception_event('app.biller_ai.learning.read_record', exc, handled=True)
-            problem = UNREAD
-        open_ = found and sum(found['how'].get(kind, 0) for kind in ('conditional', 'combined', 'taken', 'unknown'))
-        ask = run if problem else extra or run
-        if ask and (problem or open_):
-            # What reading leaves open, running shows: every input gets a value of its own, and where that comes out is where it goes.
-            more = ask(side.upper(), text, source, target, body, headers, properties)
-            if more and not problem:
-                extra = {target_: from_ for target_, from_ in more['fields'].items() if target_ not in found['fields'] and from_ in found['sources']}
-                found = {**found, 'fields': {**found['fields'], **extra}, 'how': {**found['how'], 'added': len(extra)}} if extra else found
-            else:
-                found = more or found
+        except Exception as exc:
+            # Templates are written in more ways than anyone knows. One of them never keeps the others from being read.
+            found, problem = None, ODD + place(exc)
         if found:
-            found = {**found, **live_templates.details(side.upper(), text, target, found)}
             sides.append(found)
             how.update(found['how'])
         if problem and not (found and found['fields']):
@@ -137,6 +115,53 @@ def read_record(record, run=None, extra=None):
     if not sides:
         return [], 'No request or response template'
     return [], 'Its values depend on conditions or are joined from several fields' if how['conditional'] + how['combined'] + how['taken'] else PASSED_ON if how['passed'] else 'Only fixed values'
+
+
+def _read_side(record, side, run, extra):
+    """(what this side maps or None, what kept it from being read or '')."""
+    template, sample, ideal, kind = sculpt.SIDES[side]
+    text = sculpt._text(record.get(template))
+    if not sculpt.has_body(text):
+        return None, ''
+    source, target = sculpt.formats(record.get(kind))
+    body, headers, properties = sculpt.unwrap(record.get(sample)) if side == 'request' else (sculpt._text(record.get(sample)), {}, {})
+    body = '' if sculpt._empty(body, source) else body
+    found, problem = None, ''
+    try:
+        found = live_templates.example(side.upper(), text, source, target, body, sculpt._text(record.get(ideal)), headers, properties)
+        if not found['fields'] and found['how'].get('unknown'):
+            problem = UNREAD + ': its names or values are only known when it runs'
+    except NoFields:
+        raise
+    except Unreadable as exc:
+        problem = f'{UNREAD}: {exc}'
+    except RecursionError:
+        problem = UNREAD + ': its conditions or macros are nested too deeply'
+    except Exception as exc:
+        problem = ODD + place(exc)
+    open_ = found and sum(found['how'].get(kind, 0) for kind in ('conditional', 'combined', 'taken', 'unknown'))
+    ask = run if problem else extra or run
+    if ask and (problem or open_):
+        # What reading leaves open, running shows: every input gets a value of its own, and where that comes out is where it goes.
+        more = ask(side.upper(), text, source, target, body, headers, properties)
+        if more and not problem:
+            added = {target_: from_ for target_, from_ in more['fields'].items() if target_ not in found['fields'] and from_ in found['sources']}
+            if added:
+                found = {**found, 'fields': {**found['fields'], **added}, 'how': {**found['how'], 'added': len(added)}}
+        else:
+            found = more or found
+    if found:
+        found = {**found, **live_templates.details(side.upper(), text, target, found)}
+    return found, problem
+
+
+def _partner(record):
+    """Which partner it is, by the host of the address. The address itself is not kept."""
+    try:
+        host = (urlsplit(str(record.get('url') or '')).hostname or '').lower()
+    except ValueError:
+        return ''  # https://[host]/pay is no address yet.
+    return hashlib.sha256(host.encode()).hexdigest()[:12] if host else ''
 
 
 def worth_a_look(record, run=None):
@@ -238,7 +263,8 @@ def learn_country(opco, db, again, progress):
         known.setdefault(key, (ident, meta))
     seen, skipped, total, received = set(), Counter(), 0, 0
     counts = {'total': 0, 'read': 0, 'learned': 0, 'changed': 0, 'removed': 0, 'skipped': [], 'examples': {}, 'checked': 0, 'different': 0}
-    failed, missed = 0, False
+    failed, missed, odd = 0, False, {}
+    flow = tenant = key = ''
 
     def run(ask, *given, must=True):
         """Ask the renderer, unless it is down. What it could not do now is tried again next time. must: without it, nothing is known about this template."""
@@ -254,8 +280,34 @@ def learn_country(opco, db, again, progress):
                 failed += 1
                 if failed == FAILURES:
                     activity.step('learning.no_renderer', f'{countries.name(opco)}: templates are only read from here on, because running them failed {FAILURES} times in a row ({type(exc).__name__})', logging.WARNING)
+            except Exception as exc:
+                odd.setdefault(place(exc), []).append(flow)
         missed = missed or must
         return None
+
+    def look_at(row):
+        """Learn from one template, and keep what was learned."""
+        nonlocal missed
+        mark = fingerprint(row)
+        ident, meta = known.get(key, (None, {}))
+        if not again and meta.get('fingerprint') == mark and 'found' in meta:
+            return meta
+        missed = False
+        sides, why = read_record(row, lambda *side: run(live_templates.by_running, *side), lambda *side: run(live_templates.by_running, *side, must=False))
+        meta = {'country': opco, 'tenant': tenant, 'flow': flow, 'family': family_of(flow, opco), 'why': why, 'fingerprint': mark,
+                'partner': _partner(row), 'found': worth_a_look(row, lambda *side: run(*side, must=False))}
+        if missed or why.startswith(ODD):
+            meta['fingerprint'] = ''  # It is read again next time.
+        if counts['checked'] < CHECKS:
+            found = {run(template_check.check, sculpt._text(row[sculpt.SIDES[side['direction'].lower()][0]]), side) for side in sides if side['fields'] and 'traced' not in side['how']}
+            counts['checked'] += bool(found - {None})
+            counts['different'] += 'different' in found
+        if ident is None:
+            db.add(Item(**live_templates.EVERYONE, knowledge_type=live_templates.TEMPLATE, key=key, source='sculpt', value={'sides': sides}, metadata_json=meta))
+        else:
+            db.execute(update(Item).where(Item.id == ident).values(value={'sides': sides}, metadata_json=meta), execution_options={'synchronize_session': False})
+        counts['changed'] += 1
+        return meta
 
     def report():
         nonlocal told
@@ -274,25 +326,15 @@ def learn_country(opco, db, again, progress):
                 continue
             seen.add(key)
             row = complete(row, opco)
-            mark = fingerprint(row)
-            ident, meta = known.get(key, (None, {}))
-            if again or meta.get('fingerprint') != mark or 'found' not in meta:
-                missed = False
-                sides, why = read_record(row, lambda *side: run(live_templates.by_running, *side), lambda *side: run(live_templates.by_running, *side, must=False))
-                host = (urlsplit(str(row.get('url') or '')).hostname or '').lower()
-                meta = {'country': opco, 'tenant': tenant, 'flow': flow, 'family': family_of(flow, opco), 'why': why, 'fingerprint': mark,
-                        'partner': hashlib.sha256(host.encode()).hexdigest()[:12] if host else '', 'found': worth_a_look(row, lambda *side: run(*side, must=False))}
-                if missed:
-                    meta['fingerprint'] = ''
-                if counts['checked'] < CHECKS:
-                    found = {run(template_check.check, sculpt._text(row[sculpt.SIDES[side['direction'].lower()][0]]), side) for side in sides if side['fields'] and 'traced' not in side['how']}
-                    counts['checked'] += bool(found - {None})
-                    counts['different'] += 'different' in found
-                if ident is None:
-                    db.add(Item(**live_templates.EVERYONE, knowledge_type=live_templates.TEMPLATE, key=key, source='sculpt', value={'sides': sides}, metadata_json=meta))
-                else:
-                    db.execute(update(Item).where(Item.id == ident).values(value={'sides': sides}, metadata_json=meta), execution_options={'synchronize_session': False})
-                counts['changed'] += 1
+            try:
+                meta = look_at(row)
+            except SQLAlchemyError:
+                raise
+            except Exception as exc:
+                # The next templates are read all the same.
+                meta = {'why': ODD + place(exc)}
+            if meta['why'].startswith(ODD):
+                odd.setdefault(meta['why'][len(ODD):], []).append(flow)
             if meta['why']:
                 skipped[meta['why']] += 1
                 shown = counts['examples'].setdefault(meta['why'], [])
@@ -303,6 +345,8 @@ def learn_country(opco, db, again, progress):
             if time.monotonic() - told > SIGN:
                 report()
         report()
+    for where, flows in odd.items():
+        activity.step('learning.odd', f"{countries.name(opco)}: an error in Biller AI, {where}, with {len(flows)} of the templates, such as {', '.join(list(dict.fromkeys(flows))[:3])}. The others were read.", logging.WARNING)
     if known and not seen:
         raise HTTPException(502, f'The listing API of {countries.name(opco)} gave no templates, although there were {len(known)} before.')
     # What a complete listing no longer has was deleted in Sculpt.
@@ -567,10 +611,9 @@ def learn_saved(db, opco, record):
     if not flow:
         return
     sides, why = read_record(record)
-    host = (urlsplit(str(record.get('url') or '')).hostname or '').lower()
     # Without a fingerprint, the next reading of the country looks at it again, with the renderer. `noticed` says that nothing is new until then.
     meta = {'country': opco, 'tenant': tenant, 'flow': flow, 'family': family_of(flow, opco), 'why': why, 'fingerprint': '', 'noticed': fingerprint(record),
-            'partner': hashlib.sha256(host.encode()).hexdigest()[:12] if host else '', 'found': worth_a_look(record)}
+            'partner': _partner(record), 'found': worth_a_look(record)}
     key = f'{opco}/{tenant}/{flow}'[:500]
     # A template that is saved is read back and heard of at the same moment. It is still one.
     with _keeping:

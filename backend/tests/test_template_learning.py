@@ -324,6 +324,54 @@ def test_one_country_that_fails_does_not_stop_the_others(learn):
     assert 'still used' in of(after, 'UG')['problem'] and 'still used' not in of(state, 'UG')['problem'] and after['learned']['templates'] > state['learned']['templates']
 
 
+# Both sides leave something to be found by running: a value with a condition, and one that is joined from two.
+BOTH_OPEN = {'flowName': 'both-open-ke-ProcessTxn', 'tenantId': 'KE', 'status': 'ENABLED', 'url': 'https://api.both.example/pay', 'requestTransformationType': 'JSONTOJSON', 'responseTransformationType': 'JSONTOJSON',
+             'requestInput': '{"inputRequest": {"txn": {"id": "T1", "amount": "5"}, "meta": {"channel": "USSD", "kind": "A"}}}', 'responsePayload': '{"status": "OK", "text": "fine", "ref": "9"}',
+             'requestTemplate': J + '{"id": "${body.request.txn.id}", "channel": "<#if body.request.meta.kind == \"A\">${body.request.meta.channel}<#else>none</#if>", "both": "${body.request.txn.id}-${body.request.txn.amount}"}',
+             'responseTemplate': J + '{"message": "${body.text}", "code": "<#if body.status == \"OK\">200<#else>400</#if>", "reference": "<#if body.status == \"OK\">${body.ref}<#else>-</#if>"}'}
+
+
+def test_a_template_with_something_open_on_both_sides(learn):
+    """In UAT this one stopped a whole country: TypeError at learning.py:121."""
+    asked = []
+    def run(side, *_):
+        asked.append(side)
+        return {'fields': {'channel': 'meta.channel'} if side == 'REQUEST' else {'reference': 'ref'}, 'sources': [], 'how': {'traced': 1}, 'shape': []}
+    sides, why = learning.read_record(BOTH_OPEN, run, run)
+    assert asked == ['REQUEST', 'RESPONSE'] and not why and sides[0]['fields']['channel'] == 'meta.channel' and sides[1]['fields']['reference'] == 'ref'
+    learn(opcos=['KE'])
+    learn.org.server.countries['KE'].templates[BOTH_OPEN['flowName']] = BOTH_OPEN
+    state = of(learn(opcos=['KE']), 'KE')
+    assert state['state'] == 'done' and state['changed'] == 1 and state['read'] == len(learn.org.server.countries['KE'].templates)
+
+
+def test_one_template_that_nobody_expected_does_not_stop_a_country(learn, monkeypatch):
+    learn(opcos=['KE'])
+    here = learn.org.server.countries['KE'].templates
+    here['odd-ke-Pay'] = {**BOTH_OPEN, 'flowName': 'odd-ke-Pay', 'url': 'https://[to be filled in]/pay'}
+    odd, reading = 'odd-ke-Pay', live_templates.example
+    def example(direction, template, *given):
+        return {}['no such key'] if template in (BOTH_OPEN['requestTemplate'], BOTH_OPEN['responseTemplate']) else reading(direction, template, *given)
+    monkeypatch.setattr(live_templates, 'example', example)
+    monkeypatch.setattr(live_templates, 'by_running', lambda *a: None)
+    told = []
+    monkeypatch.setattr(learning.activity, 'step', lambda name, text, *a, **k: told.append(text))
+    state = of(learn(opcos=['KE']), 'KE')
+    assert state['state'] == 'done' and state['read'] == len(here) and state['learned'] > 10
+    reason, = [r for r in state['skipped'] if 'error in Biller AI' in r['reason']]
+    where = 'KeyError at test_template_learning.py:'
+    assert where in reason['reason'] and reason['examples'] == [odd] and reason['unread']
+    # The log names it as well, once.
+    line, = [t for t in told if 'error in Biller AI' in t]
+    assert where in line and 'with 1 of the templates, such as odd-ke-Pay. The others were read.' in line
+    # Its address is no address, so nobody knows the partner. Once the template can be read, it is read.
+    kept = next(r for r in rows(learn.db, live_templates.TEMPLATE) if r.metadata_json['flow'] == odd)
+    assert kept.metadata_json['partner'] == '' and kept.value == {'sides': []}
+    monkeypatch.setattr(live_templates, 'example', reading)
+    again = of(learn(opcos=['KE']), 'KE')
+    assert again['changed'] == 1 and not [r for r in again['skipped'] if 'error in Biller AI' in r['reason']]
+
+
 def test_a_listing_that_is_suddenly_empty_or_gone_takes_nothing_away(learn):
     before = learn(opcos=['KE'])['learned']['templates']
     here = learn.org.server.countries['KE'].templates
