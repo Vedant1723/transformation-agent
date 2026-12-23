@@ -2,6 +2,8 @@
 import base64
 import json
 
+import pytest
+
 from app.services.presets import built_in
 from app.transformations import document_plan
 from app.transformations.document_parser import parse_document
@@ -220,3 +222,15 @@ def test_a_condition_on_an_xml_response(client):
                                               'conditions': [{'target': 'status', 'else': 'FAILED',
                                                               'branches': [{'field': 'PaymentResult.ResultCode', 'operator': 'eq', 'value': '000', 'then': 'SUCCESS'}]}]})
     assert made.status_code == 200, made.text
+
+
+@pytest.mark.parametrize('text, row, value', [
+    ('Always "02"', {'type': 'number'}, '02'), ('Fixed value: AIRTEL', {}, 'AIRTEL'), ('fixed value airtel', {}, 'airtel'), ('Code of the institution, always SU', {}, 'SU'), ('Always send "Internet"', {}, 'Internet'),
+    ('Toujours SU', {}, 'SU'), ('Valeur fixe : SU', {}, 'SU'), ('Valor fixo: 12', {}, '12'), ('Constant value of 1.0', {}, '1.0'), ('Hard-coded to AIRTEL_MONEY', {}, 'AIRTEL_MONEY'),
+    # These speak of something else.
+    ('Usage will always be returned in your billing interval', {}, ''), ('should be always set', {}, ''), ('11 = Static QR, 12 = Dynamic QR', {}, ''), ('Fixed Date', {}, ''), ('Phone, such as mobile, fixed home, fixed office', {}, ''),
+    ('Always 10 digits', {}, ''), ('Always the same as the reference', {}, ''), ('Always 01 or 02', {}, ''),
+    # A value that the field cannot hold.
+    ('Always QR', {'type': 'number'}, ''), ('Always "USD"', {'enum': ['KES', 'UGX']}, ''), ('Always AIRTEL', {'max_length': 3}, '')])
+def test_a_fixed_value_is_one_that_the_description_gives(text, row, value):
+    assert document_plan.fixed_in(text, row) == value

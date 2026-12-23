@@ -10,7 +10,7 @@ from app.core.observability import exception_event, traced
 from app.schemas.onboarding import OnboardRequest
 from app.schemas.transformations import TransformationChatRequest, TransformationTestRequest
 from app.services import document_choices, presets, transformations, uploads
-from app.transformations import document_plan
+from app.transformations import document_codes, document_formats, document_plan, matching, reply_outcome, request_gaps, structure
 from app.transformations.document_parser import STATUS_NAMES, canonical, parse_document
 from app.transformations.payload_generator import generate_payload
 from app.transformations.workbench import leaves, normalize, path_name, xml_root
@@ -121,6 +121,35 @@ def fields_of(payload, fmt):
     return {path_name(path): value for path, value in leaves(normalize(payload, fmt))}
 
 
+def alone(payload, fmt):
+    """The fields that an answer has once, and not in each item of a list."""
+    whole = normalize(payload, fmt)
+    lists = structure.collections(whole, fmt == 'XML')
+    return {path_name(path): value for path, value in leaves(whole) if not any(path[:len(one)] == one for one in lists)}
+
+
+def with_values(payload, fmt, values):
+    """A copy of a sample with these values, {path: value}, also in fields that it does not have yet."""
+    if not values:
+        return payload
+    if fmt == 'XML':
+        root = xml_root(payload)
+        for path, value in values.items():
+            node = root
+            for tag in path[1:]:
+                found = node.find(tag) if not tag.startswith('@') else None
+                node = found if found is not None else etree.SubElement(node, tag)
+            node.text = str(value)
+        return etree.tostring(root, encoding='unicode')
+    changed = json.loads(json.dumps(payload))
+    for path, value in values.items():
+        node = changed
+        for part in path[:-1]:
+            node = node[part] if isinstance(node, list) else node.setdefault(part, {})
+        node[path[-1]] = value
+    return changed
+
+
 def put(payload, path, value):
     """Place a partner's sample value in our sample, keeping our field's own type."""
     node, parts = payload, path.split('.')
@@ -184,7 +213,8 @@ def rules_for(rows, fields, sample):
         if field.max is not None:
             add(source, 'max', field.max, f'{name} must be at most {field.max:g}', min)
         if field.type == 'number' and not isinstance(sample.get(source), (int, float)):
-            add(source, 'type', 'number', f'{name} must be a number')
+            # Our request can hold a number as a text, "7781", and that is fine for the partner.
+            add(source, 'regex', r'[+-]?\d+(\.\d+)?', f'{name} must be a number')
     return list(rules.values()), skipped
 
 
@@ -198,22 +228,32 @@ def label(path):
     return re.sub(r'\{[^}]*\}', '', path).split('.')[-1]
 
 
-def status_condition(success, failure, preset, controlled):
-    """Map the partner's result code to our own status values."""
+def result_fields(values):
+    """The fields of an answer that may say how it went, the likeliest first. values: {field: value}, without what stands in lists."""
+    named = lambda path: 'responsecode' if path == '39' else canonical(path.split('.')[-1])  # ISO 8583 has a number for it.
+    options = [(STATUS_NAMES.index(named(path)), path) for path in values if named(path) in STATUS_NAMES]
+    if not options:
+        # A name of its own, such as TrxStsCode, when it is the only one that speaks of a result: a code before a state.
+        other = [path for path in values if matching.speaks_of_outcome((label(path),))]
+        codes = [path for path in other if 'code' in matching.words(label(path))]
+        options = [(len(STATUS_NAMES), path) for path in (codes if len(codes) == 1 else other if len(other) == 1 else [])]
+    return [path for _, path in sorted(options)]
+
+
+def status_condition(success, failure, preset, controlled, made=()):
+    """Map the partner's result code to our own status values. made: the fields whose value in the sample is nobody's."""
     status = preset.get('status')
     if not status or not status.get('field') or status['field'] in controlled:
         return None, ''
-    good = fields_of(success.payload, success.format)
-    bad = fields_of(failure.payload, failure.format) if failure else {}
-    named = lambda path: 'responsecode' if success.format == 'ISO' and path == '39' else canonical(path.split('.')[-1])  # ISO 8583 has a number for it.
-    options = [(STATUS_NAMES.index(named(path)), path) for path in good if named(path) in STATUS_NAMES and good[path] not in (None, '')
-               and not any(part.isdigit() for part in path.split('.')[1:-1])]  # The code of an item of a list is not the result of the call.
+    good = alone(success.payload, success.format)  # The code of an item of a list is not the result of the call.
+    bad = alone(failure.payload, failure.format) if failure else {}
+    options = result_fields({path: value for path, value in good.items() if value not in (None, '') and path not in made})
     # A value that differs between the success and failure samples is the real indicator.
-    differs = [o for o in options if o[1] in bad and bad[o[1]] != good[o[1]]]
-    options = sorted(differs or options)
+    differs = [path for path in options if path in bad and bad[path] != good[path]]
+    options = differs or options
     if not options:
         return None, 'No result code was found in the partner response, so our status is not set automatically.'
-    path = options[0][1]
+    path = options[0]
     value = good[path]
     text = str(value).lower() if isinstance(value, bool) else str(value)
     condition = {'target': status['field'], 'branches': [{'field': path, 'operator': 'eq', 'value': text, 'then': status['success']}],
@@ -277,72 +317,144 @@ def run_tests(data, context, source, failure, preset, user, db):
     return results, ''
 
 
-def planned(direction, side, preset, context):
-    """What the document plan fixes for one side: mappings (unmapped fields stay empty), rules and conditions. Nothing is guessed."""
-    # What the partner does not send stays empty in our answer: a value of our own example would look like a real one.
-    controlled = {c['target'] for c in side.get('conditions') or []}
-    mappings = {**side['mappings'], **{name: '=' if direction == 'RESPONSE' and name not in controlled else '' for name in side['unmapped']}}
-    changes = {'mappings': mappings, 'use_learned': False}
-    if direction == 'REQUEST':
-        rules = [{'field': r['field'], 'type': r['type'], **({'value': r['value']} if r['value'] is not None else {}),
-                  'message': f"{r['field']}: {r['evidence']}"[:200], 'on_failure': 'stop'} for r in side['rules']]
-        needed = {r['field'] for r in rules}
-        rules += [{'field': f, 'type': 'required', 'on_failure': 'fallback', 'fallback_value': ''} for f in side['optional'] if f not in needed]
-        changes['validations'] = rules
-    else:
-        changes['conditions'] = [{k: c[k] for k in ('target', 'branches', 'else')} for c in side['conditions']]
-        lists = {s for s in side['mappings'].values() if re.search(r'\.\d+(\.|$)', s)}
-        changes['validations'] = [{'field': s, 'type': 'required', 'on_failure': 'fallback', 'fallback_value': ''}
-                                  for s in side['mappings'].values() if s and s[0] not in '@=' and s not in lists]
-    return context.model_copy(update=changes)
+def quoted(side):
+    """The checks that the document plan has for a request, each with the words of the document, and blanks for what may be missing."""
+    rules = [{'field': r['field'], 'type': r['type'], **({'value': r['value']} if r['value'] is not None else {}),
+              'message': f"{r['field']}: {r['evidence']}"[:200], 'on_failure': 'stop'} for r in side.get('rules') or []]
+    needed = {r['field'] for r in rules}
+    return rules, [{'field': f, 'type': 'required', 'on_failure': 'fallback', 'fallback_value': ''} for f in side.get('optional') or [] if f not in needed]
 
 
 def build(direction, ours, partner, preset, failure, request, user, db):
-    sent = direction == 'REQUEST'
+    """One side. What the document plan is sure of stays as it is; what the document leaves open is matched like any other sample, and
+    marked to be looked at where that is not certain."""
+    from app.services import template_work
+    sent, added, lists = direction == 'REQUEST', [], []
     fmt = 'XML' if isinstance(ours, str) else 'JSON'
+    if sent and fmt == 'JSON':
+        ours, added = template_work.with_bag(ours, partner.payload, partner.format, db)
+        ours, lists = request_gaps.with_lists(ours, partner.payload, partner.format)
     source, target = ((fmt, ours), (partner.format, partner.payload)) if sent else ((partner.format, partner.payload), (fmt, ours))
-    context = TransformationChatRequest(direction=direction, use_learned=request.use_learned,
+    side = (request.plan or {}).get('request_plan' if sent else 'response_plan') or {}
+    said, conditions = side.get('mappings') or {}, [{k: c[k] for k in ('target', 'branches', 'else')} for c in side.get('conditions') or []]
+    context = TransformationChatRequest(direction=direction, use_learned=request.use_learned, mappings=said, conditions=conditions,
         source={'format': source[0], 'payload': source[1]}, target={'format': target[0], 'payload': target[1]})
-    side = (request.plan or {}).get('request_plan' if sent else 'response_plan')
-    if side:
-        return finish_build(direction, planned(direction, side, preset, context), partner, failure, preset, request, user, db, [])
     first, notes = transformations.preview(context, user, db), []
-    changes, open_ones = {}, {}
-    payload = context.source.payload
+    rows, changes, unsure, reasons = {r['target_field']: dict(r) for r in first['mappings']}, {}, set(), {}
+    payload, ruled = context.source.payload, {c['target'] for c in first['conditions']}
     if sent:
         if fmt == 'JSON':
-            # Realistic input: the partner's own sample values, in our fields.
-            wanted = fields_of(partner.payload, partner.format)
-            payload = json.loads(json.dumps(payload))
-            for row in first['mappings']:
-                if row['source_field'] and not row['source_field'].startswith(('@', '=', 'header')):
-                    put(payload, row['source_field'], wanted.get(row['target_field']))
-        rules, skipped = rules_for(first['mappings'], partner.fields, fields_of(payload, fmt))
+            values = fields_of(partner.payload, partner.format)
+            made = document_codes.made_up(values, [f.model_dump() for f in partner.fields], partner.built)
+            payload, more = request_gaps.fill(rows, payload, partner.fields, values, preset['id'], said, made)
+            added += more
+            unknown = made | {name for name, value in values.items() if value in ('', None)}
+            changes['formats'], written, look = document_formats.conversions_for(rows, {f.path: f.description or '' for f in partner.fields if f.path}, unknown, fields_of(payload, fmt))
+            for name, why in written.items():
+                rows[name].update(reason=why, format=changes['formats'].get(name, ''), check=bool(rows[name].get('check')) or name in look)
+            # Our sample with the partner's own values, so that what comes out can be compared with the partner's sample.
+            payload = template_work.realistic(payload, partner.payload, partner.format, rows.values())
+        rules, blanks = quoted(side)
+        known = {(r['field'], r['type']) for r in rules}
+        more, skipped = rules_for([r for r in rows.values() if r['target_field'] not in said], partner.fields, fields_of(payload, fmt))
+        rules += [r for r in more if (r['field'], r['type']) not in known]
         optional = {f.path for f in partner.fields if f.path and f.required is False}
         needed = {r['field'] for r in rules}
-        changes['validations'] = rules + blank_when_missing([r for r in first['mappings'] if r['target_field'] in optional], needed)
-        if skipped:
+        blanks = [r for r in blanks if r['field'] not in needed]
+        changes['validations'] = rules + blanks + blank_when_missing([r for r in rows.values() if r['target_field'] in optional], needed | {r['field'] for r in blanks})
+        if fmt == 'JSON':
+            payload = fitting(payload, changes['validations'])
+        if skipped and not side:
             notes.append('Limits on optional or calculated fields are not checked, because a check would make them mandatory: ' + ', '.join(dict.fromkeys(skipped)) + '.')
     else:
-        condition, note = status_condition(partner, failure, preset, {c['target'] for c in first['conditions']})
-        if condition:
-            changes['conditions'] = [condition]
-        # What the partner does not send stays empty: a value of our own example would look like a real one.
-        decided = {c['target'] for c in [*first['conditions'], *([condition] if condition else [])]}
-        left = [r for r in first['mappings'] if not r['source_field'] and r['target_field'] not in decided]
-        changes['mappings'] = {**(context.mappings or {}), **{r['target_field']: '=' for r in left}}
-        open_ones = {r['target_field']: r['suggestions'] for r in left if r.get('suggestions')}
-        if note:
+        status = (preset.get('status') or {}).get('field')
+        documented = next((c for c in side.get('conditions') or [] if c['target'] == status), None)
+        told = [f.model_dump() for f in partner.fields]
+        made = document_codes.made_up(fields_of(partner.payload, partner.format), told, partner.built)
+        condition, note = (documented, '') if documented else status_condition(partner, failure, preset, set(), made)
+        good, bad = alone(partner.payload, partner.format), alone(failure.payload, failure.format) if failure else {}
+        asked = {canonical(label(name)): value for name, value in (fields_of(request.request.payload, request.request.format) if request.request and not isinstance(request.request.payload, list) else {}).items()}
+        plain = lambda value: '' if value is None else str(value).strip().casefold()
+        echoed = {name for name, value in good.items() if (sent_as := asked.get(canonical(label(name)), False)) is not False and (plain(value) == plain(sent_as) or '' in (plain(value), plain(sent_as)))}
+        known = reply_outcome.Known(document_codes.explained(told), echoed, made, bool(asked))
+        outcome = reply_outcome.settle(condition and {k: condition[k] for k in ('target', 'branches', 'else')}, fields_of(ours, fmt), good, bad, preset, known, {name: row['source_field'] for name, row in rows.items()})
+        if status in outcome:
+            # The samples show what the rule looks at. The field that only a failed answer has is one that the template has to know.
+            samples = [partner, failure]
+            for i, values in enumerate(reply_outcome.shown(outcome[status][1], preset['status'], good, bad, known)):
+                paths = {path_name(path): path for one in (partner, failure) if one for path, _ in leaves(normalize(one.payload, one.format))}
+                if values and samples[i]:
+                    samples[i] = samples[i].model_copy(update={'payload': with_values(samples[i].payload, samples[i].format, {paths[name]: value for name, value in values.items()})})
+            if set(alone(samples[0].payload, samples[0].format)) - set(good):
+                notes.append(f"“{label(outcome[status][1]['branches'][0]['field'])}” is only in the failed answer of the document. It was added to the good one, because the template looks for it.")
+            partner, failure = samples
+            payload = partner.payload
+        changes['conditions'] = [c for c in conditions if c['target'] not in outcome]
+        for name, (kind, value, certain) in outcome.items():
+            row = rows.get(name)
+            if row is None or name in said or kind == 'text' and row['source_field'] and row['source_field'][0] not in '@=':
+                continue
+            if kind == 'field':
+                echo = row['source_field'] in echoed and value not in echoed
+                row.update(source_field=value, reason=reply_outcome.OWN if echo else matching.ALIKE, confidence=.9, check=not certain)
+                continue
+            main = outcome[status][1]
+            asks = lambda one: [(b['field'], b['operator'], b.get('value')) for b in one['branches']]
+            if name != status and set(matching.words(label(name))) & {'code', 'message', 'description', 'text'} and asks(value) == asks(main):
+                reasons[name] = reply_outcome.WITH_STATUS  # Nobody has to look at it: when the condition of our status is changed, it goes along.
+                changes['conditions'].append(value)
+                ruled.add(name)
+                continue
+            reasons[name] = f'The document says: “{documented["evidence"]}”' if name == status and documented and certain else known.why if name == status and known.why else reply_outcome.FOLLOWS
+            # Where the document has a word for "still going on", a person has to say what that means for a field of ours that only knows good and bad.
+            waits = known.why and len(value['branches']) < 2 and reply_outcome.PENDING.search(known.why.split(': ', 1)[1])
+            if waits or not (certain and (documented or known.why)):
+                unsure.add(name)
+            changes['conditions'].append(value)
+            ruled.add(name)
+        ruled = {c['target'] for c in changes['conditions']}
+        row = rows.get(status)
+        if row and status not in ruled and status not in said and row['source_field'] and row['source_field'][0] not in '=@':
+            # The partner's word is not one of ours: SUCCESS and FAILED are.
+            row.update(source_field='', suggestions=[row['source_field']], reason=matching.NO_OUTCOME)
+        waiting = [name for name, one in rows.items() if not one['source_field'] and name not in ruled and name not in said and not one.get('rule')]
+        for name, (theirs, words_of_it) in reply_outcome.described(waiting, partner.fields, good, known).items():
+            rows[name].update(source_field=theirs, reason=f'The document says: “{words_of_it.strip().rstrip(".")[:120]}”', confidence=.9, check=False)
+            rows[name].pop('suggestions', None)
+        speaks = result_fields(good)
+        if row and status not in ruled and status not in said and speaks:
+            row.update(source_field='', suggestions=speaks[:3], reason=f'The document does not say which value of “{label(speaks[0])}” means success')
+        if note and not (outcome.get(status) and outcome[status][1] != condition):
             notes.append(note)
+        # What the partner does not send stays empty: a value of our own example would look like a real one.
+        for row in rows.values():
+            if not row['source_field'] and row['target_field'] not in ruled:
+                always = row['reason'] == matching.NO_OUTCOME and preset['id'] == 'LookupDetails' and not speaks  # An answer that only has a list of things says nothing of how it went.
+                row.update(source_field=f"={fields_of(ours, fmt).get(row['target_field'])}" if always else '=', check=bool(row.get('suggestions')) or row['reason'] == matching.NO_OUTCOME)
         # Declined payments usually leave out receipts, names and balances.
-        inside_lists = {r['source_field'] for r in first['mappings'] if re.search(r'\.\d+(\.|$)', r['source_field'])}
+        listed = lambda name: bool(re.search(r'\.\d+(\.|$)', name))
+        inside_lists = {r['source_field'] for r in first['mappings'] if listed(r['source_field']) and listed(r['target_field'])}
         changes['validations'] = blank_when_missing(first['mappings'], inside_lists)
-    context = context.model_copy(update={**changes, 'source': context.source.model_copy(update={'payload': payload})})
-    built = finish_build(direction, context, partner, failure, preset, request, user, db, notes)
+    # Written with what was decided: values that we put into our sample ourselves prove nothing about what belongs together.
+    changes.setdefault('conditions', first['conditions'])
+    changes['mappings'] = {name: row['source_field'] for name, row in rows.items() if name not in ruled}
+    context = context.model_copy(update={**changes, 'use_learned': False, 'source': context.source.model_copy(update={'payload': payload})})
+    built = finished(direction, context, partner, failure, preset, request, user, db, notes)
     for row in built['result']['mappings']:
-        if row['target_field'] in open_ones:
-            row.update(suggestions=open_ones[row['target_field']], check=True)  # Something fits, but not clearly enough to take it.
-    return built
+        before = rows.get(row['target_field']) or {}
+        if row['target_field'] in reasons and row['target_field'] in ruled:
+            row['check'] = False
+        else:
+            row.update({key: before[key] for key in ('confidence', 'reason', 'check', 'suggestions', 'fixed') if key in before})
+        row['reason'] = reasons.get(row['target_field']) or row['reason']
+        if row['target_field'] in unsure:
+            row['check'] = True
+        if row['source_field'] in added and not row.get('check'):
+            row['reason'] = f"{row['source_field']} was added to our request, because this partner needs it"
+        whole = next((one for one in lists if row['source_field'].startswith(one + '.')), None)
+        if whole:
+            row.update(check=True, reason=f'{whole} was added to our request: the partner needs this list, and we send none')
+    return built | {'settled': not sent and bool(known.why)}
 
 
 def fitting(payload, rules):
@@ -380,21 +492,12 @@ def guarded(template, success, failure):
     return template[:start.end()] + ''.join(lines) + template[start.end():] if lines and start else template
 
 
-def finish_build(direction, context, partner, failure, preset, request, user, db, notes):
-    sent = direction == 'REQUEST'
-    if sent and context.source.format == 'JSON' and context.mappings:
-        # Realistic input: the partner's own sample values, in our fields.
-        wanted = fields_of(partner.payload, partner.format)
-        payload = json.loads(json.dumps(context.source.payload))
-        for target, source in context.mappings.items():
-            if source and not source.startswith(('@', '=', 'header')):
-                put(payload, source, wanted.get(target))
-        payload = fitting(payload, [r if isinstance(r, dict) else r.model_dump() for r in context.validations or []])
-        context = context.model_copy(update={'source': context.source.model_copy(update={'payload': payload})})
+def finished(direction, context, partner, failure, preset, request, user, db, notes):
+    """The template, and what came out of its tests."""
     payload = context.source.payload
     data = transformations.transformation_chat(context, user, db)['data']
     data['warnings'] += notes
-    if not sent and partner.format == 'JSON':
+    if direction == 'RESPONSE' and partner.format == 'JSON':
         data['template'] = guarded(data['template'], partner, failure)
     tests, problem = run_tests(data, context, payload, failure, preset, user, db) if request.run_tests else ([], '')
     activity.step('onboard.tested', f"{direction.capitalize()} side: {sum(t['ok'] for t in tests)} of {len(tests)} tests behaved as expected" + (', then the renderer failed' if problem else ''),
@@ -412,7 +515,7 @@ def onboard(request: OnboardRequest, user, db):
         raise HTTPException(404, 'This standard API no longer exists. Choose another one.')
     if request.request is None and request.response is None:
         raise HTTPException(422, 'Send the partner request, the partner response, or both.')
-    results, problems = {}, {}
+    results, problems, still = {}, {}, []
     for side, direction in (('request', 'REQUEST'), ('response', 'RESPONSE')):
         partner = getattr(request, side)
         if partner is None:
@@ -429,6 +532,10 @@ def onboard(request: OnboardRequest, user, db):
             failure = request.errorResponse if side == 'response' else None
             other = failure is not None and (failure.format != partner.format or isinstance(failure.payload, list))
             results[side] = build(direction, presets.copy_of(preset, side), partner, preset, None if other else failure, request, user, db)
+            # What is worth asking the partner: a field that nothing of ours fills, a value that it gives us, and which answers mean success.
+            rows, status = results[side]['result']['mappings'], (preset.get('status') or {}).get('field')
+            settled = results[side].pop('settled', False)  # The document says which answers are good ones.
+            still += [r['target_field'] for r in rows if (not r['source_field'] and not r.get('rule') and (r.get('check') or not r.get('fixed')) if side == 'request' else r['target_field'] == status and r.get('check') and not settled)]
             if other:
                 results[side]['result']['warnings'].append('The failed example is written in another form than the good one, so the template was not tried with it.')
         except HTTPException as exc:
@@ -436,4 +543,4 @@ def onboard(request: OnboardRequest, user, db):
         except (ValueError, TypeError, KeyError, etree.XMLSyntaxError) as exc:
             problems[side] = str(exc) or 'This payload could not be transformed.'
     return {'success': True, 'data': {'preset': {'id': preset['id'], 'name': preset['name'], 'custom': preset['custom']},
-                                      **results, 'problems': problems}}
+                                      **results, 'problems': problems, 'open': still}}

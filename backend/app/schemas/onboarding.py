@@ -1,6 +1,6 @@
 """Public contracts for partner documents, standard APIs and one-click onboarding."""
 from typing import Any, Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 UPLOAD_ID = r'^[a-f0-9]{32}$'
 MAX_PARTS = 200  # 10 MB in parts of 50 KB, the smallest the UI falls back to.
@@ -51,6 +51,7 @@ class PresetRequest(BaseModel):
 class FieldRule(BaseModel):
     path: str | None = None
     name: str = ''
+    description: str | None = None
     type: str | None = None
     required: bool | None = None
     length: int | None = None
@@ -59,11 +60,18 @@ class FieldRule(BaseModel):
     min: float | None = None
     max: float | None = None
     enum: list[str] | None = None
+    example: str | None = None
+
+    @field_validator('description')
+    @classmethod
+    def short(cls, text):
+        return text and text[:300]  # As the reader cuts it: what is looked for in it stands at its beginning.
 
 
 class PartnerSide(BaseModel):
     format: Literal['JSON', 'XML', 'ISO'] = 'JSON'
     payload: Any
+    built: bool = Field(default=False, description='The document has no sample. This one was made from its field table or its schema, so that 0 and false in it are nobody\'s values.')
     fields: list[FieldRule] = Field(default_factory=list, max_length=3000)
 
 
@@ -74,7 +82,7 @@ class OnboardRequest(BaseModel):
     errorResponse: PartnerSide | None = None
     use_learned: bool = True
     run_tests: bool = True
-    # This operation's part of the document plan. When given, it is followed: nothing else is matched or guessed.
+    # This operation's part of the document plan. What it is sure of is followed; what it leaves open is matched, and marked where that is not certain.
     plan: dict[str, Any] | None = None
 
 

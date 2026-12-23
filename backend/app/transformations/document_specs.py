@@ -9,6 +9,7 @@ from xml.sax.saxutils import escape
 
 from lxml import etree
 
+from app.transformations import document_formats
 from app.transformations.document_payloads import find_payloads, looks_failed, looks_like_response, new_operation
 from app.transformations.document_reader import xml
 from app.transformations.document_sections import VERB, is_generic, title
@@ -244,10 +245,10 @@ def from_openapi(data):
                 if read:
                     return read, fields
             if isinstance(example, (dict, list)) and example:
-                payload = example
+                payload, schema = example, None
                 break
         if isinstance(payload, list) and payload and isinstance(payload[0], dict) or isinstance(payload, dict) and payload:
-            return {'format': 'JSON', 'payload': payload, 'page': None}, fields
+            return {'format': 'JSON', 'payload': payload, 'page': None, **({'built': True} if schema else {})}, fields
         return None, []
     operations = []
     for path, methods in (data.get('paths') or {}).items():
@@ -271,7 +272,7 @@ def from_openapi(data):
             query = [p for p in parameters if p.get('in') in ('query', 'path', 'formData') and p.get('name')]
             if item['request'] is None and query:
                 schema = {'type': 'object', 'properties': {p['name']: {**(p.get('schema') or p), **{k: p[k] for k in ('description', 'example') if p.get(k)}} for p in query}, 'required': [p['name'] for p in query if p.get('required') is True]}
-                item['request'] = {'format': 'JSON', 'payload': build(schema, item['tables']['request']), 'page': None}
+                item['request'] = {'format': 'JSON', 'payload': build(schema, item['tables']['request']), 'page': None, 'built': True}
                 if any(p.get('in') != 'formData' for p in query):
                     item['warnings'].append(URL_FIELDS)
             for code, answer in (spec.get('responses') or {}).items():
@@ -325,6 +326,11 @@ def schema_sample(schema, fields, resolve=lambda node: node if isinstance(node, 
     fields.append(item)
     listed = schema.get('examples') if isinstance(schema.get('examples'), list) else []
     example = schema.get('example', schema.get('default', schema.get('const', (listed or schema.get('enum') or [None])[0])))
+    if example is not None and not isinstance(example, (dict, list)) and any(k in schema for k in ('example', 'examples', 'default', 'const')):
+        item['example'] = str(example).lower() if isinstance(example, bool) else str(example)[:200]
+    if example is None and (shown := document_formats.example(schema.get('description'), item['type'])):
+        item['example'] = shown
+        example = shown.lower() == 'true' if item['type'] == 'boolean' else (float if '.' in shown else int)(shown) if item['type'] == 'number' else shown
     if example is None or isinstance(example, (dict, list)):
         return 0 if item['type'] == 'number' else False if item['type'] == 'boolean' else ''
     return str(example) if item['type'] == 'string' and not isinstance(example, (str, bool)) else example
@@ -390,7 +396,7 @@ def from_raml(data):
             record = sample(example) if isinstance(example, str) else {'format': 'JSON', 'payload': example, 'page': None} if isinstance(example, dict) and example else None
             if record:
                 return record, fields
-        return ({'format': 'JSON', 'payload': built, 'page': None} if built else None), fields
+        return ({'format': 'JSON', 'payload': built, 'page': None, 'built': True} if built else None), fields
     operations = []
 
     def walk(node, path, depth=0):
@@ -407,7 +413,7 @@ def from_raml(data):
                 carried = {**(node.get('uriParameters') or {}), **(spec.get('queryParameters') or {})}
                 if item['request'] is None and carried:
                     fields = []
-                    item['request'] = {'format': 'JSON', 'payload': schema_sample(as_schema({'properties': carried}), fields), 'page': None}
+                    item['request'] = {'format': 'JSON', 'payload': schema_sample(as_schema({'properties': carried}), fields), 'page': None, 'built': True}
                     item['tables']['request'] = fields
                     item['warnings'].append(URL_FIELDS)
                 for code, answer in (spec.get('responses') or {}).items() if isinstance(spec.get('responses'), dict) else ():
@@ -595,7 +601,8 @@ class Schemas:
 
     def simple(self, node, inner, item, depth=0):
         if node.get('default') or node.get('fixed'):
-            return node.get('default') or node.get('fixed')
+            item['example'] = node.get('default') or node.get('fixed')
+            return item['example']
         kind = node.get('type') or ''
         if inner is not None and inner.tag == XSD + 'simpleType' and depth < 6:
             limits = inner.find(XSD + 'restriction')
@@ -767,7 +774,7 @@ def from_wsdl(text):
                     continue
                 if tag in ('fault', 'outfault'):
                     lines = ['<soapenv:Fault>', '  <faultcode>soapenv:Server</faultcode>', '  <faultstring>Error</faultstring>', '  <detail>'] + ['    ' + line for line in lines] + ['  </detail>', '</soapenv:Fault>']
-                item[side] = {'format': 'XML', 'payload': message(lines, prefixes), 'page': None}
+                item[side] = {'format': 'XML', 'payload': message(lines, prefixes), 'page': None, 'built': True}
                 if side != 'errorResponse':
                     item['tables'][side] = fields
             if item['request'] or item['response']:

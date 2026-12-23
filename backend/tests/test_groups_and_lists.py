@@ -223,6 +223,10 @@ def test_lists_belong_together_when_the_same_is_in_them():
     # A type alone, one small number, or nothing in common is not enough.
     assert not plan_loops({'positions': [{'type': 'Z', 'quantity': 7, 'price': 9}]}, collections(ours), False, ours)[0]
     assert alike({'n': 2}, {'m': 2}) == 0 and alike({'code': 'A1'}, {'sku': 'A1'}) == 1 and alike({}, {'a': 'x'}) == 0
+    # A list of words goes with a list of objects only when every item has its word, and not because both have an "en".
+    cases = {'cases': [{'no': 'C1', 'language': 'en'}, {'no': 'C2', 'language': 'bn'}]}
+    assert not plan_loops({'allowed': ['en', 'fr']}, collections(cases), False, cases)[0]
+    assert plan_loops({'numbers': ['C1', 'C2']}, collections(cases), False, cases)[0][('numbers', 0)]['source'] == ('cases',)
 
 
 @java
@@ -317,3 +321,21 @@ def test_headers_and_additional_properties_without_a_request_of_our_own(work):
     rows = {row['target_field']: row for row in built['sides']['request']['rows']}
     assert built['preset'] and rows['partnerCode']['source_field'] == 'addProps.partnerCode' and rows['partnerCode']['value'] == 'KILIMA', rows['partnerCode']
     assert built['sides']['request']['headers'] == {'x-country': 'RW'} and rows['reference']['source_field'] == 'txn.ref'
+
+
+def test_code_and_message_go_along_when_the_condition_of_the_status_changes():
+    """All three depend on the same condition. Changing only one of them would answer SUCCESS with 400."""
+    when = lambda yes, no: f'<#if ((body.rc)?? && (body.rc?string == "00"))>"{yes}"<#else>"{no}"</#if>'
+    template = LOAD + '{"status": ' + when('SUCCESS', 'FAILED') + ', "code": ' + when('200', '400') + ', "message": ' + when('Success', 'Failed') + ', "colour": ' + when('green', 'red') + '}'
+    editor = Editor(template, 'RESPONSE', 'JSON', 'JSON', {'rc': '00', 'error': ''})
+    rules = lambda: {row.target: row.rule for row in editor.now.rows}
+    editor.apply({'target': 'status', 'rule': {'branches': [{'field': 'rc', 'operator': 'in', 'value': ['00', '08'], 'then': 'SUCCESS'}], 'else': 'FAILED'}})
+    assert [rules()[name]['branches'][0]['operator'] for name in ('status', 'code', 'message', 'colour')] == ['in', 'in', 'in', 'eq'] and editor.said == ['status now depends on rc, and code and message with it']
+    # The other way round, FAILED comes first.
+    editor.apply({'target': 'status', 'rule': {'branches': [{'field': 'error', 'operator': 'ne', 'value': '', 'then': 'FAILED'}], 'else': 'SUCCESS'}})
+    assert (rules()['code']['branches'][0]['then'], rules()['code']['else'], rules()['message']['else']) == ('400', '200', 'Success')
+    # A message of its own is changed alone.
+    editor.apply({'target': 'message', 'rule': {'branches': [{'field': 'rc', 'operator': 'eq', 'value': '01', 'then': 'Try again'}], 'else': 'Success'}})
+    assert rules()['status']['branches'][0]['field'] == 'error' and editor.said[-1] == 'message now depends on rc'
+    editor.apply({'target': 'status', 'rule': {'branches': [{'field': 'rc', 'operator': 'eq', 'value': '00', 'then': 'SUCCESS'}], 'else': 'FAILED'}})
+    assert rules()['message']['branches'][0]['value'] == '01' and rules()['code']['branches'][0]['value'] == '00'

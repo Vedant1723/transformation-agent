@@ -318,7 +318,13 @@ def generate(request, learned=None, similar=(), model=None, live=(), learned_for
         """(source, confidence, reason) for an output nobody decided yet, from the strongest evidence to the weakest."""
         pool = pool_for(path)
         chosen, confidence, reason = matching.find(path, value, pool, samples, model, request.direction.upper())
-        both = roles.first_and_last(path, pool)
+        whole = [other for other, _ in targets.values()]
+        which = roles.part_of_name(path, whole) if not chosen else ''
+        if which:
+            same = [n for n, (source, _) in pool.items() if roles.part_of_name(source) == which]
+            if len(same) == 1:
+                return same[0], .9, matching.SAME_WORDS
+        both = roles.first_and_last(path, pool, whole) if not which else None
         if both and (not chosen or chosen in both):
             return '@text:{' + both[0] + '} {' + both[1] + '}', .86, 'First and last name together'
         if not chosen and request.direction.upper() == 'RESPONSE' and source_lists and target_owner(path) is None:

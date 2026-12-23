@@ -70,6 +70,7 @@ address: address adresse addr endereco anwani
 email: email mail courriel
 payment: payment paiement pmt pymt pagamento malipo pay reglement versement encaissement
 meter: meter compteur contador mita
+decoder: decoder decodeur descodificador decodificador
 fee: fee frais commission taxa ada charge
 tax: tax taxe tva vat kodi
 partner: partner partenaire provider fournisseur supplier fornecedor proveedor parceiro
@@ -81,7 +82,7 @@ sender: sender emetteur expediteur remetente remitente
 recipient: recipient destinataire destinatario
 buyer: buyer acheteur comprador
 service: service servico huduma
-response: response resp reponse resposta jibu
+response: response resp reponse resposta jibu rsp
 request: request req requete pedido ombi
 result: result resultat resultado
 error: error err erreur erro
@@ -118,7 +119,7 @@ _ALSO = ('paid due code pin serial session trace batch terminal agent operator n
          'smartcard decoder consumer control registration employee tenant property house plot vehicle plate order cart product sku category source target sender receiver debit credit '
          'vendor utility of method mode package plan ip min max start end begin new old current previous next last created updated modified request callback notify url uri key secret hash sign signature version is has allowed'.split())
 # A whole name of two letters, in partners' shortest messages.
-TINY = {'am': ('amount',), 'ph': ('phone',), 'an': ('account', 'number'), 'ac': ('account',), 'cu': ('currency',), 'nm': ('name',), 'rf': ('reference',), 'ch': ('channel',)}
+TINY = {'am': ('amount',), 'ph': ('phone',), 'an': ('account', 'number'), 'ac': ('account',), 'cu': ('currency',), 'nm': ('name',), 'rf': ('reference',), 'ch': ('channel',), 'rc': ('response', 'code'), 'rctext': ('response', 'text'), 'rcdesc': ('response', 'description')}
 LITTLE = {'in', 'de', 'du', 'des', 'la', 'le', 'les', 'd', 'l', 'of', 'the', 'do', 'da', 'dos', 'das', 'ya', 'wa', 'za', 'et', 'and'}
 KNOWN = {word for word in [*SAME, *_ALSO] if len(word) > 1}
 # With one of these beside it, client is the customer and data is a date. In English a client is a system that calls, and data is anything.

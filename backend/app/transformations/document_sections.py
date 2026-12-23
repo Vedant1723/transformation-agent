@@ -6,7 +6,7 @@ Nothing is made up: what cannot be placed is left out.
 """
 import re
 
-from app.transformations import document_iso
+from app.transformations import document_codes, document_formats, document_iso
 from app.transformations.document_payloads import QUOTES, canonical, find_payloads, looks_failed, looks_like_response, names_of, new_operation, pairs_of
 from app.transformations.languages import english
 
@@ -352,16 +352,15 @@ def field_sides(rows, way=None):
             limit = re.search(r'(?i)\b(?:max(?:imum)?|up to|at most)(?:\s+length)?(?:\s+of)?\s*[:=]?\s*(\d{1,4})\b', description)
             if limit and not any(k in item for k in ('length', 'max_length')) and item.get('type') not in ('array', 'object', 'number'):
                 item['max_length'] = int(limit[1])
-            choice = re.search(r'(?i)(?:possible|allowed|accepted|valid)\s+values?(?:\s+(?:are|is))?\s*[:=-]?\s*(.+)|one of\s*[:(]?\s*(.+)', description)
-            if choice:
-                text = re.split(r'\.\s|[;)]', choice[1] or choice[2])[0]
-                values = [v.strip(' "\'`.') for v in re.split(r',|/|\||\bor\b|\band\b', text)]
-                if 1 < len(values) <= 30 and all(re.fullmatch(r'[\w.-]{1,40}', v) for v in values):
-                    item['enum'] = values
+            values = document_codes.listed(description)
+            if values:
+                item['enum'] = values
         example = cell(row, 'example')
         if example and len(example) <= 200:
             # A narrow column breaks a long number anywhere, and words at a space.
             item['example'] = example.strip('"') if '\n' not in example or example[:1] in '[{' else re.sub(r'\s*\n\s*', '' if re.search(r'\d', example) and ' ' not in example else ' ', example).strip('"')
+        if 'example' not in item and item.get('type') not in ('array', 'object') and (shown := document_formats.example(description, item.get('type'))):
+            item['example'] = shown
         if message:
             for index, one in message.items():
                 there, needed = document_iso.present(row[index] if index < len(row) else '')

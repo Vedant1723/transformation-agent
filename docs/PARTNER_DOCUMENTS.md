@@ -77,23 +77,62 @@ names and hashes, never sample values, and need no migration.
 
 ## Onboarding
 
-Send `preset`, and `request`, `response` and `errorResponse` as `/documents` returned them. For each direction the service:
+Send `preset`, `plan`, and `request`, `response` and `errorResponse` as `/documents` returned them. For each direction the service:
 
-1. maps fields: saved scenarios, identical names, the field model, then common billing terms;
-2. adds checks from the partner's field table (mandatory, length, allowed values, range) on our mapped request fields;
-3. makes missing optional fields blank instead of failing, which matters for declined payments;
-4. maps the partner's result code to our status values;
-   what the partner does not send stays empty in our answer, and never shows a value of our example;
-5. renders the sample, each mandatory field left empty, the partner's failure response, and empty and longer lists.
+1. keeps every mapping that the plan is sure of, and matches the rest like a pasted sample: saved scenarios, identical names, the field model, common
+   billing terms, and what the document says about a field ("Number printed on the meter" is the account, whatever the field is called);
+2. adds to our request what only the customer can know; see [Fields that we do not send yet](#fields-that-we-do-not-send-yet);
+3. adds checks from the partner's field table (mandatory, length, allowed values, range) on our mapped request fields;
+4. makes missing optional fields blank instead of failing, which matters for declined payments;
+5. decides from the partner's answer whether it worked; see [Did it work?](#did-it-work). What the partner does not send stays empty in our answer, and
+   never shows a value of our example;
+6. renders the sample, each mandatory field left empty, the partner's failure response, and empty and longer lists.
 
-`result` has the same shape as `/generate`. Each entry in `tests` has `expected` (`render` or `reject`) and `ok`. When the renderer cannot be
-reached, the transformations are still returned and `test_problem` says why.
-
-**`unmapped_fields` of a request must be resolved before use.** Until then the template sends the document's sample value for every customer. Connect
-the field, or map it to `=VALUE`.
+`result` has the same shape as `/generate`. A mapping with `check` is a proposal that a person should look at, and `reason` says where it comes from.
+`open` lists what is still worth asking the partner: a field that nothing of ours fills, a value that the partner gives us, and a status that the
+document does not explain. The other questions in `plan.review` were settled by these steps. Each entry in `tests` has `expected` (`render` or `reject`) and `ok`. When the renderer cannot be reached, the transformations are still returned and `test_problem` says why.
 
 A failed answer in another form, such as `"data": ""` where a good one has an object, does not stop the template. An answer that is a list without an
 object around it cannot be built, and `problems` says so.
+
+### Fields that we do not send yet
+
+`backend/app/transformations/request_gaps.py`. A constant from the document's example would be wrong for everybody else, so nothing is copied from it:
+
+- **The account.** An enquiry or a payment with one field that nothing else explains takes it as the account or the reference that it is about.
+- **What only the customer knows,** such as the package that is bought or a list of products, is added to our request: in `orderDetails` of a payment, in
+  `customerParameters` of a lookup, otherwise in `customer` or `account`. Each one is marked `check`. Our example gets a value that the field table allows.
+- **A number that the partner gave before** ("Returned by the lookup", "Our reference of the quotation") is not our own reference. It is added in the same way.
+- **Who calls, and how:** a login, a token, an institution code, a command or a payment method is the same in every call and no question for the customer. The
+  document's example stays, marked `check`; without one the field is left open. A payment method whose allowed values include mobile money gets that value.
+- **A fixed value** is used when the description gives one: `Always "02"`, `Fixed value: AIRTEL`.
+
+### How a value is written
+
+Two samples show it. Where the document only has a field table, `document_formats.py` reads it from the description: an example (`e.g. 254712345678`), the
+pattern of a date (`yyyyMMddHHmmss`, epoch milliseconds), and an amount in cents, which is multiplied by 100 and always marked `check`, because UGX and RWF
+have no cents.
+
+### Did it work?
+
+`backend/app/transformations/reply_outcome.py` sets our status, and `code`, `message`, `transactionStatus` and `accountStatus` follow it. The first of these
+that the document has decides:
+
+1. the value of a result code that means success: from the sample, from the description of the field (`200 means success`, `0 = accepted, 1 = refused`) or from the
+   list of result codes in the document (`00 | Success`), which `document_codes.py` reads in every language that is understood;
+2. the state of the payment, when the document says what it can be: `PENDING, SUCCESSFUL, FAILED`;
+3. `"posted": true` or `"error": false`, where the failed example has the opposite;
+4. a field that only a good answer has, such as the receipt, the token or the name of the customer;
+5. a field that only the failed answer has, such as `error` or `faultcode`. It is added to the good sample, empty, so that the template knows it.
+
+- **PENDING is never a success.** Our status has only two values, so a person should say what it means when the document has a word for "still going on".
+- **The state of a bill or an account,** such as UNPAID, says nothing about the call: it is passed on, and the answer counts as a good one.
+- **0 and false of a sample that was built from a field table or a schema** are nobody's values (`built` on the sample, `example` on a field). With a code that the document
+  never explains, our status stays a question instead of a guess.
+- **Our own number that comes back** is not the reference of the partner: `operatorReference` is, beside a `reference` that our request sent.
+
+Only a status that the document explains in words is not marked `check`. Our `code` and `message` depend on the same condition and need no look of their
+own: when somebody changes the condition of the status in a template, they go along (`Editor.follow` in `template_edit.py`).
 
 Limits on optional fields are not turned into checks, because a check also rejects a missing value.
 
@@ -146,7 +185,7 @@ and `POST /onboard` with `plan` follows it.
   condition, and our status is then a question.
 - **Never guessed:** a field is mapped only when the name is the same, a known alias, or the same billing meaning, from the field's
   name or its description ("your unique transaction reference"), and exactly one field fits. Anything else goes to `unmapped` with a
-  question; mandatory ones are `blocking`. When the plan is followed, unmapped fields stay empty instead of being filled by matching.
+  question; mandatory ones are `blocking`. `/onboard` proposes something for them, marked `check`.
 - **Secrets:** passwords, tokens, keys, PINs and credentials are `REDACTED` in samples, quotes, the prompt and the returned text.
 - **Final check** (`document_plan.check`), on every plan, including one a model writes from the prompt: paths not in their sample or
   standard API are removed, quotes not in the document are removed, only the documented keys are kept, and every target field appears
@@ -207,5 +246,6 @@ templates. Level 6: replicating several templates. Level 7: how an API of a docu
 
 `backend/tests/partner_contracts.py` writes made-up partners down in more than twenty forms, and `test_partner_contracts.py` expects the same APIs, fields and
 standard APIs from every one of them. When a real document is read wrongly, add its way of writing there first, with made-up names.
-`test_document_purpose.py` has the sentences and names that decide which API an operation is, and `test_document_reading.py` damaged samples, field
-lists, scans and very large files.
+`test_document_purpose.py` has the sentences and names that decide which API an operation is, `test_document_reading.py` damaged samples, field
+lists, scans and very large files, `test_partner_templates.py` what the templates send and answer, and `test_document_codes.py` and
+`test_document_formats.py` documents that only have field tables.

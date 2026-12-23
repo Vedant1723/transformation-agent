@@ -304,7 +304,7 @@ def _moment(editor, target):
 # ------------------------------------------------------------------ a new one from samples
 
 # What our own bag of extra fields is called for the partner's own names: its account number may be a meter or a student number.
-def _fill_bag(source, target, target_format, db, user):
+def with_bag(source, target, target_format, db):
     """Our contract keeps what the customer typed in orderDetails or customerParameters. When it is empty, the field that live templates use there is added.
 
     Returns (source, the added names with the bag in front)."""
@@ -320,7 +320,7 @@ def _fill_bag(source, target, target_format, db, user):
     extra = {f'{contract["bag"]["name"]}.{field}': field for field in known}
     pool = {**have, **{name: ((*path, field), '') for name, field in extra.items() if name not in have}}
     added, model, nothing = {}, live_templates.base_model(db), matching.Samples({})
-    wanted = {name: (path, value) for path, value in leaves(normalize(target, target_format)) if path for name in [path_name(path)]}
+    wanted = {name: (path, value) for path, value in leaves(normalize(target, target_format)) if path and not isinstance(value, bool) for name in [path_name(path)]}
     # Everything we could send together: what we send already comes first only when it fits better.
     found = {name: matching.find(path, '', pool, nothing, model, 'REQUEST') for name, (path, _) in wanted.items()}
     roles.complete(found, wanted, pool, {name for name, (path, value) in wanted.items() if not found[name][0] and matching.without_source(path, value, 'REQUEST')[0]})
@@ -333,7 +333,7 @@ def _fill_bag(source, target, target_format, db, user):
     return json.loads(text), [f'{where}.{name}' for name in names]
 
 
-def _realistic(ours, target, target_format, mappings):
+def realistic(ours, target, target_format, mappings):
     """Our sample with the partner's own values in it, written our way. Then what comes out can be compared with the partner's sample."""
     wanted = {path_name(p): (p, v) for p, v in leaves(normalize(target, target_format)) if p}
     sample, seen = json.loads(json.dumps(ours)), set()
@@ -349,6 +349,12 @@ def _realistic(ours, target, target_format, mappings):
         except (KeyError, IndexError, TypeError):
             continue
         conversion = row.get('format') or ''
+        if not isinstance(value, bool) and value in (0, '0') and old not in ('', None):
+            # A sample without values has 0 for every number. A payment of 0 shows nothing, and our TXN1000000001 is no number.
+            if isinstance(old, str) and not conversion and not re.fullmatch(r'[+-]?\d+(?:\.\d+)?', old):
+                node[parts[-1]] = re.sub(r'\D', '', old)[:15] or '1'
+                seen.add(source)
+            continue
         if conversion.startswith(('times:', 'minor:')):
             try:
                 value = float(value) / (float(conversion[6:]) if conversion[0] == 't' else 100)
@@ -395,13 +401,13 @@ def _side(direction, ours, partner, request, user, db, own=False):
     added, (ours, headers, properties) = [], ours
     partner_format, own_format = _format(partner), 'XML' if isinstance(ours, str) and ours.lstrip().startswith('<') else 'JSON'
     if sent and isinstance(ours, dict) and not own:
-        ours, added = _fill_bag(ours, partner, partner_format, db, user)
+        ours, added = with_bag(ours, partner, partner_format, db)
     source, target = ((own_format, ours), (partner_format, partner)) if sent else ((partner_format, partner), (own_format, ours))
     context = TransformationChatRequest(direction=direction, use_learned=request.learn, source={'format': source[0], 'payload': source[1]}, target={'format': target[0], 'payload': target[1]},
                                         mappings=request.mappings.get(direction.lower()) or {}, headers=headers, additionalProperties=properties)
     _, data = transformations.compose(context, user, db)
     if sent and isinstance(ours, dict) and not own:
-        sample = _realistic(ours, partner, partner_format, data['mappings'])
+        sample = realistic(ours, partner, partner_format, data['mappings'])
         if sample != ours:
             # Generated once more, because the conversions follow from the samples. What was decided stays: values we wrote ourselves prove nothing.
             ruled = {rule['target'] for rule in data['conditions']}

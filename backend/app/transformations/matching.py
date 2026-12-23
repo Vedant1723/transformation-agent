@@ -15,6 +15,7 @@ SAME_WORDS = 'The same words in the name'
 ALIKE = 'The name is about the same thing'
 FIXED = 'The same for every payment, so it is kept as in the sample'
 NOTHING = 'No unambiguous field match'
+SEVERAL = 'Several fields could be it. This one has the plainest name'
 SECRET = 'A secret, which should not stand in a template'
 SENT_AT = 'The time it is sent, because the input has no date'
 OUTCOME = 'Depends on the result code of the partner'
@@ -119,16 +120,20 @@ def about(path):
     return frozenset(core or ({'reference'} if found & {'id', 'number'} and found & {'transaction', 'payment', 'request', 'external', 'message'} else ()))
 
 
-def _whose(source):
+def whose(source):
     """How likely a field of a reply is the partner's own reference: 0 most likely, None never."""
     found = set(words(leaf(source)))
+    if 'checkout' in found and found & roles.IDS:
+        return 3  # What a push to a phone is asked about later.
     if found & {'request', 'external', 'client', 'original', 'our', 'session', 'message', 'correlation', 'customer', 'account', 'vendor', 'merchant', 'wallet', 'airtel', 'gateway', 'aggregator'} or roles.by_name(tuple(source))[0] not in ('reference', ''):
         return None
     if found & {'receipt', 'confirmation', 'partner', 'biller'} and found & (roles.IDS | {'receipt', 'confirmation'}):
         return 0
     if 'reference' in found and not found & {'type', 'date'}:
         return 1
-    return 2 if roles.by_name(tuple(source)) == ('reference', True) else None
+    if roles.by_name(tuple(source)) == ('reference', True):
+        return 2
+    return 4 if found == {'id'} and len(source) <= 3 and not _bag(source, 1) & {'customer', 'account', 'user', 'bill', 'invoice', 'product', 'item', 'order', 'plan', 'merchant', 'organization', 'metadata', 'action'} else None
 
 
 def _says(source):
@@ -137,6 +142,14 @@ def _says(source):
     if not found & {'message', 'description', 'reason', 'text', 'detail', 'note'} or found & {'code', 'type', 'name', 'date', 'id', 'number', 'reference', 'bill', 'product', 'item', 'service', 'package', 'plan', 'account', 'customer', 'amount'} or around & {'item', 'line', 'product', 'package'}:
         return None
     return 3 if 'error' in found else 0 if found & {'status', 'result', 'response', 'return'} and not found & {'reason'} else 1 if found & {'message', 'description', 'text'} else 2
+
+
+def of_the_payment(source, others):
+    """"description" beside an amount says what the payment is for. Beside a result code it says what happened. others: the paths of all fields."""
+    if set(words(leaf(source))) != {'description'}:
+        return False
+    beside = [set(words(leaf(path))) for path in others if path[:-1] == tuple(source)[:-1] and path != tuple(source)]
+    return any(found & {'amount', 'price', 'total'} for found in beside) and not any('code' in found and found & {'response', 'result', 'status', 'return', 'error'} or found == {'code'} for found in beside)
 
 
 def by_subject(path, value, pool):
@@ -165,7 +178,12 @@ def by_subject(path, value, pool):
 def find(path, value, pool, samples, model=None, direction='RESPONSE'):
     """(source, confidence, reason) for an output nobody decided yet, from the strongest evidence to the weakest."""
     pool = {name: pair for name, pair in pool.items() if not opposite(path, pair[0]) and not roles.clash(path, pair[0])}
-    if direction == 'RESPONSE' and _result_code(path):
+    if direction == 'RESPONSE' and (billing_terms.concept(path) or ('',))[0] == 'partner reference':
+        pool = {name: pair for name, pair in pool.items() if not speaks_of_outcome(pair[0])}  # TrxStsCode is about the transaction too, but it does not name it.
+    if direction == 'RESPONSE' and (billing_terms.concept(path) or ('',))[0] == 'result text':
+        every = [source for source, _ in pool.values()]
+        pool = {name: pair for name, pair in pool.items() if not of_the_payment(pair[0], every)}
+    if direction == 'RESPONSE' and is_result_code(path):
         pool = {name: pair for name, pair in pool.items() if 'code' not in words(leaf(pair[0])) or speaks_of_outcome(pair[0])}
     if SECRETS.search(str(leaf(path))):
         # A secret is never guessed. It can only come from a field with its own name, or from the settings.
@@ -219,13 +237,19 @@ def find(path, value, pool, samples, model=None, direction='RESPONSE'):
         # A reply often repeats our own reference. What is called receipt or reference is more likely the partner's than a transaction ID.
         levels = {}
         for name, source in names.items():
-            if (level := _whose(source)) is not None:
+            if (level := whose(source)) is not None:
                 levels.setdefault(level, []).append(name)
         best = levels.get(min(levels), []) if levels else []
+        if len(best) > 1:
+            # transactionId beside processorTransactionId: the plainer name, and the one that is nearer to the top.
+            plain = lambda name: (len(words(leaf(names[name]))), len(names[name]))
+            first, second = sorted(best, key=plain)[:2]
+            if plain(first) < plain(second):
+                return first, .75, SEVERAL
         if len(best) == 1:
             # Another number that says nothing about itself could be it as well.
             open_ones = [name for name, source in names.items() if name != best[0] and (found := set(words(leaf(source)))) & {'id', 'reference'} and (found & {'wallet', 'airtel', 'gateway'} or roles.by_name(tuple(source))[0] == '')]
-            return best[0], .85 if len(levels) == 1 and not open_ones else .8, ALIKE
+            return best[0], .85 if len(levels) == 1 and not open_ones and min(levels) < 3 else .8, ALIKE
     if direction == 'RESPONSE' and (billing_terms.concept(path) or ('',))[0] == 'result text':
         levels = {}
         for name, source in names.items():
@@ -266,7 +290,11 @@ def likeness(path, value, source, other):
 def suggestions(path, value, pool, most=3):
     """The likeliest fields for an output that stays open, best first."""
     ranked = sorted(((likeness(path, value, source, other), name) for name, (source, other) in pool.items()), key=lambda item: (-item[0], item[1]))
-    return [name for score, name in ranked[:most] if score >= .2]
+    likely = []
+    if (billing_terms.concept(path) or ('',))[0] == 'partner reference':
+        levels = {name: whose(source) for name, (source, _) in pool.items()}
+        likely = sorted((name for name, level in levels.items() if level is not None), key=lambda name: (levels[name], name))
+    return list(dict.fromkeys(likely + [name for score, name in ranked[:most] if score >= .2]))[:most]
 
 
 def without_source(path, value, direction):
@@ -313,7 +341,7 @@ def _good(value, path=()):
     return text in SUCCESS_CODES or text in ('1', 'y', 'yes') and 'success' in words(leaf(path))
 
 
-def _result_code(path):
+def is_result_code(path):
     """Is this the code that says how it went, and not the code of a product, a biller or a country?"""
     return set(words(leaf(path))) == {'code'} and not _bag(path, 1) - {'code', 'response', 'result', 'status', 'header', 'body', 'data', 'return', 'error', 'transaction', 'payment'}
 
@@ -374,5 +402,6 @@ def in_words(rule):
     """SUCCESS when responseCode is 00, otherwise FAILED."""
     says = {'eq': 'is', 'ne': 'is not', 'gt': 'is more than', 'gte': 'is at least', 'lt': 'is less than', 'lte': 'is at most', 'in': 'is one of', 'not_in': 'is none of', 'exists': 'is there', 'not_exists': 'is missing'}
     show = lambda v: 'empty' if v in ('', None) else ', '.join(map(str, v)) if isinstance(v, list) else str(v).lower() if isinstance(v, bool) else str(v)
-    parts = [f"{show(b['then'])} when {str(b['field']).split('.')[-1]} {says[b['operator']]}{'' if 'exists' in b['operator'] else ' ' + show(b.get('value'))}" for b in rule['branches']]
+    called = lambda name: re.sub(r'\{[^}]*\}', '', str(name)).split('.')[-1]
+    parts = [f"{show(b['then'])} when {called(b['field'])} {says[b['operator']]}{'' if 'exists' in b['operator'] else ' ' + show(b.get('value'))}" for b in rule['branches']]
     return ', '.join(parts) + f", otherwise {show(rule['else'])}"

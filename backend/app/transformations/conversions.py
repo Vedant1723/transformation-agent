@@ -7,7 +7,7 @@ import json
 import re
 from urllib.parse import quote
 
-from app.transformations.meaning import CLOCK, DATES, PLAIN_DATES, kind_of, read_date, when, words
+from app.transformations.meaning import CLOCK, DATES, PLAIN_DATES, is_time, kind_of, read_date, when, words
 
 AS_IS = 'none'
 # Country calling codes, for telling 250788123456 from 0788123456.
@@ -82,9 +82,14 @@ def propose(target, source, target_path=(), source_path=()):
         zoned = lambda ending: ending.endswith(("'Z'", 'XXX', 'Z'))
         if one[1] == two[1] and (end == given_end or zoned(end) and zoned(given_end)):
             return None  # 14:30Z and 14:30+03:00 both say which time they mean.
-        # The time stays as it is written. Only an offset is worked out, and then the source's own has to be read too.
-        read = two[1] + (given_end.replace("'Z'", 'XXX') if end.endswith(('XXX', 'SZ')) or end == 'Z' else '')
+        # The time stays as it is written. Only an offset is worked out, and then the source's own has to be read too. A number counts from one moment.
+        read = two[1] + (given_end.replace("'Z'", 'XXX') if end.endswith(('XXX', 'SZ')) or end == 'Z' or one[1].startswith('epoch') else '')
         return f'date:{read if zoned(read) else two[1]}>{one[1]}{end}', True
+    if given == 'date' and wanted == 'number' and not isinstance(target, str) and is_time(target_path):
+        # "timestamp": 0 asks for a number and does not say of what. Most count milliseconds.
+        two = read_date(b, when(source_path) or True)
+        read = two[1] + _ending(b).replace("'Z'", 'XXX') if two else ''
+        return (f'date:{read if read.endswith(("XXX", "Z")) else two[1]}>epoch milliseconds', False) if two and not two[1].startswith('epoch') else None
     if wanted == 'phone' or 'phone' in words(target_path[-1] if target_path else '') and wanted in ('digits', 'number'):
         found = _phone(a, b) if given in ('phone', 'digits', 'number') else None
         return (found, True) if found else None

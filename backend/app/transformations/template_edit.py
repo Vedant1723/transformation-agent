@@ -15,6 +15,7 @@ import re
 
 from app.transformations import billing_terms, conversions, template_reader as reader
 from app.transformations.business_conditions import OPERATORS, render as render_condition
+from app.transformations.meaning import words
 from app.transformations.template_outline import MARKER, Row, _bare, absent, condition, default_of, outline
 from app.transformations.template_reader import Unreadable
 from app.transformations.workbench import expression, literal, path_name, validation_blocks
@@ -362,6 +363,29 @@ class Editor:
         self.said.append(f'Nothing is sent when {spoken(row.source)} is missing' if value is None else f'{spoken(row.target)} is ' + (value if value not in ('', 'null') else 'empty') + f' when {spoken(row.source)} is missing')
 
     def set_rule(self, row, rule):
+        before, target, path = row.rule, row.target, row.path
+        self.write_rule(row, rule)
+        with_it = self.follow(target, before, rule) if before and set(words(path[-1])) & {'status', 'success'} else []
+        self.said.append(f'{spoken(target)} now depends on {spoken(rule["branches"][0]["field"])}' + (f', and {" and ".join(map(spoken, with_it))} with it' if with_it else ''))
+
+    def follow(self, target, before, rule):
+        """Our code and message depend on the same conditions as our status. When those change, they go along: 200 stays where it says SUCCESS."""
+        asks = lambda one: [(b['field'], b['operator'], str(b.get('value', ''))) for b in one['branches']]
+        says = lambda one: [str(b['then']) for b in one['branches']] + [str(one.get('else', ''))]
+        moved = []
+        for name in [r.target for r in self.now.rows if r.rule and r.target != target and set(words(r.path[-1])) & {'code', 'message', 'description', 'text'} and asks(r.rule) == asks(before)]:
+            other = self.row(name)
+            means = dict(zip(says(before), says(other.rule)))
+            if not set(says(rule)) <= set(means):
+                continue
+            try:
+                self.write_rule(other, {'branches': [{**b, 'then': means[str(b['then'])]} for b in rule['branches']], 'else': means[str(rule.get('else', ''))]})
+                moved.append(name)
+            except Cannot:
+                continue  # It stays as it is, and what was asked for is done.
+        return moved
+
+    def write_rule(self, row, rule):
         branches, other = rule.get('branches') or [], rule.get('else', '')
         if not 1 <= len(branches) <= 10 or any(b.get('operator') not in OPERATORS or not b.get('field') for b in branches):
             raise Cannot('A rule needs one to ten conditions, each with a field and a comparison.')
@@ -377,7 +401,6 @@ class Editor:
         references = {path: self.reference(field, row.start) for field, path in paths.items()}
         text = render_condition({'branches': branches, 'else': other}, references.__getitem__, constant, literal, self.source_format, paths)
         self.settle(self.put(row.start, row.end, text), moved=(row.target,))
-        self.said.append(f'{spoken(row.target)} now depends on {spoken(branches[0]["field"])}')
 
     # -------------------------------------------------------------- fields that come, go or get another name
 

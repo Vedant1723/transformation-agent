@@ -75,6 +75,11 @@ def alike(one, two):
     return len(found) / len(mine) if len(found) > 1 or any(len(said(mine[path])) > 1 for path in equal) else 0
 
 
+def in_step(texts, items):
+    """Is every text of a list in the item at the same place of the other list? One word that both have by chance proves nothing."""
+    return isinstance(items, list) and len(texts) <= len(items) and all(alike(one, items[i]) for i, one in enumerate(texts))
+
+
 @_log_traced('app.transformations.structure.plan_loops', level=10)
 def plan_loops(target, source_collections, xml=False, source_sample=None):
     plans, warnings = {}, []
@@ -99,7 +104,7 @@ def plan_loops(target, source_collections, xml=False, source_sample=None):
                 score = len(tokens(name) & tokens(source[-1]))
                 if score:
                     eligible.append((score, source, source_item))
-                elif is_list and value and (same := alike(prototype, item(source_item))) >= .5:
+                elif is_list and value and (same := alike(prototype, item(source_item))) >= .5 and (isinstance(prototype, (dict, list)) or in_step(value, item(source))):
                     inside.append((same, source, source_item))
             # Another name for the list, such as rows for lines, does not matter when what is in it is the same.
             eligible = sorted(eligible or inside, key=lambda x:x[0], reverse=True)

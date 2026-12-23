@@ -11,7 +11,7 @@ from urllib.parse import parse_qsl
 from lxml import etree
 
 from app.core.observability import traced
-from app.transformations import document_iso, document_names, document_specs as specs
+from app.transformations import document_codes, document_iso, document_names, document_specs as specs
 from app.transformations.document_payloads import (STATUS_NAMES, balanced, canonical, find_payloads, looks_failed, looks_like_response,  # noqa: F401 - the module's public names
                                                    new_operation, ocr_repair, parse_json)
 from app.transformations.document_reader import read
@@ -46,7 +46,7 @@ def relevant(block):
     """
     lines = str(block).splitlines()
     if len(lines) > 1 and ' | ' in lines[0]:
-        return lines if CODE_TABLE.search(lines[0]) else []
+        return lines if CODE_TABLE.search(lines[0]) else document_codes.code_list(lines)
     return [line for line in lines if GENERAL.search(line) and not EMAIL.search(line) and not CAPTION.match(line)
             and not re.search(r'\.{4,}\s*\d+\s*$', line)]
 
@@ -101,14 +101,20 @@ def attach(fields, payload, fmt):
     except (ValueError, TypeError, etree.XMLSyntaxError):
         return fields, []
     clean = {path: [canonical(p) for p in re.sub(r'\{[^}]*\}', '', path).split('.') if not p.isdigit()] or [path] for path in paths}
-    missing, ending = [], {}
+    missing, ending, taken = [], {}, set()
     for path, parts in clean.items():
         ending.setdefault(parts[-1], []).append(path)
     for item in fields:
         wanted = [canonical(p) for p in item['name'].split('.') if not p.isdigit()] or [item['name']]
         matches = [path for path in ending.get(wanted[-1], ()) if clean[path][-len(wanted):] == wanted]
+        if len(matches) > 1:
+            # "status" beside data.status: the one with exactly this name, and for the next row of that name the one that is left.
+            free = [path for path in matches if path not in taken]
+            exact = [path for path in free if clean[path] == wanted]
+            matches = exact if len(exact) == 1 else free if len(free) == 1 else matches
         if len(matches) == 1:
             item['path'] = matches[0]
+            taken.add(matches[0])
         elif not matches and item.get('type') not in ('array', 'object') and item.get('required'):
             missing.append(item['name'])
     return fields, missing
@@ -310,9 +316,14 @@ def as_text(name, blocks, sheet=False):
     # Only what the plan needs: each API's own section, and from the rest only what applies to every call.
     kept = {id(item) for item in operations}
     others = [section for section in sections if id(section) not in kept]
+    # Codes may also be written one below the other, 00 - Success, so that a section is looked at as a whole.
+    def said(blocks):
+        found = [line for block in blocks for line in relevant(block)]
+        return found + [line for line in document_codes.code_list([line for block in blocks for line in str(block).splitlines()]) if line not in found]
+    used = [said(section.get('text') or []) for section in others]
     # Sections that gave nothing; one that only holds, say, the authentication line was used.
-    left_out = [section['name'] for section in others if section.get('text') and not any(line for t in section['text'] for line in relevant(t))]
-    general = [line for block in preamble + [t for section in others for t in section.get('text') or []] for line in relevant(block)]
+    left_out = [section['name'] for section, lines in zip(others, used) if section.get('text') and not lines]
+    general = said(preamble) + [line for lines in used for line in lines]
     return {'operations': operations, 'problems': problems, 'title': heading, 'left_out': left_out,
             'text': general + [line for item in operations for block in item.get('text') or [] for line in useful(block)]}
 

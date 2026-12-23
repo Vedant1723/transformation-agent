@@ -6,8 +6,10 @@ recognised from the thing it is about, and what is left can be worked out: when 
 number that remains is.
 """
 import functools
+import re
 
 from app.transformations import billing_terms
+from app.transformations.languages import english
 from app.transformations.meaning import is_time, kind_of, words
 from app.transformations.structure import PAYS, local_name, party
 
@@ -18,6 +20,8 @@ THINGS = [{'control'}, {'meter', 'smartcard', 'decoder', 'policy', 'student', 'c
 THING = set().union(*THINGS)
 # What a message or a payment is known by.
 EVENT = {'transaction', 'request', 'message', 'trace', 'correlation', 'session', 'receipt', 'stan', 'unique', 'payment', 'confirmation', 'conversation', 'batch', 'rrn', 'uuid', 'guid', 'nonce', 'idempotency', 'operation', 'endtoend'}
+# What moves money: the reference of a transfer or a payout is the one of the transaction.
+MOVEMENT = {'transfer', 'payout', 'disbursement', 'collection', 'deposit', 'withdrawal', 'topup', 'recharge', 'sale', 'purchase', 'vend', 'remittance', 'contribution', 'donation'}
 # What we are for the partner: the reference of a gateway or a wallet is ours.
 SYSTEMS = {'gateway', 'aggregator', 'wallet', 'airtel', 'vendor', 'telco', 'mno', 'bank', 'switch', 'issuer', 'acquirer', 'sender', 'originator', 'initiator', 'source', 'channel', 'network', 'operator', 'institution'}
 AROUND_EVENT = {'external', 'our', 'original', 'client', 'system', 'thirdparty', 'third', 'party', 'merchant', 'partner', 'operator', 'biller', 'psp'}
@@ -28,7 +32,11 @@ SOFT_AMOUNT = {'premium', 'deposit', 'repayment', 'installment', 'instalment', '
 LATER = {'due', 'expiry', 'birth', 'start', 'end', 'begin', 'valid', 'last', 'next', 'previous', 'original', 'order', 'created', 'updated', 'issue', 'issued', 'statement', 'delivery', 'travel', 'departure', 'arrival', 'reading', 'installation', 'registration', 'contract', 'policy',
          'period', 'from', 'to', 'until', 'month', 'year', 'invoice', 'bill'}
 NO_ID = {'type', 'plan', 'package', 'product', 'zone', 'area', 'region', 'city', 'district', 'status', 'email', 'address', 'description', 'note', 'language', 'service', 'category', 'version', 'mode', 'method', 'channel', 'country', 'currency', 'message', 'reason', 'name', 'term', 'year', 'month', 'class',
-         'grade', 'level', 'period', 'station', 'outlet', 'store', 'shop', 'till', 'kiosk', 'counter', 'depot', 'site', 'location', 'route', 'seat', 'pump', 'room', 'block', 'floor', 'section', 'ward', 'county', 'province', 'state', 'village', 'agent', 'operator', 'terminal', 'branch', 'item', 'quantity', 'count', 'unit', 'seq', 'sequence', 'position', 'index', 'action', 'command', 'source', 'destination', 'partner', 'biller', 'merchant', 'company', 'network'}
+         'grade', 'level', 'period', 'station', 'outlet', 'store', 'shop', 'till', 'kiosk', 'counter', 'depot', 'site', 'location', 'route', 'seat', 'pump', 'room', 'block', 'floor', 'section', 'ward', 'county', 'province', 'state', 'village', 'agent', 'operator', 'terminal', 'branch', 'item', 'quantity', 'count', 'unit', 'seq', 'sequence', 'position', 'index', 'action', 'command', 'source', 'destination', 'partner', 'biller', 'merchant', 'company', 'network',
+         'offer', 'trip', 'campaign', 'event', 'quote', 'token', 'session', 'otp', 'bouquet', 'bundle', 'national', 'passport', 'document', 'piece', 'gender', 'sex', 'relationship'}
+# A number with one of these in its name counts or measures something, and it is no money.
+COUNTS = set('''window timeout ttl page pages size offset count index sequence duration interval delay retry retries width height length weight latitude longitude lat lng lon percent percentage
+days day months month years year hours minutes seconds quantity qty units per position priority step level version round decimals precision'''.split())
 # Who calls the partner: us, with what it gave us for that.
 LOGIN = {'auth', 'authentication', 'authorization', 'credential', 'login', 'security', 'access'}
 CALLER = {'user', 'username', 'client', 'merchant', 'partner', 'application', 'app', 'agent', 'login', 'vendor', 'institution', 'company', 'service', 'name', 'id', 'key', 'code'}
@@ -70,6 +78,8 @@ def by_name(path):
         return '', False  # A text for somebody to read. What a message is known by is its number.
     if event and (ids or mine <= EVENT | AROUND_EVENT | SYSTEMS) and not mine & {'account', 'amount', 'type'} and not (event <= {'payment', 'operation'} and ids <= {'code'}):
         return 'reference', True  # A payment code is a product, or a number that the customer was given.
+    if 'reference' in mine and mine & MOVEMENT and not mine & {'customer', 'original', 'type', 'name'}:
+        return 'reference', True
     if 'amount' in mine or mine <= {'total', 'value', 'sum'} and around & {'amount', 'payment', 'transaction', 'price'}:
         return ('amount', not (mine | around) & OTHER_AMOUNT or not mine & OTHER_AMOUNT and not around & {'fee', 'tax', 'discount', 'balance'})
     if mine & {'customer', 'subscriber'} and mine & {'login', 'username'}:
@@ -79,7 +89,9 @@ def by_name(path):
     if mine & {'first', 'last', 'middle', 'surname'} and mine <= {'first', 'last', 'middle', 'surname', 'name', 'customer', 'client', 'subscriber', 'payer', 'account', 'holder', 'student'}:
         return 'part of a name', True
     if 'name' in mine and party(path) == 'is paid' and 'holder' not in mine and not mine & {'account', 'user', 'branch', 'product', 'service'}:
-        return 'biller name', bool((mine | around) & {'biller', 'merchant', 'payee', 'receiver', 'recipient'})
+        return 'biller name', bool((mine | around) & {'biller', 'merchant', 'payee'})  # Who receives money may be a person, whom only the customer can name.
+    if 'holder' in mine and ids and not mine & {'name', 'type'}:
+        return 'account', True
     if mine & {'name', 'holder'}:
         return ('customer name', True) if party(path) == 'pays' or 'holder' in mine or mine & {'full', 'account'} else ('customer name', False) if mine == {'name'} and not party(path) and not around - {'data', 'detail', 'request', 'payment', 'body', 'param', 'transaction', 'info', 'payload'} else ('', False)
     if {'index', 'number'} <= mine:
@@ -109,6 +121,10 @@ def by_name(path):
 def role(path, value=''):
     """(part, is it certain) of a field, from its name and from what its sample holds."""
     part, sure = by_name(tuple(path))
+    if isinstance(value, bool):
+        return '', False  # debtorAccountRelease: true is a switch, and no account.
+    if part == 'account' and isinstance(value, int) and 0 <= value < 100 and re.search(r'[^s]s$', local_name(str(path[-1]))):
+        return '', False  # "passengers": 2 is how many there are.
     if not sure and party(tuple(path)) == 'pays' and _leaf(tuple(path))[0] <= {'party', 'id', 'number', 'value', 'address'} and kind_of(value) == 'phone':
         return 'phone', True  # The one who pays is known by a phone number: payer.partyId.
     if part:
@@ -127,9 +143,10 @@ def role(path, value=''):
     return '', False
 
 
-def first_and_last(path, pool):
+def first_and_last(path, pool, beside=()):
     """The two fields that make up the name of the customer, when the other side has it in parts: (first, last), or None."""
-    if by_name(tuple(path)) != ('customer name', True):
+    found, sure = by_name(tuple(path))
+    if found != 'customer name' or not sure and (_leaf(tuple(path))[0] != {'name'} or any(part_of_name(one, beside) for one in beside)):
         return None
     parts = {name: _leaf(source)[0] for name, (source, _) in pool.items() if by_name(tuple(source))[0] == 'part of a name' and party(tuple(source)) != 'is paid'}
     first, last = [n for n, w in parts.items() if 'first' in w], [n for n, w in parts.items() if w & {'last', 'surname'}]
@@ -137,6 +154,38 @@ def first_and_last(path, pool):
         # In French the last name is just the name: nom beside prenom.
         last = [n for n, (source, _) in pool.items() if tuple(source[:-1]) == tuple(pool[first[0]][0][:-1]) and (_leaf(source)[0] == {'name'} or _leaf(source)[0] | {'first'} == parts[first[0]] | {'name'})]
     return (first[0], last[0]) if len(first) == len(last) == 1 and pool[first[0]][0][:-1] == pool[last[0]][0][:-1] else None
+
+
+def part_of_name(path, beside=()):
+    """first, last or '' for a field that holds a part of a person's name: surname, otherNames, prenom, and nom beside prenom.
+
+    beside: the paths of the other fields of the same message."""
+    def plain(one):
+        mine = _leaf(tuple(one))[0]
+        return 'last' if mine and mine <= {'last', 'family', 'name'} and mine & {'last', 'family'} else 'first' if mine and mine <= {'first', 'given', 'name'} and mine & {'first', 'given'} else ''
+    found, mine = plain(path), _leaf(tuple(path))[0]
+    if found or party(tuple(path)) == 'is paid':
+        return found if party(tuple(path)) != 'is paid' else ''
+    around = {plain(one) for one in beside if tuple(one[:-1]) == tuple(path[:-1])}
+    if mine in ({'other', 'name'}, {'middle', 'name'}) and 'first' not in around and 'last' in around:
+        return 'first'
+    return 'last' if mine == {'name'} and 'first' in around and 'last' not in around else ''
+
+
+def by_description(text):
+    """(part, is it certain) from what a document says about a field: "Number printed on the meter" is the account, whatever the field is called."""
+    text = re.sub(r'(?i)^\W*(?:the|a|an|your|our|this is|unique) +(?=\w+ )', lambda m: 'unique ' if 'unique' in m[0].lower() else '', english(str(text or '')).strip().lower())
+    text = re.split(r'[.,;:(]| (?:that|which|who|whose|where|when|if|used|as|e\.g|for example)\b', text)[0].strip()
+    if not text or re.match(r'(?:total )?number of \w+s\b|(?:type|kind|name of the (?:bank|partner|biller|product|package)|status|list|count|reason|description|version|format)\b', text):
+        return '', False
+    clause = re.match(r"((?:[\w'-]+ ?){1,5}?)(?=$| (?:of|for|on|in|at|to|from|by|with)\b)(?: (?:of|for|on|in|at|to|from|by|with) (?:(?:the|a|an|your|our|each|every) )?((?:[\w'-]+ ?){1,2}))?", text)
+    if not clause:
+        return '', False
+    for words_of_it in ((clause[1] + ' ' + (clause[2] or '')).strip(), clause[1].strip()):
+        part, sure = by_name((re.sub(r'\W+', '_', words_of_it),))
+        if part and sure:
+            return part, sure
+    return '', False
 
 
 def rank(path):
@@ -178,11 +227,14 @@ def could_be(part, path, value):
     if mine & NO_ID:
         return False
     if part == 'amount':
+        if mine & COUNTS:
+            return False
         return kind == 'number' and not isinstance(value, bool) or kind == 'digits' and 2 <= len(str(value).strip()) <= 8 and not mine & IDS
     if part == 'account':
         return kind in ('digits', 'id') or kind == 'text' and ' ' not in str(value).strip()
     if part == 'reference':
-        return kind in ('digits', 'id') and bool(mine & (IDS - {'code'}))
+        # An "ID number" is the one of a person, and a serial number the one of a thing.
+        return kind in ('digits', 'id') and bool(mine & (IDS - {'code', 'serial'})) and mine != {'id', 'number'}
     return False
 
 

@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 from lxml import etree
 
-from app.transformations import billing_terms, purpose
+from app.transformations import billing_terms, document_codes, matching, purpose, reply_outcome
 from app.transformations.document_parser import canonical
 from app.transformations.languages import english
 from app.transformations.structure import ALIASES, local_name, opposite
@@ -41,7 +41,13 @@ SECRET = re.compile(r'(?i)^(?:pass(?:word|wd)?|pwd|secret|.*token|api[-_]?key|ap
                     r'signature|pin|mpin|otp|cvv2?|authorization|credentials?|x-api-key)$')
 AUTH = re.compile(r'(?i)\b(?:bearer|basic auth\w*|oauth\w*|api[- ]key|x-api-key|authori[sz]ation|access token|client[- ]credentials|hmac|signature|signed)\b')
 CRYPTO = re.compile(r'(?i)\b(?:encrypt\w*|decrypt\w*|aes|rsa|pgp|tls|ssl certificate|mutual tls|mtls|cipher\w*|sha-?\d+|md5|hash\w*)\b')
-FIXED = re.compile(r'(?i)\b(?:fixed|constant|static|hard-?coded|always)(?: value)?\b\W{0,4}(?:to |as |is |=|:)?\s*["“\'`]?([A-Za-z0-9_.:-]{1,40})["”\'`]?')
+FIXED = re.compile(r'(?i)(?<![=\w-])(?P<word>(?:fixed|constant|static|hard-?coded|always)(?P<value_said> value)?|toujours|sempre|(?P<other>valeur (?:fixe|constante)|valor (?:fijo|fixo|constante)))\b'
+                   r'(?P<link>(?:\s*(?:=|:|-|,)\s*|\s+(?:to|as|is|be|of|equals?|sends?|sent|set to|pass|use|envoyer|égal à|enviar)\b){0,3})\s*'
+                   r'(?:(?P<quote>["“\'`‘])(?P<quoted>[^"”\'`’\n]{1,40})["”\'`’]|(?P<bare>[A-Za-z0-9_][A-Za-z0-9_.:/+-]{0,39}))')
+UNITS = re.compile(r'(?i)[\s-]*(?:digits?|char(?:acter)?s?|letters?|bytes?|numbers?|numeric|alphanumeric|places|positions?|decimals?|days?|hours?|minutes?|seconds?|months?|years?|%|percent|chiffres?|caract[èe]res?|d[íi]gitos?|times|or|to|-)\b')
+# "It is always set" says when a field comes, and not what is in it.
+NO_VALUE = set("""set present required needed necessary available sent returned provided populated included given filled mandatory unique empty blank null optional used valid visible enabled positive
+the a an in on at of for from by with and or not one per same new string number integer text value be is requis obligatoire présent obrigatório presente""".split())
 
 
 # ---------------------------------------------------------------- text, quotes and secrets
@@ -301,9 +307,6 @@ def described_concept(text):
     return found[0] if len(set(found)) == 1 else None
 
 
-DUE = re.compile(r'(?i)\b(?:amount|total|balance|sum|fees?)\b(?![^.;,]{0,25}\b(?:want|wish|like|choos|decid|prefer)\w*)[^.;,]{0,25}?\b(?:due|payable|outstanding|unpaid|owed|to (?:be )?(?:paid|pay|settled?|collected?))\b|'
-                 r'\b(?:due|payable|outstanding|unpaid) (?:amount|balance|total|sum|fees?)\b')
-
 
 @functools.lru_cache(maxsize=16384)
 def _concept(path):
@@ -323,24 +326,25 @@ def concept_of(path, description=None):
 def match(target, targets_described, pool, pool_described, flag=False):
     """The one source that is clearly the same field, or None. Never a guess. flag: the target is true or false, so its meaning says nothing: "transfer all" is no amount."""
     leaf, listed = _leaf(tuple(target)), in_list(target)
-    allowed = {n: p for n, p in pool.items() if in_list(p) == listed and not opposite(target, p)}
+    result = not listed and matching.is_result_code(tuple(target))  # Our "code" says how it went, and a product code does not.
+    allowed = {n: p for n, p in pool.items() if in_list(p) == listed and not opposite(target, p) and (not result or matching.speaks_of_outcome(tuple(p))) and not matching.of_the_payment(tuple(p), list(map(tuple, pool.values())))}
     same = [n for n, p in allowed.items() if _leaf(tuple(p)) == leaf]
     if len(same) == 1:
         return same[0]
     if len(same) > 1:
         return None
     alias = [n for n, p in allowed.items() if _leaf(tuple(p)) in ALIASES.get(leaf, ())]
-    if len(alias) == 1:
+    if len(alias) == 1 and not (_concept(tuple(target)) == 'our reference' and billing_terms.from_before(targets_described.get(path_name(target)))):
         return alias[0]
     if flag:
         return None
     wanted = concept_of(target, targets_described.get(path_name(target)))
-    if not wanted:
+    if not wanted or wanted == 'our reference' and billing_terms.from_before(targets_described.get(path_name(target))):
         return None
     hits = [n for n, p in allowed.items() if concept_of(p, pool_described.get(n)) == wanted]
     if not hits and wanted == 'amount due':
         # "amount: Amount to be paid" is what is due, because the document says so. An amount without such a description stays a question.
-        hits = [n for n, p in allowed.items() if concept_of(p) == 'amount' and DUE.search(str(pool_described.get(n) or ''))]
+        hits = [n for n, p in allowed.items() if concept_of(p) == 'amount' and billing_terms.DUE.search(str(pool_described.get(n) or ''))]
     # Two fields with the same meaning is unclear, so neither is chosen.
     return hits[0] if len(hits) == 1 else None
 
@@ -349,6 +353,29 @@ def candidates(target, pool, description=None):
     """Fields that could fill an unmapped target, named in its review question so people can pick quickly."""
     wanted = concept_of(target, description)
     return [n for n, p in pool.items() if wanted and concept_of(p) == wanted and in_list(p) == in_list(target) and not opposite(target, p)][:4]
+
+
+def fixed_in(description, row=None):
+    """The one value that a description gives a field: Always "02", Fixed value: AIRTEL. '' when it speaks of something else, or when the field cannot hold it."""
+    row = row or {}
+    for found in FIXED.finditer(description or ''):
+        word, bare = found['word'].lower(), (found['bare'] or '').rstrip('.:-/')
+        value = (found['quoted'] or '').strip() or bare
+        if not found['quoted']:
+            code = bool(re.search(r'\d|_', value)) or len(value) > 1 and value.isupper() or value.lower() in ('true', 'false')
+            ends = re.match(r'\s*(?:$|[.,;)\n])', description[found.end('bare') - len(found['bare']) + len(value):])
+            # "11 = Static QR" and "a fixed office" name a kind of thing. A value is announced: fixed value X, static: X.
+            announced = found['value_said'] or found['other'] or found['link'].strip() or word not in ('fixed', 'static', 'constant')
+            if not value or not announced or not code and (not ends or value.lower() in NO_VALUE):
+                continue
+            if re.fullmatch(r'\d+-[a-z]+', value) or value.isdigit() and UNITS.match(description[found.end('bare'):]):
+                continue  # Always 10 digits.
+        if row.get('type') == 'number' and not re.fullmatch(r'-?\d+(\.\d+)?', value) or row.get('type') == 'boolean' and value.lower() not in ('true', 'false'):
+            continue
+        if row.get('enum') and value not in map(str, row['enum']) or row.get('max_length') and len(value) > row['max_length']:
+            continue
+        return value
+    return ''
 
 
 def plan_side(target_payload, target_fmt, source_payload, source_fmt, target_rows=(), source_rows=()):
@@ -362,9 +389,9 @@ def plan_side(target_payload, target_fmt, source_payload, source_fmt, target_row
         rows.setdefault(row.get('path'), row)
     for name, path in targets.items():
         row = rows.get(name)
-        fixed = FIXED.search(row.get('description', '')) if row else None
+        fixed = fixed_in(row.get('description'), row) if row else ''
         if fixed:
-            mappings[name], constants[name] = '=' + fixed[1], row
+            mappings[name], constants[name] = '=' + fixed, row
             continue
         if target_fmt == 'ISO' and name in ('0', '3', '70') and re.fullmatch(r'\d{3,6}', str(target_payload.get(name) or '')):
             # The message type and the processing code are what makes it this message, so they are always the ones in the document.
@@ -407,16 +434,25 @@ def rules_of(mappings, rows):
     return rules, list(dict.fromkeys(optional))
 
 
-def result_code(item, success, failure, preset, document_lines):
-    own = [plain(line) for text in item.get('text') or [] for line in str(text).splitlines() if plain(line)]
+def result_code(item, success, failure, preset, document_lines, codes=()):
     """Our status from the partner's result code, with the line of the document that says so."""
-    from app.services.onboarding import status_condition
+    from app.services.onboarding import alone, fields_of, result_fields, status_condition
+    own = [plain(line) for text in item.get('text') or [] for line in str(text).splitlines() if plain(line)]
     status = preset.get('status') or {}
     if not status.get('field') or not success:
         return None
     wrap = lambda sample: SimpleNamespace(payload=sample['payload'], format=sample['format']) if sample else None
-    condition, _ = status_condition(wrap(success), wrap(failure), preset, set())
+    described = {row['path']: row for row in success.get('fields') or [] if row.get('path')}
+    made = document_codes.made_up(fields_of(success['payload'], success['format']), described.values(), success.get('built'))
+    condition, _ = status_condition(wrap(success), wrap(failure), preset, set(), made)
     if not condition:
+        # The sample has no value for it, but the document explains the codes.
+        for name in result_fields(alone(success['payload'], success['format'])):
+            told = document_codes.success(described.get(name) or {}, codes)
+            if told and not (preset['id'] in reply_outcome.ABOUT_THINGS and not re.search(r'(?i)succ|réuss|suces|\bok\b|valid|approv|accept', told[1])):
+                values, line = told
+                branch = {'field': name, 'operator': 'in' if len(values) > 1 else 'eq', 'value': values if len(values) > 1 else values[0], 'then': status['success']}
+                return {'target': status['field'], 'branches': [branch], 'else': status['failure'], 'evidence': quote(plain(line))}
         return None
     branch = condition['branches'][0]
     name, value = local_name(branch['field'].split('.')[-1]), re.escape(str(branch['value']))
@@ -456,6 +492,7 @@ def build(document, presets, learned=None):
     """The plan for a parsed document: {operations, skipped, review}. learned(item) gives what people said about it: {preset, purpose, sure} or None."""
     text = redact_text(document.get('text') or '')
     lines = list(dict.fromkeys(line for line in map(plain, text.splitlines()) if line))
+    codes = document_codes.rows_of(lines)
     plan = {'operations': [], 'skipped': [], 'review': []}
     review = lambda name, field, question, blocking=True: plan['review'].append({'operation': name, 'field': field, 'question': question, 'blocking': blocking})
     inside = {plain(line) for item in document['operations'] for t in item.get('text') or [] for line in redact_text(t).splitlines()}
@@ -533,7 +570,7 @@ def build(document, presets, learned=None):
             rows = response.get('fields') or []
             mappings, unmapped, _ = plan_side(*ours('response'), response['payload'], response['format'], source_rows=rows)
             conditions = []
-            condition = result_code(item, response, error, preset, lines)
+            condition = result_code(item, response, error, preset, lines, codes)
             status = (preset.get('status') or {}).get('field')
             if condition:
                 conditions.append(condition)

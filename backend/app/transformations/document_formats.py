@@ -1,0 +1,76 @@
+"""What a document says about how a value is written: an example in its description, the pattern of a date, cents, and the country code of a phone number."""
+import re
+
+_DATE = r'\d{2,4}[-/]\d{2}[-/]\d{2,4}(?:[ T]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?)?'
+EXAMPLE = re.compile(r'(?i)(?:\be\.?\s?g\b\.?|\bfor example|\bexamples?\b|\bsample\b(?! rate)|\bpar exemple|\bexemples?\b|\bpor exemplo|\bexemplos?\b|\bmfano\b)\s*(?:is|value|=|:|,|-)?\s*[:=]?\s*'
+                     rf'(?:["“\'`‘](?P<quoted>[^"”\'`’]{{1,80}})["”\'`’]|(?P<bare>{_DATE}|[^\s,;)"”]{{2,60}}))')
+PATTERN = re.compile(r"(?<![A-Za-z])(?P<a>[Yy]{4}|[Yy]{2}|[Dd]{2}|[Mm]{2,3})(?P<s>[-/. ]?)(?P<b>[Mm]{2,3}|[Dd]{2})(?P=s)(?P<c>[Yy]{4}|[Yy]{2}|[Dd]{2})"
+                     r"(?:(?P<gap> ?'?T'? ?| |)[Hh]{2}(?P<t>:?)[Mm]{2}(?P<sec>(?P=t)[Ss]{2})?(?P<ms>\.[Ss]{3})?)?(?P<zone>'?Z'?|XXX)?(?![A-Za-z])")
+CENTS = re.compile(r'(?i)(?<!not )(?<!never )(?<!than )\b(?:in|as|of|to)\s+(?:the\s+)?(?:cents?|kobo|pesewas?|ngwee|centimes?|centavos?|minor\s+(?:currency\s+)?units?|(?:smallest|lowest)\s+(?:currency\s+)?(?:units?|denomination)(?:\s+of\s+the\s+currency)?)\b|'
+                   r'\b(?:two|2)\s+implied\s+decimals?\b|\bmultipl\w+\s+by\s+100\b|\ben\s+centimes\b|\bem\s+c[êe]ntimos\b')
+INTERNATIONAL = re.compile(r'(?i)\binternational\s+format\b|\b(?:with|including|incl\.?|starting with|prefixed (?:with|by)|preceded by|avec|com)\s+(?:the\s+|l.|o\s+)?(?:country\s+code|indicatif|c[óo]digo do pa[íi]s)\b|\bE\.?\s?164\b|\bformat\s+international\b')
+
+
+def example(text, kind=''):
+    """The value that a description shows: e.g. 254712345678. '' when what follows is only words."""
+    for found in EXAMPLE.finditer(str(text or '')):
+        value = (found['quoted'] or found['bare'].rstrip('.,:')).strip()
+        if kind == 'number' and not re.fullmatch(r'-?\d+(?:\.\d+)?', value) or kind == 'boolean' and value.lower() not in ('true', 'false'):
+            continue
+        if found['quoted'] or re.search(r'\d|_|@', value) or len(value) > 1 and value.isupper():
+            return value
+    return ''
+
+
+def date_pattern(text):
+    """How a description says that a date is written: yyyyMMddHHmmss, dd/MM/yyyy, epoch milliseconds. '' when it does not say."""
+    text = str(text or '')
+    if re.search(r'(?i)\bepoch\b|\bunix\b|\bmilliseconds since\b', text):
+        return 'epoch milliseconds' if re.search(r'(?i)milli', text) else 'epoch seconds'
+    for found in PATTERN.finditer(text):
+        parts = [found[k] for k in 'abc']
+        if {p[0].lower() for p in parts} != {'y', 'm', 'd'}:
+            continue
+        written = found['s'].join('M' * len(p) if p[0].lower() == 'm' else p.lower() for p in parts)
+        if found['gap'] is not None and found['t'] is not None:
+            written += ("'T'" if 'T' in found['gap'] else ' ' if ' ' in found['gap'] else '') + f"HH{found['t']}mm" + (f"{found['t']}ss" if found['sec'] else '') + ('.SSS' if found['ms'] else '')
+        return written + ("'Z'" if found['zone'] and 'Z' in found['zone'] else 'XXX' if found['zone'] else '')
+    return ''
+
+
+def in_cents(text):
+    return bool(CENTS.search(str(text or '')))
+
+
+def with_country_code(text):
+    return bool(INTERNATIONAL.search(str(text or '')))
+
+
+def conversions_for(rows, described, unknown, ours):
+    """({partner field: conversion}, {partner field: why}, [the ones to look at]) for a request, where only the description says how a value is written.
+
+    rows: {partner field: mapping row}; described: {partner field: description}; unknown: the fields whose sample shows no value; ours: {our field: value}."""
+    from app.transformations import billing_terms, conversions, roles
+    from app.transformations.meaning import kind_of, read_date
+    formats, reasons, look = {}, {}, []
+    for name, row in rows.items():
+        text, source = described.get(name), str(row.get('source_field') or '')
+        if not text or name not in unknown or not source or source[0] == '=':
+            continue
+        why = f'The document says: “{text.strip().rstrip(".")[:120]}”'
+        pattern, value = date_pattern(text), ours.get(source)
+        path = tuple(source.split('.'))
+        if pattern and source.startswith('@now'):
+            row['source_field'], reasons[name] = f'@now:{pattern}', why
+        elif pattern and kind_of(value, path) == 'date':
+            before = conversions.pattern_of(value, path)
+            read = re.sub(r"'Z'$", 'XXX', before) if pattern.startswith('epoch') or pattern.endswith(('XXX', "'Z'")) else (read_date(value, True) or ('', before))[1]
+            if before != pattern:
+                formats[name], reasons[name] = f'date:{read}>{pattern}', why
+        elif in_cents(text) and 'amount' in ((billing_terms.concept(path) or ('',))[0], roles.role(path, value)[0]):
+            formats[name], reasons[name] = 'times:100', why
+            look.append(name)  # UGX and RWF have no cents, and there the partner may mean the amount as it is.
+        elif with_country_code(text) and (conversions.phone_style(value or '') or ('',))[0] in ('0', 'national'):
+            reasons[name] = why + ', and ours starts with 0'
+            look.append(name)
+    return formats, reasons, look

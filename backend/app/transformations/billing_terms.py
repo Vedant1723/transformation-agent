@@ -40,6 +40,20 @@ CENTS = {'cent', 'minor', 'subunit'}  # The same amount, written in another unit
 # What the fields of an ISO 8583 message mean, by their number.
 ISO = {'4': 'amount', '7': 'payment time', '12': 'payment time', '13': 'payment time', '37': 'our reference', '49': 'currency', '102': 'account'}
 
+# A description that makes an amount the one that is due.
+DUE = re.compile(r'(?i)\b(?:amount|total|balance|sum|fees?)\b(?![^.;,]{0,25}\b(?:want|wish|like|choos|decid|prefer)\w*)[^.;,]{0,25}?\b(?:due|payable|outstanding|unpaid|owed|to (?:be )?(?:paid|pay|settled?|collected?))\b|'
+                 r'\b(?:due|payable|outstanding|unpaid) (?:amount|balance|total|sum|fees?)\b')
+
+# The value of a request that the partner gave us before: "Returned by the lookup", "Our reference of the quotation". In its document "our" is the partner.
+_BEFORE = re.compile(r'(?i)\b(?:returned|received|obtained|given|provided|sent back)\b[^.]{0,40}\b(?:from|by|in|with|during|after)\b|\b(?:generated|issued|assigned) by (?!you\b|your\b|the (?:client|caller|merchant|sender|partner|third)\b)|\b\w+-generated\b|'
+                     r'\bour (?:\w+ ){0,3}(?:reference|id|number|code)\b|\bfrom the (?:previous|earlier|look-?up|validation|enquiry|inquiry|quot\w+|preview|check|first)\b')
+_OURS = re.compile(r'(?i)\b(?:your|yours|by you|unique|client|caller|merchant|third party)\b')
+
+
+def from_before(text):
+    """Does a description say that the partner gave us this value in an earlier answer? Then it is no reference of ours."""
+    return bool(_BEFORE.search(str(text or ''))) and not _OURS.search(str(text or ''))
+
 
 def _find(*parts):
     found = frozenset(w for p in parts for w in words(local_name(p)))

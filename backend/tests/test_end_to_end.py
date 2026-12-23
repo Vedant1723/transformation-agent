@@ -209,7 +209,7 @@ def test_partner_document_to_tested_transformations(client, name):
 
 
 def test_building_from_the_document_plan_renders(client):
-    """The plan is followed: unmapped fields stay unmapped, and what it fixes still renders and reports failures."""
+    """What the plan is sure of is followed. What it leaves open is matched as in any sample, and everything renders and reports failures."""
     import base64
     path = Path(__file__).resolve().parents[2] / 'sample-data' / 'partner-documents' / 'demo-power.pdf'
     document = post(client, 'documents', {'filename': 'demo-power.pdf', 'content': base64.b64encode(path.read_bytes()).decode()})
@@ -220,5 +220,5 @@ def test_building_from_the_document_plan_renders(client):
         for side in ('request', 'response'):
             plan = item['plan'][side + '_plan']
             rows = {r['target_field']: r['source_field'] for r in data[side]['result']['mappings']}
-            assert all(rows[t] == '' for t in plan['unmapped'] if t in rows)
+            assert all(rows[target] == source for target, source in plan['mappings'].items() if target in rows)
             assert data[side]['tests'] and all(t['ok'] for t in data[side]['tests']), [(t['name'], t['result']['error']) for t in data[side]['tests']]
