@@ -339,6 +339,13 @@ def glossary(db):
     return (row.value.get('glossary') or []) if row else []
 
 
+def forget(db, opco, tenant, flow):
+    """A template that is not there any more. Says whether it was known until now."""
+    gone = db.execute(delete(Item).where(Item.knowledge_type == TEMPLATE, Item.key == f'{opco}/{tenant}/{flow}'[:500]), execution_options={'synchronize_session': False}).rowcount
+    db.commit()
+    return bool(gone)
+
+
 def common(db):
     """{direction: {field of ours: how many live templates use it}}, of those that many use."""
     row = db.scalar(_model_row(db))

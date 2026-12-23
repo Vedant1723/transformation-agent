@@ -18,7 +18,7 @@ from app.knowledge.models import KnowledgeType
 from app.knowledge.postgres_repository import PostgresKnowledgeRepository
 from app.knowledge.service import KnowledgeService
 from app.schemas.transformations import TransformationChatRequest
-from app.services import live_templates, naming, presets, template_review, transformations
+from app.services import live_index, live_templates, naming, presets, samples, template_review, transformations
 from app.transformations import contracts, conversions, matching, roles, template_words
 from app.transformations.meaning import kind_of, words
 from app.transformations.template_corrections import correct_bare_references
@@ -56,23 +56,30 @@ def _editor(part, given=None):
 
 # ------------------------------------------------------------------ the table
 
-def run(part):
-    """What the template writes for its sample. A missing sample is made first, and stays with the part."""
+def run(part, opco=''):
+    """What the template writes for its sample. A missing sample is made first, with values as they are in that country, and stays with the part."""
+    if not part.source.strip():
+        try:
+            body, headers, properties = samples.made(part.template, part.direction, part.source_format, opco)
+            filled, test = run(part.model_copy(update={'source': body, 'headers': {**headers, **part.headers}, 'properties': {**properties, **part.properties}, 'made': True}))
+            if test['status'] != 'failed':
+                return filled, {**test, 'note': '' if test['status'] == 'passed' else test['note']}
+        except (ValueError, etree.XMLSyntaxError):
+            pass  # Below it is said why.
     side = part.direction.lower()
     source = sculpt.wrap(part.source, part.headers, part.properties, part.source_format) if side == 'request' and part.source.strip() else part.source
     found = sculpt.test_side({'side': side, 'template': part.template, 'source': source, 'expected': '', 'sourceFormat': part.source_format, 'targetFormat': part.target_format, 'type': sculpt.kind_of(part.source_format, part.target_format)})
-    made = not part.source.strip() and bool(found['input'])
-    if made:
+    if not part.source.strip() and found['input']:
         body, headers, properties = sculpt.unwrap(found['input']) if side == 'request' else (found['input'], {}, {})
-        part = part.model_copy(update={'source': body, 'headers': headers, 'properties': properties})
-    return part, {'status': found['status'], 'error': found['error'], 'output': found['output'], 'note': '' if found['status'] == 'passed' else found['note'], 'made': made}
+        part = part.model_copy(update={'source': body, 'headers': headers, 'properties': properties, 'made': True})
+    return part, {'status': found['status'], 'error': found['error'], 'output': found['output'], 'note': '' if found['status'] == 'passed' else found['note'], 'made': bool(part.made)}
 
 
-def view(part, said=(), outlined=None):
-    """The part as the page shows it."""
+def view(part, said=(), opco=''):
+    """The part as the page shows it. opco: whose values a sample gets that has to be made up."""
     # $body.x without braces is printed as text by FreeMarker, so it is completed, and the page says so.
     whole, completed = correct_bare_references(part.template)
-    part, test = run(part.model_copy(update={'template': whole}))
+    part, test = run(part.model_copy(update={'template': whole}), opco)
     given, wanted = _given(part), _named(part.target, part.target_format)
     try:
         written = {name: text for name, (_, text) in fields_in(test['output'], part.target_format)[1].items()} if test['output'].strip() else {}
@@ -97,6 +104,8 @@ def view(part, said=(), outlined=None):
         row['sample'] = _short(wanted.get(name))
         row['same'] = _same(written.get(name), wanted.get(name)) if part.direction == 'REQUEST' else None
         row['input'] = _short(given.get(row['source_field']))
+        if (row.get('format') or '').startswith('date:'):
+            row['format_label'] = conversions.label(row['format'], given.get(row['source_field']))
         if row.get('rule'):
             row['rule_text'] = matching.in_words(row['rule'])
         note = part.notes.get(name)
@@ -364,14 +373,14 @@ def _side(direction, ours, partner, request, user, db):
     return part, {'added': added, 'live_template': data.get('live_template'), 'learned': data['learned_match'], 'warnings': [w for w in data['warnings'] if 'no source mapping' not in w]}
 
 
-def opened(found):
+def opened(found, opco=''):
     """A pasted template or a whole Sculpt record, ready to work on."""
     from app.schemas.workbench import Part
     if found['kind'] == 'template':
         part = Part(**{k: found[k] for k in ('direction', 'source_format', 'target_format', 'template')})
-        return {'kind': 'opened', 'sides': {part.direction.lower(): view(part)}, 'name': '', 'url': '', 'method': '', 'headers': {}}
+        return {'kind': 'opened', 'sides': {part.direction.lower(): view(part, opco=opco)}, 'name': '', 'url': '', 'method': '', 'headers': {}}
     record = found['record']
-    return {'kind': 'opened', 'sides': of_record(record), 'name': str(record.get('flowName') or ''), 'url': str(record.get('url') or ''), 'method': str(record.get('httpMethod') or ''), 'headers': {}}
+    return {'kind': 'opened', 'sides': of_record(record, opco), 'name': str(record.get('flowName') or ''), 'url': str(record.get('url') or ''), 'method': str(record.get('httpMethod') or ''), 'headers': {}}
 
 
 def _parts(record):
@@ -386,9 +395,9 @@ def _parts(record):
     return found
 
 
-def of_record(record):
+def of_record(record, opco=''):
     """Both sides of a Sculpt template record, each as a table with its live output."""
-    return together({side: lambda part=part: view(part) for side, part in _parts(record).items()})
+    return together({side: lambda part=part: view(part, opco=opco or str(record.get('tenantId') or '')) for side, part in _parts(record).items()})
 
 
 def remember_record(record, user, db):
@@ -396,12 +405,28 @@ def remember_record(record, user, db):
         remember(part, user, db)
 
 
+def _gone(db, opco, flow, tenant):
+    """A template that is known from the last reading and cannot be read by its name: is it missing in the list of the country as well?"""
+    if not any((live.opco, live.tenant, live.flow) == (opco, tenant, flow) for live in live_index.entries(db)):
+        return False
+    try:
+        listed = service.search_templates(opco, flow, size=100)
+    except HTTPException:
+        return False
+    return listed['last'] and not any(item['flowName'] == flow and (item['tenantId'] or opco) == tenant for item in listed['items'])
+
+
 @traced('app.services.template_work.open_live', level=20)
 def open_live(opco, flow, tenant='', db=None):
     """A live template by name: its record, both sides ready to work on, and what is worth a look in them."""
     params = {'id': flow, **({'tenantId': tenant} if tenant else {})}
-    record = service.fetch('template', opco, params)
-    sides = of_record(record)
+    try:
+        record = service.fetch('template', opco, params)
+    except HTTPException as exc:
+        if exc.status_code == 404 and db is not None and _gone(db, opco, flow, tenant or opco) and live_templates.forget(db, opco, tenant or opco, flow):
+            raise HTTPException(404, f'{exc.detail} It was deleted since the live templates were last read.') from None
+        raise
+    sides = of_record(record, opco)
     return {'kind': 'live', 'opco': opco, 'params': {**params, 'tenantId': str(record.get('tenantId') or tenant or opco)}, 'record': records.hide(record), 'sides': sides, 'found': _worth(record, sides, db), **_family(record, flow, opco, db),
             'name': str(record.get('flowName') or flow), 'url': str(record.get('url') or ''), 'method': str(record.get('httpMethod') or '')}
 
@@ -449,7 +474,8 @@ def _body(request, live=None):
         if live is not None:
             template, sample, ideal, kind = sculpt.SIDES[side]
             same = _parts(live).get(side)
-            if same and same.source == part.source and same.headers == part.headers and same.properties == part.properties or not str(live.get(sample) or '').strip():
+            made = part.made if part.made is not None else not (same and same.source.strip())
+            if made or same and same.source == part.source and same.headers == part.headers and same.properties == part.properties:
                 fields.pop(sample)  # A sample that was only made up for the page is not saved, and one that did not change stays as it is.
             if not part.target or same and same.target == part.target:
                 fields.pop(ideal)
@@ -496,19 +522,19 @@ def as_live(template, live):
 
 def lines(before, after, around=2):
     """The changed lines of a text with a little of what is around them: [{'kind': '+', '-', ' ' or '…', 'text'}]."""
-    found = []
-    for tag, a, b, c, d in difflib.SequenceMatcher(None, before.splitlines(), after.splitlines(), autojunk=False).get_opcodes():
+    old, new, found = before.splitlines(), after.splitlines(), []
+    steps = difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
+    for at, (tag, a, b, c, d) in enumerate(steps):
         if tag == 'equal':
-            same = before.splitlines()[a:b]
-            first, last = (same[:around] if found else []), same[-around:]
+            same = old[a:b]
+            # What follows a change, and what leads to the next one.
+            first, last = same[:around] if at else [], same[-around:] if at < len(steps) - 1 else []
             if len(same) > len(first) + len(last):
                 found += [(' ', t) for t in first] + [('…', '')] + [(' ', t) for t in last]
             else:
                 found += [(' ', t) for t in same]
         else:
-            found += [('-', t) for t in before.splitlines()[a:b]] + [('+', t) for t in after.splitlines()[c:d]]
-    while found and found[-1][0] == ' ' and sum(kind == ' ' for kind, _ in found[-around - 1:]) > around:
-        found.pop()
+            found += [('-', t) for t in old[a:b]] + [('+', t) for t in new[c:d]]
     return [{'kind': kind, 'text': text[:400]} for kind, text in found[:400]]
 
 
@@ -531,7 +557,7 @@ def build(request, user, db):
         found = recognise(request.text)
         known = {**known, **{k: v for k, v in found.items() if v}}
         if found['kind'] in ('template', 'record'):
-            return opened(found)
+            return opened(found, request.country)
         if found['kind'] not in ('samples', 'curl'):
             return found
         if found.get('ours') and not request.ours:

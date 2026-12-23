@@ -101,8 +101,31 @@ def save(api, place, status=200, **changes):
 def test_where_the_partner_is_live_is_known_without_a_call(api):
     calls = []
     api.org.server.trouble = lambda *call: calls.append(call)
-    assert api('workbench/replicate', **FLOW) == {'there': [], 'near': ['UG'], 'places': []}
+    assert api('workbench/replicate', **FLOW) == {'there': [], 'near': ['UG'], 'places': [], 'what': 'Process transaction', 'along': [{'flow': 'moringa-energy-ke-LookupDetails', 'tenant': 'KE', 'name': 'Customer details'}]}
+    # Two templates for the same API are told apart by their names.
+    several = api('workbench/replicate', opco='KE', params={'id': 'dune-gas-ke-ProcessTxn'})
+    assert several['what'] and len({one['name'] for one in several['along']}) == len(several['along']) and all(one['flow'] != 'dune-gas-ke-ProcessTxn' for one in several['along'])
     assert api('workbench/replicate', opco='KE', params={'id': 'okra-water-ke-ProcessTxn'})['there'] == ['UG'] and not calls
+
+
+def test_a_template_that_was_deleted_does_not_hide_the_address_that_another_one_has(api):
+    from app.biller_ai import learning
+    gone = {'flowName': 'moringa-energy-ug-Aaa', 'tenantId': 'UG', 'url': 'https://old.example/x', 'requestTemplate': '{"a": 1}', 'requestTransformationType': 'JSONTOJSON'}
+    learning.learn_saved(api.learn.db, 'UG', gone)
+    # It is known and comes first, and Sculpt does not have it any more.
+    uganda = api('workbench/replicate', **FLOW, to=[{'opco': 'UG'}])['places'][0]
+    assert uganda['url'] == 'https://uganda.moringa-energy.example/v1/payments' and uganda['comes']['flow'] == 'moringa-energy-ug-LookupDetails'
+    # Someone who opens it is told, and it is not found again.
+    find = lambda: [i['id'] for i in api('biller-ai/find', query='moringa aaa', kind='template')['items']]
+    assert find() == ['moringa-energy-ug-Aaa']
+    server = api.org.server
+    server.countries['UG'].templates[gone['flowName']] = gone
+    server.trouble = lambda code, path, query: 404 if path == '/templates' else None
+    assert 'deleted' not in api('workbench/live', 404, opco='UG', flow='moringa-energy-ug-Aaa')['detail'] and find() == ['moringa-energy-ug-Aaa']  # The list still has it.
+    server.trouble = None
+    del server.countries['UG'].templates[gone['flowName']]
+    assert 'was deleted since' in api('workbench/live', 404, opco='UG', flow='moringa-energy-ug-Aaa')['detail'] and find() == []
+    assert 'deleted' not in api('workbench/live', 404, opco='UG', flow='moringa-energy-ug-Aaa')['detail']
 
 
 def test_a_draft_for_each_country(api):

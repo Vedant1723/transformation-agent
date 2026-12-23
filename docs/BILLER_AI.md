@@ -49,10 +49,32 @@ tests. It is not a language model, and nothing is sent to an outside AI service.
 2. A person confirms the draft.
 3. The record is read again. If it changed in the meantime, the change is refused.
 4. The change is sent, the record is read back, and any value that was not saved is reported.
-5. The change is kept in the history, without passwords.
+5. The change is kept in the history with who made it, and with the whole record as it was before, without passwords.
 
 Passwords and tokens inside a record are shown as dots and put back from the live record when it is saved. A copy gets them from the record that it
 was made of (`source`, `keys` in `/biller-ai/apply`), so they never travel through the page.
+
+### Going back
+
+`POST /changes` with `{"kind": "template", "opco": "KE", "id": "acme-ke-ProcessTxn"}` lists every change of one record that was saved from here, whoever made
+it. For a template, `lines` has the lines that changed. `POST /back` with the `id` of a change answers the record as it was before that change. What the
+organisation's systems keep themselves (IDs, versions, dates) is as it is now. Nothing is sent: the page shows it as a change, and a person saves it as any
+other, so the five steps above hold for it too, and going back can be undone in the same way. Changes that were saved before version 4 of the API, or outside
+Biller AI, cannot be put back.
+
+## The control room
+
+`GET /room` answers every partner in every country at a glance, from what was learned and saved, without a call to the organisation.
+
+| | |
+|---|---|
+| `apis` | The APIs that the live templates are for, in the order of a payment. `Other` is what no name says |
+| `countries` | For each: how many templates and partners, and how many templates have a mistake |
+| `rows` | A partner, and for each country one character per API: `1` live, `2` live and worth a look, `0` switched off, `-` not there. Those in most countries come first |
+| `nameless` | Templates whose name does not say whose they are |
+| `changes` | What was changed last from here, and by whom |
+
+Whose a template is, and what it is for, comes from its name (`app/services/live_index.py`).
 
 ## New records
 
@@ -136,7 +158,8 @@ and what it writes for the sample. All paths are under `/transformation-agent/ap
   make sure that the change did what was asked.
 - **What cannot be shown as a table** (macros of its own, plain text) opens as code, with its output beside it.
 - **The output is real.** Each side is rendered with the sample in the template (`requestInput`, `responsePayload`). Without one, a sample is made
-  from the fields that the template reads. It is only shown, never saved.
+  from the fields that the template reads, with what they would hold in that country: a phone number, its currency, the date of today. It is only shown:
+  a live template does not get it with a change (`made` says so). A sample that a person writes is saved.
 - **A template is named by country and flow name.** The tenant is the country unless another one is given.
 - **`$body.x` without braces** is shown completed, but saved as it is, unless `complete` is set.
 
@@ -160,7 +183,8 @@ would stop working is not offered. Nothing is saved until a person saves it.
 ### The same template in other countries
 
 `/replicate` with `{"opco": "KE", "params": {"id": "acme-ke-ProcessTxn"}, "to": [{"opco": "UG"}, {"opco": "RW"}]}` prepares the template for each
-country. Without `to` it only says where the template (`there`) and the partner (`near`) are live already, without a call.
+country. Without `to` it only says where the template (`there`) and the partner (`near`) are live already, and which other templates the partner has in
+the same country (`along`), without a call. The page can send those along, each with a call of its own.
 
 What belongs to the country is changed: the currency, the dialling code, the country in every way of writing it, currency and country numbers, the time
 zone, the name of the flow and the tenant. Only texts of the output are touched, never the names of fields or the code, and `changed` lists each change.
@@ -228,6 +252,7 @@ whether a template changed. Not kept, and never logged in any `LOG_PAYLOADS` mod
 
 A template that is saved to Sculpt from here is learned from at once. So is one that somebody opens, or that a search finds in Sculpt, when it is new or
 another one than before. It was read for that person anyway, so this makes no call of its own, and nobody waits for it: it happens in the background.
+A template that somebody opens and that Sculpt neither has nor lists any more is forgotten, so it is not found again.
 
 The model is built again three minutes after the last such change, or after half an hour when people never stop. One instance does it. It takes a few
 seconds for 5000 templates, because the names that many of them share are learned from once.
@@ -273,9 +298,10 @@ Measured with 5768 live templates, two instances and PostgreSQL, all on one comp
 
 | | Alone | While both instances read and learn everything again |
 |---|---|---|
-| Finding a template or a partner | 14 ms | 50 ms |
-| Opening a template | 80 ms, and the time Sculpt takes for one template | 285 ms |
-| Everything that is worth a look | 80 ms | 275 ms |
+| Finding a template or a partner | 17 ms | 35 ms |
+| Opening a template | 80 ms, and the time Sculpt takes for one template | 120 ms |
+| Everything that is worth a look | 65 ms | 110 ms |
+| The control room | 65 ms | 120 ms |
 | Reading and learning all of them | about two minutes, in the background | |
 | Building the model again | about six seconds, in the background | |
 
@@ -288,8 +314,8 @@ All under `/transformation-agent/api/v2/biller-ai`:
 
 | | |
 |---|---|
-| Find and read | `GET /status`, `POST /find`, `POST /billers`, `POST /partner`, `POST /choices`, `POST /ask`, `POST /read`, `POST /templates` |
-| Change | `POST /new`, `POST /draft`, `POST /apply`, `GET /history` |
+| Find and read | `GET /status`, `GET /room`, `POST /find`, `POST /billers`, `POST /partner`, `POST /choices`, `POST /ask`, `POST /read`, `POST /templates` |
+| Change | `POST /new`, `POST /draft`, `POST /apply`, `GET /history`, `POST /changes`, `POST /back` |
 | Learn | `GET /learning`, `POST /learning`, `POST /learning/stop`, `GET /knowledge`, `POST /knowledge/try`, `POST /review` |
 | For older versions of the UI | `POST /template-test`, `POST /template-open` |
 

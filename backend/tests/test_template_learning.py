@@ -704,6 +704,36 @@ def test_opening_and_finding_teach_in_the_background_while_the_service_runs(lear
             learning._heard.get_nowait()
 
 
+def test_a_template_that_is_saved_and_heard_of_at_the_same_moment_is_one(learn, monkeypatch):
+    from app.database.session import SessionLocal
+    from app.services import live_index
+    together = threading.Barrier(6)
+    def save():
+        with SessionLocal() as db:
+            together.wait()
+            learning.learn_saved(db, 'KE', MINE)
+    threads = [threading.Thread(target=save) for _ in range(6)]
+    [thread.start() for thread in threads]
+    [thread.join() for thread in threads]
+    assert len(rows(learn.db, live_templates.TEMPLATE)) == 1 == len(live_index.entries(learn.db))
+    # Another instance reads the country while someone saves a template here. It is shown once, and kept once when the reading ends.
+    record = next(record for country, record, _ in org_templates.templates() if country == 'KE' and record.get('requestTemplate'))
+    learn(opcos=['KE'])
+    everything = len(rows(learn.db, live_templates.TEMPLATE))
+    reading = learning.fingerprint
+    def slowly(row):
+        if row['flowName'] == record['flowName']:
+            monkeypatch.setattr(learning, 'fingerprint', reading)
+            with SessionLocal() as db:
+                db.add(Item(**live_templates.EVERYONE, knowledge_type=live_templates.TEMPLATE, key=f"KE/KE/{record['flowName']}", source='sculpt', value={'sides': []}, metadata_json={'country': 'KE', 'tenant': 'KE', 'flow': record['flowName'], 'why': '', 'found': []}))
+                db.commit()
+                assert len(rows(db, live_templates.TEMPLATE)) == everything + 1 and len(live_index.entries(db)) == everything
+        return reading(row)
+    monkeypatch.setattr(learning, 'fingerprint', slowly)
+    learn(opcos=['KE'], again=True)
+    assert len(rows(learn.db, live_templates.TEMPLATE)) == everything == len(live_index.entries(learn.db))
+
+
 def test_the_model_follows_once_things_have_settled(learn, monkeypatch):
     monkeypatch.setattr(learning, 'begin', learning.work)
     old = lambda kind, **ago: (learn.db.execute(update(Item).where(Item.knowledge_type == kind).values(updated_at=learning._now() - timedelta(**ago))), learn.db.commit())

@@ -182,8 +182,9 @@ def test_a_failing_memory_never_fails_a_save(api, monkeypatch):
 
 
 def test_the_changed_lines_of_a_text():
-    before, after = '\n'.join('abcdefghij'), '\n'.join('abcdeXghij')
-    assert [(line['kind'], line['text']) for line in template_work.lines(before, after)] == [('…', ''), (' ', 'd'), (' ', 'e'), ('-', 'f'), ('+', 'X'), (' ', 'g'), (' ', 'h')]
+    seen = lambda before, after: ' '.join(line['kind'].strip() + line['text'] for line in template_work.lines('\n'.join(before), '\n'.join(after)))
+    assert seen('abcdefghij', 'abcdeXghij') == '… d e -f +X g h …' and seen('abcdefghij', 'Xbcdefghij') == '-a +X b c …' and seen('abcdefghij', 'abcdefghiX') == '… h i -j +X'
+    assert seen('abcdefghijklm', 'aXcdefghijkYm') == 'a -b +X c d … j k -l +Y m' and seen('abcde', 'aXcYe') == 'a -b +X c -d +Y e' and seen('abc', 'aXc') == 'a -b +X c'
 
 
 def test_bare_references_are_completed(monkeypatch):

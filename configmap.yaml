@@ -43,8 +43,8 @@ data:
   # New routes listen on this path followed by their ID.
   ESB_ROUTE_PREFIX: "/arch/web"
   ESB_SERVICE_ID: "integration_controlroom_web"
-  # Read-only until reads work on UAT. Set to "true" to allow confirmed changes.
-  ESB_ALLOW_WRITES: "false"
+  # "true": what a person confirms is saved. "false": everything can be read and tried, and nothing is saved.
+  ESB_ALLOW_WRITES: "true"
   # The live templates of every country are read again this often, to learn from them. "0": only when a person starts it.
   TEMPLATE_LEARNING_EVERY_HOURS: "24"
   FEEDBACK_AUTO_TRAIN: "false"

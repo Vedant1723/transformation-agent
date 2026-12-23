@@ -6,6 +6,7 @@ import re
 import threading
 import weakref
 from collections import Counter
+from datetime import timedelta
 from typing import NamedTuple
 
 from sqlalchemy import func, select
@@ -31,11 +32,12 @@ class Live(NamedTuple):
     partner: str  # okra-water
     called: str  # Okra Water
     api: str  # ProcessTxn, or what the name says that it does
+    found: list | None  # What is worth a look in it. None: it was read by a version that did not look.
 
 
 class _State:
     def __init__(self):
-        self.mark, self.rows, self.words, self.lock = None, {}, {}, threading.Lock()
+        self.mark, self.rows, self.lives, self.words, self.lock = None, {}, [], {}, threading.Lock()
 
 
 _kept = weakref.WeakKeyDictionary()
@@ -68,7 +70,7 @@ def _live(meta, presets, words):
     if api is None:
         api = words[' '.join(does).lower()] = suggest(' '.join(does), presets) or ' '.join(does)
     return Live(opco, str(meta.get('tenant') or opco), flow, meta.get('why') == 'Disabled in Sculpt', flow.lower(), frozenset(re.split(r'[^a-z0-9]+', flow.lower())) | {p.lower() for p in pieces(flow)},
-                '-'.join(w.lower() for w in own), ' '.join(w if w != w.lower() else w.capitalize() for w in own), api)
+                '-'.join(w.lower() for w in own), ' '.join(w if w != w.lower() else w.capitalize() for w in own), api, meta.get('found'))
 
 
 def entries(db):
@@ -79,19 +81,21 @@ def entries(db):
         state = _kept.setdefault(engine, _State())
     mark = tuple(db.execute(select(func.count(Item.id), func.max(Item.updated_at)).where(Item.knowledge_type == TEMPLATE)).one())
     if state.mark == mark:
-        return list(state.rows.values())
+        return list(state.lives)
     with state.lock:
         if state.mark != mark:
             presets, ask = built_in(), select(Item.id, Item.metadata_json).where(Item.knowledge_type == TEMPLATE)
             read = lambda rows: {ident: _live(meta, presets, state.words) for ident, meta in rows}
             rows = {}
             if state.mark and state.mark[1] and mark[0]:
-                # Most of the time one template was saved.
-                rows = {**state.rows, **read(db.execute(ask.where(Item.updated_at >= state.mark[1])))}
+                # Most of the time one template was saved. A little more is read, because the clocks of two instances differ.
+                rows = {**state.rows, **read(db.execute(ask.where(Item.updated_at >= state.mark[1] - timedelta(seconds=5))))}
             if len(rows) != mark[0]:
                 rows = read(db.execute(ask))
-            state.rows, state.mark = rows, mark
-    return list(state.rows.values())
+            # A template that was read twice at the same moment is one template.
+            state.rows, state.lives = rows, list({(live.opco, live.tenant, live.flow): live for _, live in sorted(rows.items(), key=lambda row: row[0])}.values())
+            state.mark = mark
+    return list(state.lives)
 
 
 def partners(db):
@@ -101,6 +105,12 @@ def partners(db):
         if live.partner:
             found.setdefault(live.partner, []).append(live)
     return found
+
+
+def size(db, opco=''):
+    """How much is known: {'templates', 'partners', 'countries'}, of one country or of all."""
+    lives = [live for live in entries(db) if not opco or live.opco == opco]
+    return {'templates': len(lives), 'partners': len({live.partner for live in lives if live.partner}), 'countries': len({live.opco for live in lives})}
 
 
 def called(lives):

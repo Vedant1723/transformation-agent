@@ -16,7 +16,7 @@ from fastapi import HTTPException
 from app.biller_ai import countries, records, sculpt, service
 from app.core import activity
 from app.core.observability import exception_event, traced
-from app.services import country_words, live_index, template_work
+from app.services import country_words, live_index, presets, template_work
 
 
 def renamed(flow, one, two):
@@ -35,7 +35,7 @@ def renamed(flow, one, two):
 
 
 def known(flow, opco, db):
-    """What is known without asking anyone: ({country: this template there}, {country: another template of the partner there})."""
+    """What is known without asking anyone: ({country: this template there}, {country: [the partner's other templates there]})."""
     partner, lives = live_index.of(flow, opco), live_index.entries(db)
     me = next((live for live in lives if live.opco == opco and live.flow == flow), None)
     same, others = {}, {}
@@ -47,7 +47,7 @@ def known(flow, opco, db):
         elif me and live.api == me.api:
             same.setdefault(live.opco, live)
         else:
-            others.setdefault(live.opco, live)
+            others.setdefault(live.opco, []).append(live)
     return same, others
 
 
@@ -58,6 +58,18 @@ def family(flow, opco, db):
     lives = live_index.partners(db).get(partner, [])
     return {'also': [{'opco': live.opco, 'flow': live.flow, 'tenant': live.tenant} for _, live in sorted(same.items(), key=lambda pair: countries.name(pair[0]))],
             'partner': {'id': partner, 'name': live_index.called(lives), 'templates': len(lives)} if len(lives) > 1 else None}
+
+
+def along(flow, opco, db):
+    """What this template is for, and the partner's other templates in the same country. A partner that is new somewhere mostly needs all of them."""
+    apis = presets.built_in()
+    lives = [live for live in live_index.partners(db).get(live_index.of(flow, opco), []) if live.opco == opco]
+    count = Counter(live.api for live in lives)
+    # Two for the same API are told apart by their own names.
+    called = lambda live: apis[live.api]['name'] if live.api in apis and count[live.api] == 1 else live.flow
+    order = list(apis)
+    others = sorted((live for live in lives if live.flow != flow and not live.off), key=lambda live: (order.index(live.api) if live.api in order else 99, live.flow))
+    return {'what': next((called(live) for live in lives if live.flow == flow), flow), 'along': [{'flow': live.flow, 'tenant': live.tenant, 'name': called(live)} for live in others[:12]]}
 
 
 def _address(url, near, one, two):
@@ -111,6 +123,18 @@ def _works(before, after, texts):
     return ''
 
 
+def _sibling(lives):
+    """(another template of the partner in that country, its record). It says where the partner is and with which key. One that was deleted since it was read does not end the search."""
+    for live in lives[:3]:
+        try:
+            record = service.fetch('template', live.opco, {'id': live.flow, 'tenantId': live.tenant})
+        except HTTPException:
+            continue  # Only a help. Without any, the address of the first country is used.
+        if urlsplit(str(record.get('url') or '')).netloc:
+            return live, record
+    return None, None
+
+
 def _place(to, source, one, same, others):
     """The template as it would be in one country."""
     from app.services.template_work import lines
@@ -138,12 +162,7 @@ def _place(to, source, one, same, others):
             draft = service.draft_update('template', two, params, records.hide(body))
             found['comes'] = {'url': 'live', 'headers': []}
         else:
-            near = None
-            if two in others:
-                try:
-                    near = service.fetch('template', two, {'id': others[two].flow, 'tenantId': others[two].tenant})
-                except HTTPException:
-                    near = None  # Only a help. Without it, the address of this country is used.
+            sibling, near = _sibling(others.get(two, []))
             url, how = _address(str(source.get('url') or ''), near, one, two)
             headers, taken = _headers(source.get('headers') if isinstance(source.get('headers'), dict) else {}, near, one, two)
             body = {**records.unmanaged(source), **texts, 'flowName': flow, 'tenantId': tenant, 'url': url, 'headers': headers}
@@ -151,8 +170,8 @@ def _place(to, source, one, same, others):
             draft = service.draft_create('template', two, body)
             draft['source'] = {'opco': one, 'id': str(source.get('flowName') or ''), 'tenantId': str(source.get('tenantId') or one)}
             if taken:
-                draft['keys'] = {'opco': two, 'id': others[two].flow, 'tenantId': others[two].tenant}
-            found['comes'] = {'url': how, 'headers': taken, 'flow': others[two].flow if near else ''}
+                draft['keys'] = {'opco': two, 'id': sibling.flow, 'tenantId': sibling.tenant}
+            found['comes'] = {'url': how, 'headers': taken, 'flow': sibling.flow if near else ''}
         if broken:
             return {**found, 'why': f'It would not work there: {broken[:200]}'}
         old = there if there is not None else source
@@ -175,7 +194,7 @@ def replicate(request, db):
     same, others = known(flow, request.opco, db)
     answer = {'there': sorted(same), 'near': sorted(set(others) - set(same)), 'places': []}
     if not request.to:
-        return answer
+        return {**answer, **along(flow, request.opco, db)}
     live = service.fetch('template', request.opco, request.params)
     source = live
     if request.parts:

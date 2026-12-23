@@ -58,6 +58,7 @@ SETTLED, LATEST = timedelta(minutes=3), timedelta(minutes=30)
 BUSY = ('waiting', 'running', 'stopping')
 WAITING = f'waiting {VERSION}'  # While a new version is being deployed, the instances of the one before, which reads less well, leave these jobs alone.
 _worker = threading.Lock()
+_keeping = threading.Lock()
 _closing = threading.Event()
 _heard = queue.Queue(maxsize=300)
 _listening = threading.Event()  # Only while the service runs, and not in a script or a test.
@@ -231,12 +232,10 @@ def complete(record, opco):
 
 def learn_country(opco, db, again, progress):
     """Read one country. `progress(counts)` is called after every page and raises Stopped when the job is no longer ours."""
-    known, twice = {}, []
-    for ident, key, meta in db.execute(select(Item.id, Item.key, Item.metadata_json).where(Item.knowledge_type == live_templates.TEMPLATE, Item.key.startswith(f'{opco}/')).order_by(Item.id)).all():
-        if key in known:
-            twice.append(ident)  # Two instances read this country at the same moment, once.
-        else:
-            known[key] = (ident, meta)
+    here = and_(Item.knowledge_type == live_templates.TEMPLATE, Item.key.startswith(f'{opco}/'))
+    known = {}
+    for ident, key, meta in db.execute(select(Item.id, Item.key, Item.metadata_json).where(here).order_by(Item.id)).all():
+        known.setdefault(key, (ident, meta))
     seen, skipped, total, received = set(), Counter(), 0, 0
     counts = {'total': 0, 'read': 0, 'learned': 0, 'changed': 0, 'removed': 0, 'skipped': [], 'examples': {}, 'checked': 0, 'different': 0}
     failed, missed = 0, False
@@ -308,7 +307,11 @@ def learn_country(opco, db, again, progress):
         raise HTTPException(502, f'The listing API of {countries.name(opco)} gave no templates, although there were {len(known)} before.')
     # What a complete listing no longer has was deleted in Sculpt.
     gone = [ident for key, (ident, _) in known.items() if key not in seen] if received >= total else []
-    drop = gone + twice
+    # Someone saved a template while it was read here, or two instances read this country at the same moment.
+    db.flush()
+    once = set()
+    twice = [ident for ident, key in db.execute(select(Item.id, Item.key).where(here).order_by(Item.updated_at.desc(), Item.id.desc())) if key in once or once.add(key)]
+    drop = [*{*gone, *twice}]
     for start in range(0, len(drop), 500):
         db.execute(delete(Item).where(Item.id.in_(drop[start:start + 500])), execution_options={'synchronize_session': False})
     counts.update(removed=len(gone), total=len(seen))
@@ -325,13 +328,14 @@ def doubtful(value):
 
 def _jobs(db):
     """The job of each country and of the last step. Two instances that start at once can both add one; the first counts."""
-    jobs = {}
+    jobs, twice = {}, []
     for row in db.scalars(select(Item).where(Item.knowledge_type == RUN).order_by(Item.id).execution_options(populate_existing=True)).all():
-        if row.key in jobs:
+        (twice.append(row) if row.key in jobs else jobs.setdefault(row.key, row))
+    if twice:
+        # Only then: after a commit, every job would be read again one by one.
+        for row in twice:
             db.delete(row)
-        else:
-            jobs[row.key] = row
-    db.commit()
+        db.commit()
     return jobs
 
 
@@ -526,6 +530,11 @@ def busy(db):
     return db.scalar(select(Item.id).where(Item.knowledge_type == RUN, or_(*(Item.source.startswith(state) for state in BUSY))).limit(1)) is not None
 
 
+def read_at(db):
+    """When the live templates of a country were read last, or None."""
+    return max((row.metadata_json['finished_at'] for opco, row in _jobs(db).items() if opco in countries.OPCOS and row.source == 'done' and row.metadata_json.get('finished_at')), default=None)
+
+
 def status(db):
     """Every country's job, and what was learned from all of them."""
     jobs, listed = _jobs(db), []
@@ -563,10 +572,14 @@ def learn_saved(db, opco, record):
     meta = {'country': opco, 'tenant': tenant, 'flow': flow, 'family': family_of(flow, opco), 'why': why, 'fingerprint': '', 'noticed': fingerprint(record),
             'partner': hashlib.sha256(host.encode()).hexdigest()[:12] if host else '', 'found': worth_a_look(record)}
     key = f'{opco}/{tenant}/{flow}'[:500]
-    changed = db.execute(update(Item).where(Item.knowledge_type == live_templates.TEMPLATE, Item.key == key).values(value={'sides': sides}, metadata_json=meta), execution_options={'synchronize_session': False}).rowcount
-    if not changed:
-        db.add(Item(**live_templates.EVERYONE, knowledge_type=live_templates.TEMPLATE, key=key, source='sculpt', value={'sides': sides}, metadata_json=meta))
-    db.commit()
+    # A template that is saved is read back and heard of at the same moment. It is still one.
+    with _keeping:
+        if db.get_bind().dialect.name == 'postgresql':
+            db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))  # Until the commit, for the other instances.
+        changed = db.execute(update(Item).where(Item.knowledge_type == live_templates.TEMPLATE, Item.key == key).values(value={'sides': sides}, metadata_json=meta), execution_options={'synchronize_session': False}).rowcount
+        if not changed:
+            db.add(Item(**live_templates.EVERYONE, knowledge_type=live_templates.TEMPLATE, key=key, source='sculpt', value={'sides': sides}, metadata_json=meta))
+        db.commit()
 
 
 def learn_seen(db, opco, record):

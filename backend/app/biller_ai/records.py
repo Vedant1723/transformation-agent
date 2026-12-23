@@ -164,6 +164,14 @@ def unmanaged(record):
     return [unmanaged(v) for v in record] if isinstance(record, list) else record
 
 
+def as_before(before, live):
+    """An earlier state of a record, with everything that the organisation's systems keep themselves as it is now."""
+    if not isinstance(before, dict) or not isinstance(live, dict):
+        return before
+    own = lambda key: _key(key) in MANAGED or _key(key) in ('version', 'reason')
+    return {**{k: live[k] if own(k) and k in live else as_before(v, live.get(k)) for k, v in before.items()}, **{k: v for k, v in live.items() if own(k)}}
+
+
 def fingerprint(record):
     return hashlib.sha256(json.dumps(record, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
 

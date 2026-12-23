@@ -361,18 +361,65 @@ def _learn(kind, opco, record, user, db):
 
 
 def _audit(request, user, db, auuid, live, body, summary, success, unsaved=()):
-    """Who changed what. Passwords are hidden here too."""
+    """Who changed what, and how it was before. Passwords are hidden here too."""
     changes = records.diff(records.hide(live), records.hide(body)) if live else []
     ControlRoomService(PostgresControlRoomRepository(db)).record_turn(
         user_id=user.id, message=f'{request.action} {request.kind}', agent_name=AGENTS[request.kind], result_message=summary[:1000], task_type='BILLER_AI_CHANGE',
         success=success, confidence=None, result_data={'by': auuid, 'action': request.action, 'kind': request.kind, 'opco': request.opco, 'params': dict(request.params),
-                                                       'changes': changes[:200], 'unsaved': list(unsaved)})
+                                                       'changes': changes[:200], 'unsaved': list(unsaved), **({'before': records.hide(live)} if live and success else {})})
+
+
+# --- What was changed -----------------------------------------------------------------------------------------------
+
+def _events(user, db, *where, most=50):
+    from sqlalchemy import select
+    from app.control_room.db_models import ActivityEventModel as Event
+    return db.scalars(select(Event).where(Event.user_id == user.id, Event.event_type == 'BILLER_AI_CHANGE', *where).order_by(Event.id.desc()).limit(most)).all()
+
+
+def _said(*path):
+    """A value inside the details of a change, to search by."""
+    from app.control_room.db_models import ActivityEventModel as Event
+    return Event.details_json[path if len(path) > 1 else path[0]].as_string()
+
+
+def _told(event, *keys):
+    details = event.details_json or {}
+    return {'id': event.id, 'at': event.created_at.isoformat() + 'Z', 'agent': event.agent_name, 'summary': event.summary, 'ok': event.status == 'COMPLETED', 'back': bool(details.get('before')),
+            **{k: details.get(k) for k in ('action', 'kind', 'opco', 'params', *keys)}}
 
 
 def history(user, db, auuid):
-    """The changes this person made. Everyone's are in the activity table and the logs."""
-    from sqlalchemy import select
+    """The changes this person made."""
+    return [_told(e, 'changes') for e in _events(user, db, _said('by') == auuid)]
+
+
+def latest(user, db, most=8):
+    """What was changed last in the organisation's systems from here, by anyone."""
+    return [_told(e, 'by') for e in _events(user, db, most=most * 2) if e.status == 'COMPLETED'][:most]
+
+
+def changes_of(user, db, kind, opco, params):
+    """Every change of one record that was saved from here, whoever made it, the latest first. The lines of a template that changed are in `lines`."""
+    from app.services import template_work
+    tenant = params.get('tenantId') or opco
+    found = []
+    for event in _events(user, db, _said('kind') == kind, _said('opco') == opco, _said('params', 'id') == params.get('id', '')):
+        if ((event.details_json.get('params') or {}).get('tenantId') or opco) != tenant:
+            continue
+        told, texts = _told(event, 'by', 'changes'), {fields[0]: side for side, fields in sculpt.SIDES.items()}
+        told['lines'] = {texts[c['path']]: template_work.lines(str(c.get('before') or ''), str(c.get('after') or '')) for c in told['changes'] or [] if kind == 'template' and c['path'] in texts}
+        told['changes'] = [c for c in told['changes'] or [] if kind != 'template' or c['path'] not in texts]
+        found.append(told)
+    return found
+
+
+def as_it_was(user, db, change):
+    """A record as it was before this change, to look at and then save like any other change. Nothing is sent."""
     from app.control_room.db_models import ActivityEventModel as Event
-    found = db.scalars(select(Event).where(Event.user_id == user.id, Event.event_type == 'BILLER_AI_CHANGE', Event.details_json['by'].as_string() == auuid).order_by(Event.id.desc()).limit(50)).all()
-    return [{'id': e.id, 'at': e.created_at.isoformat() + 'Z', 'agent': e.agent_name, 'summary': e.summary, 'ok': e.status == 'COMPLETED',
-             **{k: (e.details_json or {}).get(k) for k in ('action', 'kind', 'opco', 'params', 'changes')}} for e in found]
+    event = next(iter(_events(user, db, Event.id == change)), None)
+    details = event.details_json if event else {}
+    if not details.get('before'):
+        raise HTTPException(404, 'How it was before this change was not kept, so it cannot be put back from here.')
+    live = fetch(details['kind'], details['opco'], details['params'])
+    return {'kind': details['kind'], 'opco': details['opco'], 'params': details['params'], 'record': records.as_before(details['before'], records.hide(live))}

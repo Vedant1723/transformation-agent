@@ -88,6 +88,9 @@ def event(name, level=logging.INFO, **fields):
 def exception_event(operation, exc=None, handled=False, step=False):
     """step: a small step, such as reading a text as JSON. Whoever asked for it knows what to do, or fails and says so."""
     exc = exc if exc is not None else sys.exception()
+    status = getattr(exc, 'status_code', None)
+    # A refusal, such as words that were not understood, is an answer. It is told with its reason when it is sent.
+    refused = type(status) is int and status < 500
     frames = []
     tb = getattr(exc, '__traceback__', None)
     while tb is not None:
@@ -97,7 +100,7 @@ def exception_event(operation, exc=None, handled=False, step=False):
         tb = tb.tb_next
     event('exception.handled' if handled else 'operation.failed',
           # Read quietly, one record that fails is no error of the service. Whoever goes on with the others says so.
-          logging.WARNING if handled else logging.DEBUG if quiet.get() or step else logging.ERROR, operation=operation,
+          logging.WARNING if handled else logging.DEBUG if quiet.get() or step or refused else logging.ERROR, operation=operation,
           exception_type=type(exc).__name__, frames=frames[-8:])
 
 

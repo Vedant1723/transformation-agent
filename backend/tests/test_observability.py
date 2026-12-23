@@ -83,3 +83,16 @@ def test_handled_exception_does_not_include_message(logs):
         obs.exception_event('synthetic.handler', handled=True)
     assert 'exception.handled' in logs.getvalue()
     assert 'private-token-123' not in logs.getvalue()
+
+
+def test_a_refusal_is_no_error_and_a_failure_is(logs, monkeypatch):
+    from fastapi import HTTPException
+    monkeypatch.setenv('LOG_LEVEL', 'INFO')
+    @obs.traced('synthetic.answer', level=logging.INFO)
+    def answer(status):
+        raise HTTPException(status, 'why')
+    for status in (422, 404, 503):
+        with pytest.raises(HTTPException):
+            answer(status)
+    failed = [line for line in logs.getvalue().splitlines() if 'operation.failed' in line]
+    assert len(failed) == 1 and 'ERROR' in failed[0]

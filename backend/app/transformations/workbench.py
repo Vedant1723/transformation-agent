@@ -457,7 +457,7 @@ def generate(request, learned=None, similar=(), model=None, live=(), learned_for
             conversion = conversions.for_source(conversion, sources[chosen][1])
             if conversion and conversion != conversions.AS_IS and chosen not in computed:
                 converted[path] = conversion
-                extra.update(format=conversion, format_label=conversions.label(conversion), **({'check': True} if found and not found[1] and not formats.get(name) else {}))
+                extra.update(format=conversion, format_label=conversions.label(conversion, sources[chosen][1]), **({'check': True} if found and not found[1] and not formats.get(name) else {}))
         elif not extra.get('fixed'):
             warnings.append(f'{name}: no source mapping; sample value retained. Review before use.')
         # What a person should look at: nothing found, or found on weak evidence. Everything else needs no click.

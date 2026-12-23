@@ -7,12 +7,12 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.biller_ai import ask as agent
-from app.biller_ai import config, countries, finder, knowledge, learning, sculpt, service
+from app.biller_ai import config, countries, finder, knowledge, learning, room, sculpt, service
 from app.core import person
 from app.core.auth import get_current_user
 from app.database.session import get_db
 from app.models.user import UserModel
-from app.services import presets, template_review
+from app.services import live_index, presets, template_review
 
 router = APIRouter(prefix='/api/v1/biller-ai', tags=['Biller AI'], dependencies=[Depends(person.required)])
 Kind = Literal['biller', 'route', 'passthrough', 'template']
@@ -226,6 +226,12 @@ def partner(request: PartnerRequest, user: UserModel = Depends(get_current_user)
     return {'success': True, 'data': finder.partner(db, request.id, presets.all_presets(user, db))}
 
 
+@router.get('/room')
+def control_room(user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Every partner in every country at a glance, what needs a look, and what was changed last. From what is known, without a call."""
+    return {'success': True, 'data': room.overview(db, user, presets.built_in())}
+
+
 class ReviewRequest(BaseModel):
     opco: str = Field(default='', max_length=2)
     _opco = field_validator('opco')(known)
@@ -234,7 +240,7 @@ class ReviewRequest(BaseModel):
 @router.post('/review')
 def review(request: ReviewRequest, user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
     """What is worth a look in the live templates, as it was found when they were last read. Names only."""
-    return {'success': True, 'data': {**template_review.listing(db, request.opco), 'running': learning.busy(db)}}
+    return {'success': True, 'data': {**template_review.listing(db, request.opco), 'running': learning.busy(db), 'live': live_index.size(db, request.opco)}}
 
 
 @router.get('/knowledge')
@@ -290,3 +296,19 @@ def stop_learning(user: UserModel = Depends(get_current_user), db: Session = Dep
 @router.get('/history')
 def history(user: UserModel = Depends(get_current_user), db: Session = Depends(get_db), auuid: str = Depends(person.required)):
     return {'success': True, 'data': {'changes': service.history(user, db, auuid)}}
+
+
+@router.post('/changes')
+def changes(request: ReadRequest, user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Every change of one record that was saved from here, whoever made it."""
+    return {'success': True, 'data': {'changes': service.changes_of(user, db, request.kind, request.opco, {'id': request.id, 'tenantId': request.tenantId})}}
+
+
+class BackRequest(BaseModel):
+    change: int = Field(ge=1, description='The id of a change, as in /changes or /history.')
+
+
+@router.post('/back')
+def back(request: BackRequest, user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The record as it was before a change. Nothing is sent: it is looked at and saved like any other change."""
+    return {'success': True, 'data': service.as_it_was(user, db, request.change)}

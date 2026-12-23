@@ -17,6 +17,7 @@ CALLING = ('211', '212', '213', '216', '218', '220', '221', '222', '223', '224',
 PATTERNS = {pattern for _, _, pattern in DATES + PLAIN_DATES + CLOCK} | {'MM/dd/yyyy', 'MM/dd/yyyy HH:mm:ss', 'MM/dd/yyyy HH:mm', 'MM-dd-yyyy', 'epoch seconds', 'epoch milliseconds'}
 CENTS = {'cent', 'cents', 'minor', 'subunit', 'kobo', 'ngwee', 'centime', 'centimes'}
 EXAMPLE = {'yyyy': '2026', 'yy': '26', 'MMM': 'Dec', 'MM': '12', 'dd': '22', 'HH': '14', 'mm': '30', 'SSS': '000', 'ss': '00', "'T'": 'T', "'Z'": 'Z', 'XXX': '+03:00', 'Z': '+0300'}
+PARTS = {'yyyy': '%Y', 'yy': '%y', 'MMM': '%b', 'MM': '%m', 'dd': '%d', 'HH': '%H', 'mm': '%M', 'ss': '%S'}
 
 
 def _quote(text):
@@ -246,18 +247,20 @@ def needs_locale(conversion):
     return conversion.startswith(('decimals', 'minor')) or 'MMM' in conversion
 
 
-def example(pattern):
-    """22/12/2026 for dd/MM/yyyy."""
+def example(pattern, value=None):
+    """22/12/2026 for dd/MM/yyyy. value: a date to show it with, so that it does not look like another day than the one beside it."""
     if pattern.startswith('epoch'):
         return 'a number of ' + pattern[6:]
-    return re.sub(r"yyyy|yy|MMM|MM|dd|HH|mm|SSS|ss|XXX|'T'|'Z'|Z", lambda m: EXAMPLE[m[0]], pattern)
+    moment = (read_date(value, True) or (None,))[0] if value not in (None, '') else None
+    parts = EXAMPLE if moment is None else {**EXAMPLE, **{part: moment.strftime(code) for part, code in PARTS.items()}}
+    return re.sub(r"yyyy|yy|MMM|MM|dd|HH|mm|SSS|ss|XXX|'T'|'Z'|Z", lambda m: parts[m[0]], pattern)
 
 
-def label(conversion):
-    """What it does, in a few words."""
+def label(conversion, value=None):
+    """What it does, in a few words. value: what the sample has for it."""
     kind, _, rest = conversion.partition(':')
     if kind == 'date':
-        return 'written as ' + example(rest.partition('>')[2])
+        return 'written as ' + example(rest.partition('>')[2], value)
     if kind == 'phone':
         start = rest.partition('/')[0]
         return f'starting with {start}' if start else 'without country code' if '/' in rest else 'without the first 0'
@@ -287,7 +290,7 @@ def choices(value, path=(), conversion=''):
     elif kind in ('text', 'id', 'currency', ''):
         found = ['upper', 'lower', 'trim'] + (['first', 'rest'] if re.search(r'\S\s+\S', str(value or '')) else [])
     found = ([conversion] if conversion and conversion != AS_IS and conversion not in found else []) + found
-    return [{'value': c, 'label': label(c)} for c in found]
+    return [{'value': c, 'label': label(c, value)} for c in found]
 
 
 # ------------------------------------------------------------------ a value in the output

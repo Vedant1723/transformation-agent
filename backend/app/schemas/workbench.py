@@ -16,6 +16,7 @@ class Part(BaseModel):
     source: str = Field(default='', max_length=MAX_TEXT, description='An input sample as text. Without one, it is made from the fields the template reads.')
     headers: dict[str, Any] = Field(default_factory=dict)
     properties: dict[str, Any] = Field(default_factory=dict)
+    made: bool | None = Field(default=None, description='The input was made up, because the template has none. It is shown and not saved.')
     target: str = Field(default='', max_length=MAX_TEXT, description="A sample of the other side's payload. It shows how values are written.")
     notes: dict[str, dict[str, Any]] = Field(default_factory=dict, max_length=600, description='What generation said about each field, sent back so that it stays in the table.')
 

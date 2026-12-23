@@ -11,10 +11,8 @@ from difflib import SequenceMatcher
 
 import httpx
 from lxml import etree
-from sqlalchemy import select
 
 from app.core.observability import quietly
-from app.knowledge.db_models import KnowledgeItemModel as Item
 from app.services import template_check
 from app.transformations import matching, roles
 from app.transformations.meaning import KNOWN, PLACEHOLDERS, words
@@ -194,22 +192,22 @@ def said(finding, known=None):
 
 def listing(db, opco='', most=300):
     """Everything that is worth a look in the live templates, as it was found when they were last read, the most serious first."""
-    from app.services import live_templates
+    from app.services import live_index, live_templates
     row = db.scalar(live_templates._model_row(db))
     typed = {}
     for item in (row.value.get('typos') or []) if row else []:
         typed.setdefault(item['key'], []).append({k: v for k, v in item.items() if k != 'key'})
-    groups, templates, before = {kind: [] for kind in KINDS}, set(), 0
-    for key, meta in db.execute(select(Item.key, Item.metadata_json).where(Item.knowledge_type == live_templates.TEMPLATE).order_by(Item.key)):
-        if opco and meta.get('country') != opco:
-            continue
-        before += 'found' not in meta  # Read by a version that did not look for mistakes, so nothing can be said about it.
-        for finding in [*(meta.get('found') or []), *typed.get(key, [])]:
+    groups, templates, first, before = {kind: [] for kind in KINDS}, set(), set(), 0
+    lives = {f'{live.opco}/{live.tenant}/{live.flow}'[:500]: live for live in live_index.entries(db) if not opco or live.opco == opco}
+    for key, live in sorted(lives.items(), key=lambda item: item[0]):
+        before += live.found is None  # Read by a version that did not look for mistakes, so nothing can be said about it.
+        for finding in [*(live.found or []), *typed.get(key, [])]:
             if finding['kind'] in groups:
-                templates.add(key)
-                groups[finding['kind']].append({'opco': meta.get('country', ''), 'flow': meta.get('flow', ''), 'tenant': meta.get('tenant', ''), **{k: v for k, v in finding.items() if k != 'kind'}})
+                (first if finding['kind'] in SERIOUS else templates).add(key)
+                groups[finding['kind']].append({'opco': live.opco, 'flow': live.flow, 'tenant': live.tenant, **{k: v for k, v in finding.items() if k != 'kind'}})
     kinds = [{'kind': kind, 'title': title, 'why': why, 'serious': kind in SERIOUS, 'count': len(groups[kind]), 'items': groups[kind][:most]} for kind, (title, why) in KINDS.items() if groups[kind]]
-    return {'kinds': kinds, 'templates': len(templates), 'serious': sum(k['count'] for k in kinds if k['serious']), 'read': bool(row), 'before': before}
+    # first: templates with a mistake. better: those that work, and have something else that could be better.
+    return {'kinds': kinds, 'templates': len(templates | first), 'first': len(first), 'better': len(templates - first), 'serious': sum(k['count'] for k in kinds if k['serious']), 'read': bool(row), 'before': before}
 
 
 def used(sides):

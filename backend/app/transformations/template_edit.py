@@ -247,7 +247,7 @@ class Editor:
         if after is None:
             raise Cannot(f'This change would remove {row.target}. Change it in the code.')
         self.said.append(f'{row.target} now ' + ('is always ' + (source[1:] or 'empty') if source[0:1] == '=' else 'is the time it is sent' if source.startswith('@now') else 'is the text ' + source[6:] if source.startswith('@text:') else
-                         f'comes from {source}' + (f', {conversions.label(after.format)}' if after.format else '')))
+                         f'comes from {source}' + (f', {conversions.label(after.format, self.given.get(self.own_name(source)))}' if after.format else '')))
 
     def swap(self, row, source):
         """The template with only the field name replaced in this expression, or None when it is not written plainly."""
