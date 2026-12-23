@@ -31,7 +31,7 @@ def gateway_user(request: Request, db: Session = Depends(get_db)):
         user = db.scalar(select(UserModel).where(UserModel.username==subject, UserModel.is_active.is_(True)))
         if user is None:
             raise HTTPException(403, 'Shared service identity is not provisioned or is inactive.')
-        return user
+        return _released(user, db)
     secret = os.getenv('GATEWAY_SHARED_SECRET','')
     if len(secret.encode()) < 32:
         raise HTTPException(503,'Gateway integration is not configured.')
@@ -44,4 +44,12 @@ def gateway_user(request: Request, db: Session = Depends(get_db)):
     user = db.scalar(select(UserModel).where(UserModel.username==subject,UserModel.is_active.is_(True)))
     if user is None:
         raise HTTPException(403,'Gateway identity is not provisioned or is inactive.')
+    return _released(user, db)
+
+
+def _released(user, db):
+    """The user as it was read, with no transaction left open. What comes next, such as reading a document or saving to Sculpt, can take longer
+    than a proxy or a database lets a connection stand still, and then the first statement after it would fail."""
+    db.expunge(user)
+    db.rollback()
     return user

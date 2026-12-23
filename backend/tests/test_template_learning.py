@@ -782,6 +782,96 @@ def test_a_template_that_is_saved_and_heard_of_at_the_same_moment_is_one(learn, 
     assert len(rows(learn.db, live_templates.TEMPLATE)) == everything == len(live_index.entries(learn.db))
 
 
+def cut(times=1, on='DELETE FROM knowledge_items'):
+    """A connection that went away while nobody used it: the first statements after that fail."""
+    from sqlalchemy import event
+    from sqlalchemy.exc import OperationalError
+    left = [times]
+
+    class Gone(Exception):
+        sqlstate = None
+
+    def fail(connection, cursor, statement, *_):
+        if left[0] and statement.startswith(on):
+            left[0] -= 1
+            raise OperationalError(statement, {}, Gone('consuming input failed: server closed the connection unexpectedly\n\tThis probably means more.'))
+    return fail, event
+
+
+def test_what_was_learned_is_saved_although_the_connection_was_cut_meanwhile(learn, monkeypatch):
+    import app.database.session as session
+    learn()
+    before = learn.db.scalar(select(Item.updated_at).where(Item.knowledge_type == live_templates.MODEL))
+    monkeypatch.setattr(live_templates, 'PAUSE', 0)
+    waited, train = [], field_model.train
+    # Nothing holds a connection while the model is worked out: with thousands of templates that takes longer than a proxy waits.
+    monkeypatch.setattr(field_model, 'train', lambda rows: (waited.append(db.in_transaction()), train(rows))[1])
+    fail, event = cut(times=2)
+    event.listen(session.engine, 'before_cursor_execute', fail)
+    try:
+        with session.SessionLocal() as db:
+            assert live_templates.rebuild(db)['templates'] > 50
+    finally:
+        event.remove(session.engine, 'before_cursor_execute', fail)
+    learn.db.expire_all()
+    models = learn.db.scalars(select(Item.updated_at).where(Item.knowledge_type == live_templates.MODEL)).all()
+    assert waited and not any(waited) and len(models) == 1 and models[0] > before and rows(learn.db, live_templates.PATTERN)
+
+
+def test_a_database_that_stays_away_is_said_with_its_reason_and_tried_again_after_a_restart(learn, monkeypatch):
+    import app.database.session as session
+    from app.core import observability
+    learn()
+    monkeypatch.setattr(live_templates, 'PAUSE', 0)
+    told = []
+    monkeypatch.setattr(observability.logger, 'log', lambda level, name, extra=None: told.append((name, extra['safe_fields'])))
+    fail, event = cut(times=99)
+    learning._want_library(learn.db)
+    event.listen(session.engine, 'before_cursor_execute', fail)
+    try:
+        learning.work()
+    finally:
+        event.remove(session.engine, 'before_cursor_execute', fail)
+    reasons = [fields['reason'] for name, fields in told if name in ('operation.failed', 'exception.handled') and fields.get('operation', '').endswith(('rebuild', 'library'))]
+    assert reasons == ['consuming input failed: server closed the connection unexpectedly'] * 2
+    assert sum(name == 'learning.save_again' for name, _ in told) == live_templates.TRIES - 1
+    state = learn.org.client.get(LEARN).json()['data']
+    assert 'could not be built' in state['problem'] and state['learned']['templates'] > 50, 'The previous one stays in use.'
+    # Another version, or only a restart, is a good moment to try again.
+    learning.renew()
+    for _ in range(200):
+        state = learn.org.client.get(LEARN).json()['data']
+        if not state['running'] and not learning._worker.locked():
+            break
+        time.sleep(.02)
+    assert not state['problem'] and not state['running']
+
+
+def test_no_transaction_is_open_while_the_templates_of_a_country_are_run(learn, monkeypatch):
+    import app.database.session as session
+    made, open_now = session.SessionLocal, []
+    sessions = []
+    monkeypatch.setattr(session, 'SessionLocal', lambda: sessions.append(made()) or sessions[-1])
+    monkeypatch.setattr(template_check, 'check', lambda *a, **k: open_now.append([db.in_transaction() for db in sessions]))
+    learn(opcos=['KE'])
+    assert open_now and not any(any(states) for states in open_now)
+
+
+@pytest.mark.parametrize('state, said, wanted', [
+    ('57014', 'canceling statement due to statement timeout', ' (57014, canceling statement due to statement timeout)'),
+    ('25P03', 'terminating connection due to idle-in-transaction timeout', ' (25P03, terminating connection due to idle-in-transaction timeout)'),
+    (None, 'connection failed: connection to server at "10.1.2.3", port 5432 failed: timeout\nand more', ' (connection failed: connection to server at …, port 5432 failed: timeout)'),
+    ('23505', 'duplicate key value violates unique constraint: Key (username)=(jane) already exists', ' (23505)'), ('22001', 'value too long: 0788123456', ' (22001)')])
+def test_the_log_says_why_a_database_refused_and_nothing_about_the_data(state, said, wanted):
+    from sqlalchemy.exc import DBAPIError
+    from app.core.observability import place, reason
+
+    class Refused(Exception):
+        sqlstate = state
+    assert reason(DBAPIError('INSERT', {}, Refused(said))) == wanted and reason(ValueError('0788123456')) == ''
+    assert place(DBAPIError('INSERT', {}, Refused(said))) == 'DBAPIError' + wanted
+
+
 def test_the_model_follows_once_things_have_settled(learn, monkeypatch):
     monkeypatch.setattr(learning, 'begin', learning.work)
     old = lambda kind, **ago: (learn.db.execute(update(Item).where(Item.knowledge_type == kind).values(updated_at=learning._now() - timedelta(**ago))), learn.db.commit())

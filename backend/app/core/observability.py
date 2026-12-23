@@ -6,6 +6,7 @@ import inspect
 import json
 import logging
 import os
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -48,6 +49,8 @@ class TextFormatter(logging.Formatter):
         if fields.get('frames'):
             last = fields['frames'][-1]
             message += f" at {last['file']}:{last['line']}"
+        if fields.get('reason'):
+            message += f" ({fields['reason']})"
         where = correlation_id.get() or os.getenv('TRANSFORMATION_TRACE_ID', '')
         # A payload must not be able to fake a log line, so continuation lines are indented.
         lines = [f"{datetime.now():%H:%M:%S} {record.levelname:<7} [{where[:8] or '-'}] " + ' '.join(message.split())]
@@ -81,8 +84,8 @@ def event(name, level=logging.INFO, **fields):
         return
     # Never accept payloads, arbitrary objects, exception messages or credentials.
     allowed = {'operation', 'duration_ms', 'status_code', 'method', 'route', 'exception_type',
-               'frames', 'job_id', 'message', 'passed', 'stage', 'steps', 'outcome'}
-    logger.log(level, name, extra={'safe_fields': {k: v for k, v in fields.items() if k in allowed}})
+               'frames', 'job_id', 'message', 'passed', 'stage', 'steps', 'outcome', 'reason'}
+    logger.log(level, name, extra={'safe_fields': {k: v for k, v in fields.items() if k in allowed and (k != 'reason' or v)}})
 
 
 def exception_event(operation, exc=None, handled=False, step=False):
@@ -101,7 +104,7 @@ def exception_event(operation, exc=None, handled=False, step=False):
     event('exception.handled' if handled else 'operation.failed',
           # Read quietly, one record that fails is no error of the service. Whoever goes on with the others says so.
           logging.WARNING if handled else logging.DEBUG if quiet.get() or step or refused else logging.ERROR, operation=operation,
-          exception_type=type(exc).__name__, frames=frames[-8:])
+          exception_type=type(exc).__name__, frames=frames[-8:], reason=reason(exc).strip(' ()'))
 
 
 def place(exc):
@@ -109,7 +112,23 @@ def place(exc):
     last, tb = None, exc.__traceback__
     while tb is not None:
         last, tb = tb, tb.tb_next
-    return type(exc).__name__ + (f' at {os.path.basename(last.tb_frame.f_code.co_filename)}:{last.tb_lineno}' if last else '')
+    return type(exc).__name__ + (f' at {os.path.basename(last.tb_frame.f_code.co_filename)}:{last.tb_lineno}' if last else '') + reason(exc)
+
+
+# What a database says about itself: connections, resources, someone stepping in, locks. Everything else can have data in it.
+STATES = ('08', '25P', '40', '53', '54', '55', '57', '58')
+
+
+def reason(exc):
+    """Why the database refused or went away: ' (57014, canceling statement due to statement timeout)'. '' for every other error."""
+    cause = getattr(exc, 'orig', None)
+    if cause is None or not hasattr(cause, 'sqlstate'):
+        return ''
+    state, said = cause.sqlstate or '', (str(cause).splitlines() or [''])[0]
+    if state and not state.startswith(STATES):
+        return f' ({state})'
+    said = re.sub(r'"[^"]*"|\d+(?:\.\d+){3}|\bhost\S*\s*\S+', '…', said)[:120]
+    return f" ({', '.join(part for part in (state, said) if part)})"
 
 
 def traced(operation, level=logging.DEBUG):

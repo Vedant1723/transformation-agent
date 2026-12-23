@@ -35,7 +35,7 @@ def test_shared_identity_without_gateway_key(ingress):
     def lookup(statement):
         observed.append(statement.compile().params)
         return user
-    assert gateway_user(req(HEADERS + [('x-authenticated-user', 'spoofed')]), SimpleNamespace(scalar=lookup)) is user
+    assert gateway_user(req(HEADERS + [('x-authenticated-user', 'spoofed')]), SimpleNamespace(scalar=lookup, expunge=lambda user: None, rollback=lambda: None)) is user
     assert 'shared' in observed[0].values()
     assert 'spoofed' not in observed[0].values()
 
@@ -62,3 +62,23 @@ def test_missing_configuration_rejected():
 def test_ingress_application_creation(ingress):
     from app.application import create_application
     assert TestClient(create_application()).get('/health').status_code == 200
+
+
+def test_who_asks_is_known_without_a_transaction_that_stays_open(monkeypatch):
+    """Reading a document or saving to Sculpt can take longer than a proxy lets a connection stand still."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from sqlalchemy.pool import StaticPool
+    from app.core.gateway_identity import gateway_user
+    from app.database.base import Base
+    from app.models.user import UserModel
+    engine = create_engine('sqlite://', poolclass=StaticPool, connect_args={'check_same_thread': False})
+    Base.metadata.create_all(engine)
+    for name, value in {'AUTH_MODE': 'ingress', 'INGRESS_CHANNEL_NAME': 'C', 'INGRESS_SERVICE_ID': 'S', 'INGRESS_SHARED_SUBJECT': 'service'}.items():
+        monkeypatch.setenv(name, value)
+    with Session(engine) as db:
+        db.add(UserModel(username='service', email='service@example.test', password_hash='!disabled'))
+        db.commit()
+        request = type('Request', (), {'headers': type('Headers', (), {'getlist': staticmethod(lambda name: [{'x-channel-name': 'C', 'x-service-id': 'S'}[name]])})})
+        user = gateway_user(request, db)
+        assert (user.id, user.username) == (1, 'service') and not db.in_transaction()

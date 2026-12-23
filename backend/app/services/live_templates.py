@@ -8,17 +8,21 @@ The last two are rebuilt from the first. No sample values, fixed texts, headers 
 """
 import hashlib
 import json
+import logging
 import math
 import re
 import threading
+import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from lxml import etree
 from sqlalchemy import and_, case, delete, insert, or_, select
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
-from app.core.observability import traced
+from app.core import activity
+from app.core.observability import place, traced
 from app.knowledge.db_models import KnowledgeItemModel as Item
 from app.services import template_check, template_review
 from app.transformations import contracts, conversions, field_model
@@ -36,6 +40,7 @@ MAX_FIELDS = 400
 # Distinct mappings the model is trained on, the most used first, so that training stays short.
 MAX_ROWS = 20_000
 MAX_CHECKED = 250
+TRIES, PAUSE = 4, 3  # Saving what was learned, and the seconds in between.
 _lock = threading.Lock()
 _known = {'mark': None, 'model': None}
 
@@ -278,6 +283,8 @@ def _corrected(groups, slips):
 def rebuild(db, left_out=()):
     """Turn everything that was read into patterns and a model. Until this is saved, the previous ones stay in use."""
     groups, templates, named = _groups(db, left_out)
+    # Working it out takes a while with thousands of templates. A connection that stands still meanwhile is cut by many proxies and databases, so none is kept.
+    db.commit()
     slips = _slips(named)
     groups = _corrected(groups, slips['typos'])
     rows = _training(groups)
@@ -296,13 +303,27 @@ def rebuild(db, left_out=()):
                  'value': {'fields': dict(fields), 'sources': sorted(group['sources']), 'formats': _usual(group['formats'])},
                  'metadata_json': {'uses': group['uses'], 'countries': sorted(group['countries']), 'flow': group['flow'], 'country': group['country']}}
                 for (direction, source, target, fields, shape), group in groups.items() if shape]
-    old = and_(Item.knowledge_type.startswith(EARLIER), Item.updated_at < datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=KEEP_EARLIER))
-    db.execute(delete(Item).where(or_(Item.knowledge_type.in_((PATTERN, MODEL)), old)), execution_options={'synchronize_session': False})
-    for start in range(0, len(patterns), 500):
-        db.execute(insert(Item), patterns[start:start + 500])
-    db.add(Item(**EVERYONE, knowledge_type=MODEL, key='base', source='sculpt', value=value, metadata_json={}))
-    db.commit()
+    _replace(db, patterns, value)
     return {k: value[k] for k in ('templates', 'patterns', 'fields', 'check')}
+
+
+def _replace(db, patterns, value):
+    """The new patterns and the new model take the place of the old ones, all at once. When the database goes away in between, it is tried again with another connection."""
+    old = and_(Item.knowledge_type.startswith(EARLIER), Item.updated_at < datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=KEEP_EARLIER))
+    for left in reversed(range(TRIES)):
+        try:
+            db.execute(delete(Item).where(or_(Item.knowledge_type.in_((PATTERN, MODEL)), old)), execution_options={'synchronize_session': False})
+            for start in range(0, len(patterns), 500):
+                db.execute(insert(Item), patterns[start:start + 500])
+            db.add(Item(**EVERYONE, knowledge_type=MODEL, key='base', source='sculpt', value=value, metadata_json={}))
+            db.commit()
+            return
+        except DBAPIError as exc:
+            db.rollback()
+            if not left or isinstance(exc, IntegrityError):
+                raise
+            activity.step('learning.save_again', f'What was learned could not be saved yet ({place(exc)}). It is tried again.', logging.WARNING)
+            time.sleep(PAUSE)
 
 
 # ------------------------------------------------------------------ using it

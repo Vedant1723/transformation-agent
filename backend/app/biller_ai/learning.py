@@ -263,7 +263,7 @@ def learn_country(opco, db, again, progress):
         known.setdefault(key, (ident, meta))
     seen, skipped, total, received = set(), Counter(), 0, 0
     counts = {'total': 0, 'read': 0, 'learned': 0, 'changed': 0, 'removed': 0, 'skipped': [], 'examples': {}, 'checked': 0, 'different': 0}
-    failed, missed, odd = 0, False, {}
+    failed, missed, odd, learned = 0, False, {}, []
     flow = tenant = key = ''
 
     def run(ask, *given, must=True):
@@ -302,17 +302,24 @@ def learn_country(opco, db, again, progress):
             found = {run(template_check.check, sculpt._text(row[sculpt.SIDES[side['direction'].lower()][0]]), side) for side in sides if side['fields'] and 'traced' not in side['how']}
             counts['checked'] += bool(found - {None})
             counts['different'] += 'different' in found
-        if ident is None:
-            db.add(Item(**live_templates.EVERYONE, knowledge_type=live_templates.TEMPLATE, key=key, source='sculpt', value={'sides': sides}, metadata_json=meta))
-        else:
-            db.execute(update(Item).where(Item.id == ident).values(value={'sides': sides}, metadata_json=meta), execution_options={'synchronize_session': False})
+        learned.append((ident, key, {'sides': sides}, meta))
         counts['changed'] += 1
         return meta
+
+    def write():
+        """Keep what was learned since the last time. Only now, because running templates can take a while, and a transaction must not stand open for that long."""
+        for ident, key, value, meta in learned:
+            if ident is None:
+                db.add(Item(**live_templates.EVERYONE, knowledge_type=live_templates.TEMPLATE, key=key, source='sculpt', value=value, metadata_json=meta))
+            else:
+                db.execute(update(Item).where(Item.id == ident).values(value=value, metadata_json=meta), execution_options={'synchronize_session': False})
+        learned.clear()
 
     def report():
         nonlocal told
         told = time.monotonic()
         counts.update(read=len(seen), total=max(total, len(seen)), skipped=skipped.most_common(12))
+        write()
         progress(counts)
     told = time.monotonic()
     progress(counts)
@@ -698,11 +705,11 @@ def look():
 
 
 def renew():
-    """A new version matches differently, and what was read is enough to build its model. So it need not wait for the next run."""
+    """A new version matches differently, and what was read is enough to build its model. So it need not wait for the next run. The same when building it failed."""
     from app.database.session import SessionLocal
     try:
         with SessionLocal() as db:
-            if live_templates.outdated(db):
+            if live_templates.outdated(db) or db.scalar(select(Item.id).where(Item.knowledge_type == RUN, Item.key == LIBRARY, Item.source == 'failed').limit(1)):
                 _want_library(db)
                 begin()
     except SQLAlchemyError as exc:
