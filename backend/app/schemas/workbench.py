@@ -113,6 +113,7 @@ class ReplicateRequest(BaseModel):
     opco: str = Field(max_length=2)
     params: dict[str, str] = Field(description='The live template to copy, as it was opened: id and tenantId.')
     parts: list[Part] = Field(default_factory=list, max_length=2, description='The template as it is on the page, when it was changed there. Empty: as it is live.')
+    values: dict[str, Any] = Field(default_factory=dict, description='Other fields of the record that were changed on the page and are not saved yet.')
     to: list[Target] = Field(default_factory=list, max_length=14, description='Where to. Empty: only say where the template and the partner are live already.')
     _opco = field_validator('opco')(_country)
 

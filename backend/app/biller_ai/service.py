@@ -186,8 +186,13 @@ def advice(kind, before, body, opco=''):
     return found
 
 
-def draft_create(kind, opco, body):
-    body = records.hide(body)
+def draft_create(kind, opco, body, typed=None):
+    """A new record as it would be sent. `typed`: what a person just entered for it. A key in that is in no record yet, so it has to travel back with the confirmation."""
+    whole, body = body, records.hide(body)
+    shown = dict(records.leaves(body))
+    for path, value in records.leaves(typed or {}):
+        if shown.get(path) == records.HIDDEN and value not in (None, '', records.HIDDEN):
+            body = records.put(body, path, records.get(whole, path))
     return {'action': 'create', 'kind': kind, 'opco': opco, 'params': _params(kind, body), 'body': body,
             'changes': [], 'fingerprint': '', 'missing': problems_in(kind, body, opco), 'warnings': advice(kind, None, body, opco)}
 

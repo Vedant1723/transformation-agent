@@ -44,7 +44,7 @@ def known(flow, opco, db):
             continue
         if live.flow == renamed(flow, opco, live.opco):
             same[live.opco] = live
-        elif me and live.api == me.api:
+        elif me and (live.api == me.api if me.api else live_index.shared_name(live.flow, live.opco) == live_index.shared_name(flow, opco)):
             same.setdefault(live.opco, live)
         else:
             others.setdefault(live.opco, []).append(live)
@@ -135,7 +135,7 @@ def _sibling(lives):
     return None, None
 
 
-def _place(to, source, one, same, others):
+def _place(to, source, one, same, others, typed):
     """The template as it would be in one country."""
     from app.services.template_work import lines
     two = to.opco
@@ -167,7 +167,8 @@ def _place(to, source, one, same, others):
             headers, taken = _headers(source.get('headers') if isinstance(source.get('headers'), dict) else {}, near, one, two)
             body = {**records.unmanaged(source), **texts, 'flowName': flow, 'tenantId': tenant, 'url': url, 'headers': headers}
             broken = _works(source, body, texts)
-            draft = service.draft_create('template', two, body)
+            # A key that was just entered on the page goes along. The partner's own key in that country is better.
+            draft = service.draft_create('template', two, body, {**typed, 'headers': {name: value for name, value in (typed.get('headers') or {}).items() if name not in taken}} if isinstance(typed.get('headers'), dict) else typed)
             draft['source'] = {'opco': one, 'id': str(source.get('flowName') or ''), 'tenantId': str(source.get('tenantId') or one)}
             if taken:
                 draft['keys'] = {'opco': two, 'id': sibling.flow, 'tenantId': sibling.tenant}
@@ -177,8 +178,9 @@ def _place(to, source, one, same, others):
         old = there if there is not None else source
         found['lines'] = {side: lines(str(old.get(fields[0]) or ''), str(draft['body'].get(fields[0]) or '')) for side, fields in sculpt.SIDES.items() if str(old.get(fields[0]) or '') != str(draft['body'].get(fields[0]) or '')}
         found.update(url=str(draft['body'].get('url') or ''), method=str(draft['body'].get('httpMethod') or 'POST'), headers=draft['body'].get('headers') or {})
+        found['off'] = there is not None and str(there.get('status') or '').upper() == 'DISABLED'
         if there is not None and not draft['changes']:
-            return {**found, 'state': 'same', 'why': 'It is the same there already.'}
+            return {**found, 'state': 'same', 'why': 'It is the same there already, but disabled.' if found['off'] else 'It is the same there already.'}
         return {**found, 'state': 'new' if there is None else 'there', 'draft': draft}
     except HTTPException as exc:
         return {**found, 'why': str(exc.detail)}
@@ -197,12 +199,17 @@ def replicate(request, db):
         return {**answer, **along(flow, request.opco, db)}
     live = service.fetch('template', request.opco, request.params)
     source = live
-    if request.parts:
+    if request.parts or request.values:
         # With what is changed on the page and not saved yet.
         parts = [part.model_copy(update={'template': template_work.as_live(part.template, str(live.get(sculpt.SIDES[part.direction.lower()][0]) or ''))}) for part in request.parts]
-        source = template_work._body(request.model_copy(update={'parts': parts, 'values': {}, 'name': ''}), live)
+        try:
+            # A key that is hidden on the page is the one that is live.
+            values = {name: value for name, value in records.restore({**records.hide(live), **request.values}, live).items() if name in request.values}
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        source = template_work._body(request.model_copy(update={'parts': parts, 'values': values, 'name': ''}), live)
     with ThreadPoolExecutor(max_workers=6) as pool:
-        jobs = [pool.submit(contextvars.copy_context().run, _place, to, source, request.opco, same, others) for to in request.to]
+        jobs = [pool.submit(contextvars.copy_context().run, _place, to, source, request.opco, same, others, request.values) for to in request.to]
         answer['places'] = [job.result() for job in jobs]
     activity.step('template.replicate', f"{flow} for {', '.join(p['name'] + ' (' + p['state'] + ')' for p in answer['places'])}")
     return answer

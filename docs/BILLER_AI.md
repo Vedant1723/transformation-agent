@@ -25,10 +25,12 @@ organisation as little as possible:
 - What is saved from here is put into the list at once, for every instance. `POST /biller-ai/billers` with a country reads the list again.
 - Without a country, only the countries whose billers were listed before are searched. `unread` names the others.
 - Typing errors are corrected. `meant` says what was searched instead.
+- 12 are listed, or as many as `most` says, up to 100. `total` says how many there are.
 - The organisation has no search for routes. A route is found by its own name or by a biller that uses it. One that no biller uses is opened by its
   whole ID.
 - `POST /biller-ai/partner` gives everything of one partner: which of its APIs are live in which country, and its billers. It comes from what was
-  learned, so it calls nobody.
+  learned, so it calls nobody. A template whose name does not say what it is for gets its API from the fields that it reads. When these do not say it
+  either, it is a line of its own under its own name (`known` is `false`). Words such as `prod`, `uat` or `template` in a name are no API.
 
 ## Requests it understands
 
@@ -203,7 +205,8 @@ would stop working is not offered. Nothing is saved until a person saves it.
 
 `/replicate` with `{"opco": "KE", "params": {"id": "acme-ke-ProcessTxn"}, "to": [{"opco": "UG"}, {"opco": "RW"}]}` prepares the template for each
 country. Without `to` it only says where the template (`there`) and the partner (`near`) are live already, and which other templates the partner has in
-the same country (`along`), without a call. The page can send those along, each with a call of its own.
+the same country (`along`), without a call. The page only offers those. Several templates are several calls, one for each with all of its countries.
+`parts` and `values` are what was changed on the page and is not saved yet: the templates with their samples, and every other field.
 
 What belongs to the country is changed: the currency, the dialling code, the country in every way of writing it, currency and country numbers, the time
 zone, the name of the flow and the tenant. Only texts of the output are touched, never the names of fields or the code, and `changed` lists each change.
@@ -212,7 +215,8 @@ zone, the name of the flow and the tenant. Only texts of the output are touched,
 |---|---|
 | Address | From another template of the partner in that country, when there is one. Otherwise the same address, with the country in it changed. `comes` says which |
 | Keys in headers | From that other template too. Otherwise the keys of the first country are used, and the page says so |
-| Live there already | Only its request and response templates are replaced. Its address, keys and samples stay |
+| Live there already | Only its request and response templates are replaced. Its address, keys and samples stay. `off` says that it is disabled there |
+| Every other field | As it is in the first country |
 | Texts that name the country, such as “Kenya Power bill” | Not changed by themselves, because it can be the name of a company. `says` lists them, and `texts` in `to` writes them differently |
 | `name`, `tenant` in `to` | Another name or tenant. In the same country, a name of its own is needed |
 

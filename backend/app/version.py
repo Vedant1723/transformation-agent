@@ -3,6 +3,6 @@
 Raise API_LEVEL by one whenever the UI starts to rely on something new here, and NEEDS_API_LEVEL in the UI
 (src/app/core/api.ts) with it. The UI then says so when the deployed backend is older than the page.
 """
-API_LEVEL = 5  # 1: documents in parts and gzipped. 2: learning from live templates. 5: groups and lists in templates.
+API_LEVEL = 6  # 1: documents in parts and gzipped. 2: learning from live templates. 5: groups and lists in templates. 6: replicating several templates that were searched for.
 # 3: templates as a table (/workbench), one search, what is worth a look, and the same change in other countries.
 # 4: the control room, and putting back how a record was before a change.

@@ -264,10 +264,13 @@ def partner(db, ident, presets):
         raise HTTPException(404, f'No live template belongs to “{ident}”.')
     apis = {}
     for live in sorted(lives, key=lambda live: (countries.name(live.opco), live.flow)):
-        apis.setdefault(live.api, []).append({'opco': live.opco, 'flow': live.flow, 'tenant': live.tenant, 'off': live.off})
+        # Those that say nowhere what they are for are no API together. Each is a line of its own, with its twins in other countries.
+        api = live.api or 'flow:' + live_index.shared_name(live.flow, live.opco)
+        apis.setdefault(api, []).append({'opco': live.opco, 'flow': live.flow, 'tenant': live.tenant, 'off': live.off})
     # In the order of a payment: first the standard APIs, then the others.
     order = list(presets)
-    named = [{'api': api, 'name': presets[api]['name'] if api in presets else api.capitalize() or 'Other', 'live': found} for api, found in sorted(apis.items(), key=lambda pair: (order.index(pair[0]) if pair[0] in order else 99, pair[0]))]
+    named = [{'api': api, 'name': presets[api]['name'] if api in presets else api[5:] if api.startswith('flow:') else api.capitalize(), 'known': not api.startswith('flow:'), 'live': found}
+             for api, found in sorted(apis.items(), key=lambda pair: (order.index(pair[0]) if pair[0] in order else 98 + pair[0].startswith('flow:'), pair[0]))]
     found, lists, words = [], _known(db), ident.lower().split('-')
     for place, known in lists.items():
         found += [{'opco': place, 'code': row['code'], 'name': row['name'] or row['code'], 'off': row['status'] == 'DISABLED'} for row in _list(db, place, known)[0] if _rank(words, row['code'], row['name']) is not None]

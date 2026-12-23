@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 
 from app.biller_ai import countries
 from app.knowledge.db_models import KnowledgeItemModel as Item
+from app.transformations.workbench import leaves, normalize, path_name
 
 TEMPLATE = 'LIVE_TEMPLATE'
 # Words that say what a template does and not whose it is.
@@ -20,6 +21,8 @@ DOES = set('''process processing txn txns transaction transactions trans tran lo
     pay payment payments paybill billpay bill bills billing notify notification confirm confirmation reverse reversal refund token tokens vend vending create creation account accounts get post check balance fetch
     request response req res resp reply api apis uat prod test sit dev preprod template templates flow flows sculpt json xml soap rest new old update service services info information callback advice purchase
     topup recharge prepaid postpaid collection collections disbursement disburse deposit customer partner biller billers integration sync async do call'''.split())
+# Where or how a template runs. That is no API: acme-ke-prod does not say what it does.
+WHERE = set('uat prod production test testing sit dev preprod staging live demo api apis template templates flow flows sculpt json xml soap rest new old v'.split())
 
 
 class Live(NamedTuple):
@@ -31,7 +34,7 @@ class Live(NamedTuple):
     parts: frozenset
     partner: str  # okra-water
     called: str  # Okra Water
-    api: str  # ProcessTxn, or what the name says that it does
+    api: str  # ProcessTxn, or what the name says that it does. Empty: neither the name nor its fields say it.
     found: list | None  # What is worth a look in it. None: it was read by a version that did not look.
 
 
@@ -66,11 +69,26 @@ def _live(meta, presets, words):
     from app.services.presets import suggest
     flow, opco = str(meta.get('flow') or ''), str(meta.get('country') or '')
     own, does = _whose(pieces(flow, opco))
+    does = [w for w in does if w.lower() not in WHERE]
     api = words.get(' '.join(does).lower())
     if api is None:
         api = words[' '.join(does).lower()] = suggest(' '.join(does), presets) or ' '.join(does)
     return Live(opco, str(meta.get('tenant') or opco), flow, meta.get('why') == 'Disabled in Sculpt', flow.lower(), frozenset(re.split(r'[^a-z0-9]+', flow.lower())) | {p.lower() for p in pieces(flow)},
                 '-'.join(w.lower() for w in own), ' '.join(w if w != w.lower() else w.capitalize() for w in own), api, meta.get('found'))
+
+
+def _by_fields(db, rows, presets):
+    """What a template is for when its name does not say it: the standard API whose request has most of the fields that it reads."""
+    asked = {key: {path_name(path) for path, _ in leaves(normalize(preset['request'], 'XML' if isinstance(preset['request'], str) else 'JSON'))} for key, preset in presets.items()}
+    open_ = [ident for ident, live in rows.items() if not live.api]
+    for start in range(0, len(open_), 400):
+        for ident, value in db.execute(select(Item.id, Item.value).where(Item.id.in_(open_[start:start + 400]))):
+            reads = {source for side in (value or {}).get('sides') or [] if side.get('direction') == 'REQUEST' for source in (side.get('fields') or {}).values() if source[:1] != '@' and not source.startswith(('addProps', 'header'))}
+            shares = sorted(((len(reads & fields), key) for key, fields in asked.items()), reverse=True)
+            # Two fields of ours, more than any other API has, and at least half of those that are read.
+            if shares and shares[0][0] >= 2 and shares[0][0] * 2 >= len(reads) and (len(shares) == 1 or shares[0][0] > shares[1][0]):
+                rows[ident] = rows[ident]._replace(api=shares[0][1])
+    return rows
 
 
 def entries(db):
@@ -85,7 +103,7 @@ def entries(db):
     with state.lock:
         if state.mark != mark:
             presets, ask = built_in(), select(Item.id, Item.metadata_json).where(Item.knowledge_type == TEMPLATE)
-            read = lambda rows: {ident: _live(meta, presets, state.words) for ident, meta in rows}
+            read = lambda rows: _by_fields(db, {ident: _live(meta, presets, state.words) for ident, meta in rows}, presets)
             rows = {}
             if state.mark and state.mark[1] and mark[0]:
                 # Most of the time one template was saved. A little more is read, because the clocks of two instances differ.
@@ -116,6 +134,11 @@ def size(db, opco=''):
 def called(lives):
     """How most of its templates write the partner's name."""
     return Counter(live.called for live in lives).most_common(1)[0][0]
+
+
+def shared_name(flow, opco):
+    """What the same template is called in every country: okra-water-prod for okra-water-ke-prod."""
+    return '-'.join(w.lower() for w in pieces(flow, opco)) or flow
 
 
 def of(flow, opco):

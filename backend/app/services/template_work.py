@@ -552,7 +552,7 @@ def draft(request, user=None, db=None):
         request = request.model_copy(update={'name': naming.compose(request.partner, request.opco, api, naming.usual(db, everything).get(api))})
     if request.params.get('id'):
         return draft_live(request, service.fetch('template', request.opco, request.params))
-    result = service.draft_create('template', request.opco, _body(request))
+    result = service.draft_create('template', request.opco, _body(request), request.values)
     return {**result, 'name': request.name.strip(), 'lines': _lines({}, result['body'])}
 
 

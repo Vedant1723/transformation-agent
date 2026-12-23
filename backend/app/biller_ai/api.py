@@ -143,14 +143,14 @@ def read(request: ReadRequest, user: UserModel = Depends(get_current_user)):
 def new(request: NewRequest, user: UserModel = Depends(get_current_user)):
     """A complete new record to fill in, starting from a few values."""
     body = {**service.blank(request.kind, request.opco, request.values), **request.values}
-    return {'success': True, 'data': service.draft_create(request.kind, request.opco, body)}
+    return {'success': True, 'data': service.draft_create(request.kind, request.opco, body, request.values)}
 
 
 @router.post('/draft')
 def draft(request: DraftRequest, user: UserModel = Depends(get_current_user)):
     """Check an edited record and show what would change. Nothing is saved."""
     if request.action == 'create':
-        return {'success': True, 'data': service.draft_create(request.kind, request.opco, request.body)}
+        return {'success': True, 'data': service.draft_create(request.kind, request.opco, request.body, request.body)}
     return {'success': True, 'data': service.draft_update(request.kind, request.opco, request.params, request.body)}
 
 
@@ -189,13 +189,14 @@ class FindRequest(BaseModel):
     opco: str = Field(default='', max_length=2)
     kind: Literal['', 'template', 'partner', 'biller', 'route', 'passthrough'] = Field(default='', description='What to look for. Only this is searched, so no other API is called.')
     deep: bool = Field(default=True, description='A template that is not known yet may be looked up in Sculpt. That is one call, so not with every letter.')
+    most: int = Field(default=12, ge=1, le=100, description='How many are listed. total says how many there are.')
     _opco = field_validator('opco')(known)
 
 
 @router.post('/find')
 def find(request: FindRequest, user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
     """Templates, partners, billers, routes or pass-throughs whose name has these words. A country can be one of the words."""
-    return {'success': True, 'data': finder.find(db, request.query, request.opco, request.kind, deep=request.deep)}
+    return {'success': True, 'data': finder.find(db, request.query, request.opco, request.kind, request.most, request.deep)}
 
 
 class ListRequest(BaseModel):

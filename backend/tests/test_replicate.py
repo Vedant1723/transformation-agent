@@ -255,3 +255,71 @@ def test_a_text_can_be_written_differently_for_one_country(api):
     assert odd['draft']['body']['requestTemplate'].count('remarks') == 1 and odd['says'] and '${body.request.txn.ref}' in odd['draft']['body']['requestTemplate']
     for text in ('a "quote"', '${body.x}', '<b>', 'a\nb'):
         api('workbench/replicate', 422, **FLOW, to=[{'opco': 'UG', 'texts': {'Kenya Power bill': text}}])
+
+
+# ------------------------------------------------------------------ what someone just entered
+
+HID = '••••••'
+
+
+def test_changes_that_are_not_saved_yet_go_along(api):
+    """Also those in other fields. A key that the page only shows as hidden is the one that is live."""
+    values = {'httpMethod': 'PUT', 'connectTimeout': 9000, 'headers': {'Authorization': HID, 'X-Country': 'KE', 'x-till': 'KE-7'}}
+    rwanda, uganda = api('workbench/replicate', **FLOW, values=values, to=[{'opco': 'RW'}, {'opco': 'UG'}])['places']
+    body = rwanda['draft']['body']
+    assert (body['httpMethod'], body['connectTimeout'], body['headers']) == ('PUT', 9000, {'Authorization': HID, 'X-Country': 'RW', 'x-till': 'RW-7'})
+    save(api, rwanda)
+    save(api, uganda)
+    stored = {opco: api.org.server.countries[opco].templates[f'moringa-energy-{opco.lower()}-ProcessTxn']['headers']['Authorization'] for opco in ('RW', 'UG')}
+    assert stored == {'RW': 'Basic demo-ke', 'UG': 'Basic demo-ug'}
+    assert 'could not be found' in api('workbench/replicate', 422, **FLOW, values={'headers': {'x-unknown-token': HID}}, to=[{'opco': 'RW'}])['detail']
+
+
+def test_a_key_that_was_just_entered_is_the_one_that_is_saved(api):
+    """In a copy of a template with unsaved changes, except where the partner has a key of its own, and in anything new."""
+    typed = {'headers': {'Authorization': 'Basic just-entered', 'X-Country': 'KE'}}
+    rwanda, uganda = api('workbench/replicate', **FLOW, values=typed, to=[{'opco': 'RW'}, {'opco': 'UG'}])['places']
+    assert rwanda['draft']['body']['headers']['Authorization'] == 'Basic just-entered' and uganda['draft']['body']['headers']['Authorization'] == HID
+    save(api, rwanda)
+    save(api, uganda)
+    live = lambda opco, flow: api.org.server.countries[opco].templates[flow]['headers']
+    assert live('RW', 'moringa-energy-rw-ProcessTxn')['Authorization'] == 'Basic just-entered' and live('UG', 'moringa-energy-ug-ProcessTxn')['Authorization'] == 'Basic demo-ug'
+    # A new template, and a new route: a key has to be kept until it is saved, or it is saved as dots or not at all.
+    part = {'direction': 'REQUEST', 'source_format': 'JSON', 'target_format': 'JSON', 'template': '<#assign body = JsonUtils.getJsonAsMap(input)>\n{"a": "${body.request.txn.ref}"}', 'source': '{}', 'target': ''}
+    draft = api('workbench/draft', opco='KE', parts=[part], name='fresh-ke-Pay', values={'url': 'https://x.example', 'headers': {'x-api-key': 'demo-key-not-real', 'x-b': '1'}})
+    save(api, {'draft': draft})
+    assert live('KE', 'fresh-ke-Pay') == {'x-api-key': 'demo-key-not-real', 'x-b': '1'}
+    route = api('biller-ai/new', kind='route', opco='KE', values={'routeId': 'fresh', 'uri': 'https://x.example', 'filters': [{'name': 'BasicAuth', 'args': {'username': 'demo', 'password': 'demo-password'}}]})
+    assert route['body']['filters'][0]['args'] == {'username': 'demo', 'password': 'demo-password'}
+    # What was not entered just now stays hidden.
+    assert api('biller-ai/draft', action='create', kind='route', opco='KE', body={**route['body'], 'filters': [{'name': 'BasicAuth', 'args': {'password': HID}}]})['body']['filters'][0]['args'] == {'password': HID}
+
+
+# ------------------------------------------------------------------ what a template is for
+
+@pytest.mark.parametrize('flow,partner,api', [('dstv-ke-prod', 'dstv', ''), ('dstv-ke-uat-template', 'dstv', ''), ('DSTV_KE_PROD_LOOKUP', 'dstv', 'LookupDetails'), ('zuku', 'zuku', ''), ('demo-power-ke-ProcessTxn', 'demo-power', 'ProcessTxn')])
+def test_where_a_template_runs_is_no_api(flow, partner, api):
+    from app.services.presets import built_in
+    live = live_index._live({'flow': flow, 'country': 'KE'}, built_in(), {})
+    assert (live.partner, live.api) == (partner, api)
+
+
+def test_what_a_name_does_not_say_is_seen_in_its_fields(api):
+    from app.biller_ai import learning
+    record = lambda flow, template: {'flowName': flow, 'tenantId': flow.split('-')[1].upper(), 'url': 'https://x.example', 'requestTemplate': '<#assign body = JsonUtils.getJsonAsMap(input)>\n' + template, 'requestTransformationType': 'JSONTOJSON'}
+    pays = '{"ref": "${body.request.txn.ref}", "amount": "${body.request.payer.txnAmount.total}", "phone": "${body.request.payer.account.details.msisdn}"}'
+    odd = '{"a": "${body.request.somethingElse}", "b": "${body.request.other}"}'
+    for flow, template in (('zebra-ke-prod', pays), ('zebra-ug-prod', pays), ('zebra-ke-extra', odd), ('zebra-ug-extra', odd), ('zebra-ke-more', odd)):
+        learning.learn_saved(api.learn.db, flow.split('-')[1].upper(), record(flow, template))
+    found = api('biller-ai/partner', id='zebra')
+    assert [(a['name'], a['known'], [t['flow'] for t in a['live']]) for a in found['apis']] == [('Process transaction', True, ['zebra-ke-prod', 'zebra-ug-prod'])]
+    names = lambda ident: [(a['name'], a['known'], [t['flow'] for t in a['live']]) for a in api('biller-ai/partner', id=ident)['apis']]
+    # Two that say nothing are two lines, and not one API that is called Other.
+    assert names('zebra-extra') == [('zebra-extra', False, ['zebra-ke-extra', 'zebra-ug-extra'])]
+    assert api('workbench/replicate', opco='KE', params={'id': 'zebra-ke-extra'})['there'] == ['UG'] and api('workbench/replicate', opco='KE', params={'id': 'zebra-ke-prod'})['there'] == ['UG']
+
+
+def test_as_many_templates_are_listed_as_someone_wants(api):
+    few, many = (api('biller-ai/find', query='process', kind='template', most=most) for most in (3, 60))
+    assert len(few['items']) == 3 and few['total'] == many['total'] == len(many['items']) > 3
+    api('biller-ai/find', 422, query='x', kind='template', most=1000)
