@@ -22,8 +22,8 @@ from app.services import live_index, live_templates, naming, presets, samples, t
 from app.transformations import contracts, conversions, matching, roles, template_words
 from app.transformations.meaning import kind_of, words
 from app.transformations.template_corrections import correct_bare_references
-from app.transformations.template_edit import Cannot, Editor, parts_of, shown_checks
-from app.transformations.template_outline import describe, moment_of
+from app.transformations.template_edit import Cannot, Editor, parts_of, shown_checks, steps
+from app.transformations.template_outline import describe, moment_of, written_in
 from app.transformations.template_reader import PLAIN_TEXT, Unreadable, fields_in
 from app.transformations.workbench import leaves, normalize, path_name
 
@@ -39,6 +39,14 @@ def _named(text, fmt):
     try:
         return {path_name(path): value for path, value in leaves(normalize(text, 'XML' if str(text).lstrip().startswith('<') else fmt)) if path}
     except (ValueError, TypeError, KeyError, RecursionError, etree.XMLSyntaxError):
+        return {}
+
+
+def _written(text, fmt):
+    """{name: text} of an output, or of a sample of one."""
+    try:
+        return written_in(text, fmt) if text.strip() else {}
+    except (Unreadable, RecursionError, etree.XMLSyntaxError):
         return {}
 
 
@@ -81,15 +89,14 @@ def view(part, said=(), opco=''):
     whole, completed = correct_bare_references(part.template)
     part, test = run(part.model_copy(update={'template': whole}), opco)
     given, wanted = _given(part), _named(part.target, part.target_format)
-    try:
-        written = {name: text for name, (_, text) in fields_in(test['output'], part.target_format)[1].items()} if test['output'].strip() else {}
-    except (Unreadable, etree.XMLSyntaxError):
-        written = {}
-    rows, checks, problem = [], [], ''
+    written = _written(test['output'], part.target_format)
+    if wanted and part.target.lstrip()[:1] == '<':
+        wanted = {**{name: text for name, text in _written(part.target, 'XML').items() if '@' in name}, **wanted}
+    rows, checks, lists, problem = [], [], [], ''
     try:
         editor = _editor(part, given)
         rows = describe(editor.now, editor.own_name)
-        checks = shown_checks(editor)
+        checks, lists = shown_checks(editor), editor.lists()
         template = editor.template
     except Unreadable as exc:
         problem, template = f'{CODE_ONLY}: {exc}.', part.template
@@ -97,7 +104,8 @@ def view(part, said=(), opco=''):
             # A text message, for example. That it is not JSON is no mistake.
             problem = 'This template writes plain text. Change it in the code.'
             test.update(status='passed', error='')
-    bag = None
+    rows = _all_of(rows, written)
+    bag, pool = None, None
     for row in rows:
         name = row['target_field']
         row['value'] = _short(written.get(name))
@@ -114,6 +122,11 @@ def view(part, said=(), opco=''):
             row.update({k: v for k, v in note.items() if k in ('confidence', 'reason', 'check', 'suggestions') and note.get('as') in (None, row['source_field'] or row['kind'])})
         if row['kind'] == 'field' and given and row['source_field'] not in given and not any(n.startswith(row['source_field'] + '.') for n in given):
             row['missing'] = True  # The sample has no such field, so the output shows nothing.
+        if row.get('check') and row['kind'] == 'fixed' and given:
+            # What fits best in the input as it is now, which may have been changed since.
+            known = [source for source in row.get('suggestions') or [] if source in given]
+            pool = pool or {source: (parts_of(source), value) for source, value in given.items()}
+            row['suggestions'] = known or matching.suggestions(parts_of(name), wanted.get(name), pool)
         if row.get('check') and row['kind'] == 'fixed' and (bag := bag if bag is not None else _bag(part)):
             own = str(matching.leaf(parts_of(name)))
             # What every biller needs has our own name; anything else keeps the partner's.
@@ -122,14 +135,34 @@ def view(part, said=(), opco=''):
         if name in wanted or row['kind'] == 'field':
             row['choices'] = conversions.choices(given.get(row['source_field'], wanted.get(name)), parts_of(name), row.get('format') or '')
     sent = {row['target_field'] for row in rows}
-    absent = [name for name in wanted if name not in sent and not re.search(r'\.[1-9]\d*(\.|$)', name)] if rows and wanted else []
+    absent = [name for name in wanted if name not in sent and '@' not in name and not re.search(r'\.[1-9]\d*(\.|$)', name)] if rows and wanted else []
     used = {}
     for row in rows:
         for name in [row['source_field'], *(row.get('reads') or [])]:
             used[name] = used.get(name, 0) + 1
     sources = [{'name': name, 'value': _short(value), 'used': used.get(name, 0)} for name, value in given.items() if not re.search(r'\.[1-9]\d*(\.|$)', name)]
-    return {**part.model_dump(exclude={'notes'}), 'template': template, 'rows': rows, 'checks': checks, 'sources': sources, 'test': test, 'unreadable': problem, 'completed': len(completed), 'said': list(said), 'not_sent': absent,
+    return {**part.model_dump(exclude={'notes'}), 'template': template, 'rows': rows, 'checks': checks, 'lists': lists, 'sources': sources, 'test': test, 'unreadable': problem, 'completed': len(completed), 'said': list(said), 'not_sent': absent,
             'to_check': sum(bool(row.get('check')) for row in rows), 'notes': {name: note for name, note in part.notes.items() if name in sent}}
+
+
+def _all_of(rows, written):
+    """The rows with what only shows when the template runs, such as an object that is passed on as it is. Nothing that it writes is missing in the table."""
+    one = lambda name: re.sub(r'(^|\.)\d+(?=\.|$)', r'\g<1>0', name)  # Every item of a list has the same fields.
+    known, whole = {one(row['target_field']) for row in rows}, {row['target_field']: row for row in rows}
+    known |= {name.rsplit('.', n)[0] for name in known for n in range(1, name.count('.') + 1)}  # A list that is empty in the second item only.
+    more = {}
+    for name in written:
+        if one(name) not in known:
+            more.setdefault(one(name), name)
+    for name in list(more.values())[:300]:
+        # It stands where the others of its object stand.
+        parents = [name.rsplit('.', n)[0] for n in range(1, name.count('.') + 1)]
+        near = next((at for parent in parents for at in range(len(rows) - 1, -1, -1) if rows[at]['target_field'] == parent or rows[at]['target_field'].startswith(parent + '.')), len(rows) - 1)
+        for parent in parents:
+            if parent in whole and written.get(parent) is None:
+                written[parent] = '{…}'
+        rows.insert(near + 1, {'target_field': name, 'source_field': '', 'kind': 'code', 'confidence': 1, 'reason': 'It only shows when the template runs', 'line': None})
+    return rows
 
 
 def _bag(part):
@@ -198,11 +231,14 @@ def change(request, db=None):
     found = {}
     try:
         for item in asked:
-            if item.get('add') and 'source' not in item:
-                item = {**item, 'source': _filled(editor, item['add'], found, db)}
+            called = '.'.join(map(str, steps(item['add']))) if item.get('add') else ''
+            if called and 'source' not in item:
+                item = {**item, 'source': _filled(editor, called, found, db)}
             if item.get('source') == '@now' and item.get('target'):
                 item = {**item, 'source': '@now:' + _moment(editor, item['target'])}
             editor.apply(item)
+            if called in found and editor.added:
+                found[editor.added] = found.pop(called)  # payment.note, when only note was said.
     except (Cannot, Unreadable) as exc:
         raise HTTPException(422, str(exc)) from exc
     except (KeyError, TypeError, IndexError, AttributeError) as exc:
@@ -330,19 +366,41 @@ def _format(text):
     return 'XML' if start == '<' else 'JSON' if start in ('{', '[') else 'ISO'
 
 
-def _side(direction, ours, partner, request, user, db):
-    """Generate one side: (its Part, what else there is to say about it)."""
+def _own(text, side):
+    """Our own sample, as a person entered it: (the payload, its headers, its additional properties). It can be the whole sample of a flow template,
+    and without a request in it, only the headers and additional properties are theirs: (None, headers, properties)."""
+    from app.services.paste import _json
+    body, headers, properties = sculpt.unwrap(text) if side == 'request' else (text, {}, {})
+    body = body.strip().lstrip('\ufeff')
+    if (headers or properties) and body in ('', '{}', 'null', '""'):
+        return None, headers, properties
+    try:
+        value = body if body[:1] == '<' else _json(body)
+        if value is None:
+            json.loads(body)  # It says where the mistake is.
+        if any(path for path, _ in leaves(normalize(value, 'XML' if body[:1] == '<' else 'JSON'))):
+            return value, headers, properties
+        why = 'It has no fields.'
+    except json.JSONDecodeError as exc:
+        why = f'Line {exc.lineno} has a mistake in it.' if body[:1] in ('{', '[') else 'It is neither JSON nor XML.'
+    except (ValueError, TypeError, KeyError, RecursionError, etree.XMLSyntaxError):
+        why = 'It is not complete.'
+    raise HTTPException(422, f'Our {side} could not be read. {why}')
+
+
+def _side(direction, ours, partner, request, user, db, own=False):
+    """Generate one side: (its Part, what else there is to say about it). own: a person entered our sample, so nothing is changed in it."""
     from app.schemas.workbench import Part
     sent = direction == 'REQUEST'
-    added = []
+    added, (ours, headers, properties) = [], ours
     partner_format, own_format = _format(partner), 'XML' if isinstance(ours, str) and ours.lstrip().startswith('<') else 'JSON'
-    if sent and isinstance(ours, dict):
+    if sent and isinstance(ours, dict) and not own:
         ours, added = _fill_bag(ours, partner, partner_format, db, user)
     source, target = ((own_format, ours), (partner_format, partner)) if sent else ((partner_format, partner), (own_format, ours))
     context = TransformationChatRequest(direction=direction, use_learned=request.learn, source={'format': source[0], 'payload': source[1]}, target={'format': target[0], 'payload': target[1]},
-                                        mappings=request.mappings.get(direction.lower()) or {})
+                                        mappings=request.mappings.get(direction.lower()) or {}, headers=headers, additionalProperties=properties)
     _, data = transformations.compose(context, user, db)
-    if sent and isinstance(ours, dict) and not request.ours.get('request'):
+    if sent and isinstance(ours, dict) and not own:
         sample = _realistic(ours, partner, partner_format, data['mappings'])
         if sample != ours:
             # Generated once more, because the conversions follow from the samples. What was decided stays: values we wrote ourselves prove nothing.
@@ -369,7 +427,7 @@ def _side(direction, ours, partner, request, user, db):
             note.update(reason=f"{row['source_field']} was added to our request, because this partner needs it")
         notes[row['target_field']] = note
     text = lambda value: value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
-    part = Part(direction=direction, source_format=source[0], target_format=target[0], template=data['template'], source=text(context.source.payload), target=text(context.target.payload), notes=notes)
+    part = Part(direction=direction, source_format=source[0], target_format=target[0], template=data['template'], source=text(context.source.payload), headers=headers, properties=properties, target=text(context.target.payload), notes=notes)
     return part, {'added': added, 'live_template': data.get('live_template'), 'learned': data['learned_match'], 'warnings': [w for w in data['warnings'] if 'no source mapping' not in w]}
 
 
@@ -564,9 +622,13 @@ def build(request, user, db):
             request = request.model_copy(update={'ours': {'request': found['ours']}})
     if not known['request'] and not known['response']:
         raise HTTPException(422, 'I need a sample of what the partner receives or returns: JSON, XML or field=value lines.')
+    own = {side: _own(text, side) for side, text in request.ours.items() if text.strip()}
     everything = presets.all_presets(user, db)
     preset = everything.get(request.preset)
-    if preset is None:
+    entered = {side for side, (sample, *_) in own.items() if sample is not None}
+    if preset is None and all(side in entered for side in ('request', 'response') if known[side].strip()):
+        preset = None  # Both sides of ours are known, so none of the standard APIs is needed.
+    elif preset is None:
         chosen = presets.suggest(' '.join([known['name'], re.sub(r'https?://[^/]+', '', known['url'])]), everything) if known['name'] or known['url'] else None
         from app.services.field_learning import current_model
         model = current_model(user.id, db)
@@ -577,8 +639,9 @@ def build(request, user, db):
         partner = known[side]
         if not partner.strip():
             continue
-        ours = request.ours.get(side) or presets.copy_of(preset, side)
-        made[side], problems[side] = _or_why(lambda: _side(direction, json.loads(ours) if isinstance(ours, str) and not ours.lstrip().startswith('<') else ours, partner, request, user, db))
+        sample, headers, properties = own.get(side) or (None, {}, {})
+        ours = presets.copy_of(preset, side) if sample is None else sample, headers, properties
+        made[side], problems[side] = _or_why(lambda: _side(direction, ours, partner, request, user, db, own=side in entered))
     # Everything that has to be run is run at the same time.
     jobs = {side: lambda part=found[0], more=found[1]: _or_why(lambda: {**view(part), **more}) for side, found in made.items() if found}
     if known['failure'].strip() and made.get('response'):
@@ -592,7 +655,8 @@ def build(request, user, db):
     if failed and 'response' in sides:
         _failed(sides['response'], known['failure'], failed)
     activity.step('workbench.built', 'Built from samples: ' + ', '.join(f"{side} with {len(v['rows'])} fields, {v['to_check']} to check" for side, v in sides.items()))
-    return {'kind': 'built', 'preset': {'id': preset['id'], 'name': preset['name']}, 'sides': sides, 'problems': problems, 'name': known['name'], 'url': known['url'], 'method': known['method'], 'headers': known['headers']}
+    used = preset and any(side not in entered for side in sides)
+    return {'kind': 'built', 'preset': {'id': preset['id'], 'name': preset['name']} if used else None, 'sides': sides, 'problems': problems, 'name': known['name'], 'url': known['url'], 'method': known['method'], 'headers': known['headers']}
 
 
 def _failed(side, failure, test):

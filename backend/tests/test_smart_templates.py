@@ -256,7 +256,7 @@ def test_a_template_is_read_as_a_table_with_places():
     ({'target': 'version', 'rename': 'v'}, '"v": "1.0"'),
     ({'add': 'branch', 'source': '=HQ'}, '"branch": "HQ"'),
     ({'target': 'version', 'rule': {'branches': [{'field': 'code', 'operator': 'eq', 'value': '00', 'then': 'A'}], 'else': 'B'}}, '"version": <#if ((body.request.code)?? && (body.request.code?string == "00"))>"A"<#else>"B"</#if>'),
-    ({'check': {'field': 'acct', 'type': 'required'}}, '<#stop "acct: required validation failed"></#if>\n{'),
+    ({'check': {'field': 'acct', 'type': 'required'}}, '<#stop "acct is required"></#if>\n{'),
 ])
 def test_a_change_touches_one_thing(change, expected):
     edited = editor()

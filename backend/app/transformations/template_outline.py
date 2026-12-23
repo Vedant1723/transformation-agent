@@ -9,8 +9,10 @@ import re
 from lxml import etree
 
 from app.transformations import conversions, template_reader as reader
+from app.transformations.request_context import without
 from app.transformations.template_corrections import correct_bare_references
 from app.transformations.template_reader import AT, CLOSE, MARKER, OPEN, PLACE, TA, Unreadable
+from app.transformations.workbench import path_name
 
 ANY = re.compile(f'{OPEN}(\\d+){CLOSE}|{AT}(\\d+){TA}')
 SETUP = re.compile(r'(?:\s|<#--.*?-->|<#(?:setting|ftl|import|include)\b[^>]*>)*', re.S)
@@ -25,11 +27,21 @@ class Row:
             setattr(self, name, values.get(name))
 
 
+class Holder:
+    """An object or a list of the output. `start` and `end` are where its brackets stand in the template, `count` is how many things are in it."""
+    __slots__ = ('path', 'target', 'kind', 'key', 'start', 'end', 'count')
+
+    def __init__(self, *values):
+        for name, value in zip(self.__slots__, values, strict=True):
+            setattr(self, name, value)
+
+
 class Outline:
     """The rows of a template, and what is needed to change it."""
 
-    def __init__(self, template, direction, rows, fmt, whole, blocks, free, env, begin=0):
+    def __init__(self, template, direction, rows, fmt, whole, blocks, free, env, begin=0, holders=()):
         self.template, self.direction, self.rows, self.format, self.whole, self.blocks, self.free, self.env = template, direction, rows, fmt, whole, blocks, free, env
+        self.holders = list(holders)
         self.begin = begin  # Where the output starts, after everything that only sets up variables.
 
 
@@ -107,8 +119,17 @@ def _xml_places(text):
     return text[first.start():last + 1] if first and last > 0 else text
 
 
+def name_of(path):
+    """What a value is called in the table. Learning leaves out names that could be data; a person sees every one: with a space, with a dot, or with many digits."""
+    found = reader._target(path)
+    if found is None:
+        path = path[1:] if path and isinstance(path[0], int) else path
+        found = path_name(path) if path and not any(OPEN in str(part) or part == '' for part in path) else None
+    return found
+
+
 def _xml_rows(written):
-    """[(path, content with marks)] of XML output."""
+    """[(path, content with marks)] of XML output, attributes included."""
     options = dict(resolve_entities=False, no_network=True, remove_comments=True, remove_pis=True)
     text = _xml_places(written)
     try:
@@ -123,6 +144,7 @@ def _xml_rows(written):
 
     def walk(node, path):
         children = [child for child in node if isinstance(child.tag, str)]
+        found.extend((path + ('@' + reader._bare(name),), value) for name, value in node.attrib.items())
         if not children:
             found.append((path, node.text or ''))
             return
@@ -135,6 +157,28 @@ def _xml_rows(written):
             walk(child, path + step)
     walk(root, (reader._element(root.tag),))
     return found, whole
+
+
+def _string(token):
+    """The text that a value of JSON stands for: say \\"hi\\" is say "hi"."""
+    try:
+        return json.loads(token) if token[:1] == '"' else token
+    except ValueError:
+        return token.strip('"')
+
+
+def written_in(text, target_format):
+    """{name: text} of everything in a real output, with the names of the table. Attributes and what is empty are in it too."""
+    start, found = text.lstrip()[:1], {}
+    if start in ('{', '['):
+        held = []
+        found = {name_of(path): _string(value) for path, value in reader._json_leaves(text, None, held)[0]}
+        found.update({name_of(path): bracket + '}]'[bracket == '['] for path, bracket, *_, count in held if not count and path})
+    elif start == '<':
+        found = {name_of(path): value for path, value in _xml_rows(text)[0]}
+    elif start:
+        found = {name: value for name, (_, value) in reader.fields_in(text, target_format)[1].items()}
+    return {name: value for name, value in found.items() if name}
 
 
 def _lines(written):
@@ -153,9 +197,11 @@ def _lines(written):
 
 # ------------------------------------------------------------------ reading a condition
 
-SIMPLE = re.compile(r'''^(?P<ref>[\w.@$\[\]"'-]+?)(?:!(?:""|\'\'|\(\s*""\s*\))?)?(?P<calls>(?:\?(?:string|trim|upper_case|lower_case|c))*)\s*(?P<op>==|!=|=|gte|gt|lte|lt)\s*(?:"(?P<a>[^"]*)"|'(?P<b>[^']*)'|(?P<c>-?\d+(?:\.\d+)?|true|false))$''')
+SIMPLE = re.compile(r'''^(?P<ref>[\w.@$\[\]"'-]+?)(?:!(?:""|\'\'|\(\s*""\s*\))?)?(?P<calls>(?:\?(?:string|trim|upper_case|lower_case|c|number))*)\s*(?P<op>==|!=|=|gte|gt|lte|lt)\s*(?:"(?P<a>[^"]*)"|'(?P<b>[^']*)'|(?P<c>-?\d+(?:\.\d+)?|true|false))$''')
 ONE_OF = re.compile(r'''^\[(?P<values>[^\]]*)\]\?seq_contains\(\s*(?P<ref>[\w.@$\[\]"'-]+?)(?:!"")?(?:\?(?:string|trim|upper_case|lower_case|c))*\s*\)$''')
 THERE = re.compile(r'^\(*(?P<ref>[\w.@$\[\]"\'-]+?)\)*(?:\?\?|\?has_content)$')
+# How a comparison of numbers makes sure that there is a number.
+NUMBER = re.compile(r'^\(*(?P<ref>[\w.@$\[\]"\'-]+?)\)*\?string\?matches\("\[\+-\]\?\([^"]*"\)$')
 OPS = {'==': 'eq', '=': 'eq', '!=': 'ne', 'gt': 'gt', 'gte': 'gte', 'lt': 'lt', 'lte': 'lte'}
 
 
@@ -207,10 +253,12 @@ def condition(code):
         return None
     parts = [_bare(part) for part in _apart(code, '&&')]
     if len(parts) > 1:
-        rest = [part for part in parts if not THERE.match(part) and part != 'true']
+        said = {part: THERE.match(part) or NUMBER.match(part) or re.match(r'^\(*(?P<ref>[\w.@$\[\]"\'-]+?)\)*\?size == 1$', part) for part in parts}
+        rest = [part for part in parts if not said[part] and part != 'true']
         if len(rest) != 1:
-            return None
-        found, there = condition(rest[0]), {THERE.match(part)['ref'] for part in parts if THERE.match(part)}
+            # A field that is there once is a field that is there.
+            return (next(iter({m['ref'] for m in said.values() if m})), 'exists', None) if not rest and len({m['ref'] for m in said.values() if m}) == 1 else None
+        found, there = condition(rest[0]), {m['ref'] for m in said.values() if m}
         return found if found and there <= {found[0]} else None
     # (body.code!"") == "00" is body.code == "00" for a reader.
     code = re.sub(r'''\(\s*([\w.@$\[\]"'-]+?)\s*(?:!(?:""|\'\')?)?\s*\)''', r'\1', code)
@@ -225,9 +273,13 @@ def condition(code):
     match = THERE.match(code)
     if match:
         return match['ref'], 'exists', None
-    match = re.match(r'^!\s*(.+)$', code)
+    match = re.match(r'^!\s*(.+)$', code, re.S)
     there = THERE.match(_bare(match[1])) if match else None
-    return (there['ref'], 'not_exists', None) if there else None
+    if there:
+        return there['ref'], 'not_exists', None
+    # Only a list in brackets: !a == "b" would be about the a.
+    inner = ONE_OF.match(_bare(match[1])) if match else None
+    return (inner['ref'], 'not_in', [a or b for a, b in re.findall(r'"([^"]*)"|\'([^\']*)\'', inner['values'])]) if inner else None
 
 
 def _rule(text, name_of):
@@ -288,9 +340,37 @@ FORMS = [
 TAIL = re.compile(r'(?:\?(?:json_string|xml|xhtml|html|url|string|c|number|js_string))+$')
 
 
+FIXED = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\d+(?:\.\d+)?''')
+
+
+def default_of(code):
+    """(before, after, text) of an expression: ${(body.currency)!"KES"} writes KES when there is no currency. text is None when it has no default: then the
+    template stops. None when it has several, or one that is no fixed text."""
+    tokens = [(m[0], *m.span()) for m in reader.TOKEN.finditer(code) if not m[0].isspace()]
+    found = []
+    for i, (word, start, end) in enumerate(tokens):
+        if word == '??' or word in ('&&', '||', '+') or word == '?' and i + 1 < len(tokens) and tokens[i + 1][0] in ('then', 'switch', 'has_content'):
+            return None  # It chooses in its own way.
+        before = tokens[i - 1][0] if i else ''
+        if word != '!' or not (before in (')', ']') or reader._quoted(before or '-') or reader.NAME.match(before)):
+            continue
+        after = [token[0] for token in tokens[i + 1:i + 4]]
+        if after and FIXED.fullmatch(after[0]):
+            found.append((code[:start], code[tokens[i + 1][2]:], reader._unquoted(after[0]) if reader._quoted(after[0]) else after[0]))
+        elif after and after[0] == '(' and len(after) == 3 and FIXED.fullmatch(after[1]) and after[2] == ')':
+            found.append((code[:start], code[tokens[i + 3][2]:], reader._unquoted(after[1]) if reader._quoted(after[1]) else after[1]))
+        elif not after or after[0] in (')', ']', ','):
+            found.append((code[:start], code[end:], ''))
+        else:
+            return None
+    return (code, '', None) if not found else found[0] if len(found) == 1 else None
+
+
 def format_of(code):
     """The conversion in an expression, when it is one that conversions.py knows. '' when the value goes as it is, None when something else happens to it."""
-    code = _bare(re.sub(r'!(?:""|\'\'|"null"|0|\(\s*""\s*\))?$', '', code.strip()))
+    code = code.strip()
+    given = default_of(code)
+    code = _bare(given[0] + given[1] if given else re.sub(r'!(?:""|\'\'|"null"|0|\(\s*""\s*\))?$', '', code))
     for attempt in (code, TAIL.sub('', code)):
         for form, name in FORMS:
             match = form.match(_bare(attempt))
@@ -309,7 +389,7 @@ def outline(template, direction='REQUEST', target_format='JSON'):
     if len(template) > reader.MAX_TEMPLATE:
         raise Unreadable('it is too long')
     template, _ = correct_bare_references(template)
-    pieces = reader._pieces(template)
+    pieces = reader._pieces(without(template))
     nodes = reader._Tree(pieces).inside()
     macros = {reader._macro(n[1])[0]: (reader._macro(n[1])[1], n[2]) for n in nodes if n[0] == 'macro'}
     env = {'#printers': frozenset(reader._macro(n[1])[0] for n in nodes if n[0] in ('macro', 'function') and reader._prints_any(n)),
@@ -318,13 +398,13 @@ def outline(template, direction='REQUEST', target_format='JSON'):
            **{n: reader.Value([('headers',)], 'direct') for n in reader.HEADERS}, **{n: reader.Value([('addProps',)], 'direct') for n in reader.PROPERTIES}}
     free = not re.search(r'\bbody\b|\binput\b|\bxml\s*\[', template)
     blocks = _blocks(pieces)
-    rows, seen, fmt, whole, problem, last_env, begin = {}, {}, target_format, True, None, env, None
+    rows, seen, fmt, whole, problem, last_env, begin, holders = {}, {}, target_format, True, None, env, None, {}
     for choice in range(min(reader._widest(nodes), reader.MAX_VARIANTS)):
         writer = reader._Writer(dict(env), dict(macros), free, places=True)
         try:
             written = writer.write(nodes, choice)
             written = re.sub(rf'^(?:\s|{AT}\d+{TA}|{OPEN}\d+{CLOSE})+(?=[{{\[<])', _start_at, written)
-            made, fmt, complete = _rows(written, writer, direction, target_format)
+            made, fmt, complete, held = _rows(written, writer, direction, target_format)
             if begin is None:
                 first = re.search(rf'^(?:\s|{AT}\d+{TA})*', written).end()
                 begin = _Places(written, writer.origins, writer.calls).start(first) if first < len(written) else len(template)
@@ -339,37 +419,60 @@ def outline(template, direction='REQUEST', target_format='JSON'):
             if row.target not in rows:
                 rows[row.target] = row
             seen.setdefault(row.target, []).append(row)
+        for holder in held:
+            # What is empty in one branch can have something in it in another.
+            known = holders.setdefault((holder.path, holder.start, holder.end), holder)
+            known.count = max(known.count, holder.count)
+    filled = {path[:n] for path in (row.path for row in rows.values()) for n in range(len(path))}
+    rows = {target: row for target, row in rows.items() if not (row.how == 'empty' and row.path in filled)}
     if not rows and not problem and not _strip_places(written).strip():
         return Outline(template, direction, [], fmt, whole, blocks, free, last_env, len(template))  # It only sets up variables, so it sends no body.
+    if not rows and not problem and holders and not any(holder.count for holder in holders.values()):
+        return Outline(template, direction, [], fmt, whole, blocks, free, last_env, begin or 0, holders.values())  # {}: the first field can be added.
     if not rows:
         raise problem if isinstance(problem, Unreadable) else Unreadable('its output could not be read') if problem else reader.NoFields('It writes no fields')
-    result = Outline(template, direction, [], fmt, whole, blocks, free, last_env, begin or 0)
+    result = Outline(template, direction, [], fmt, whole, blocks, free, last_env, begin or 0, [holder for holder in holders.values() if holder.start is not None and holder.end is not None])
     for target, row in rows.items():
         _finish(row, seen[target], result)
         result.rows.append(row)
-    result.rows.sort(key=lambda row: (row.start is None, row.start or 0))
+    # In the order of the output. What has no place in the text stays behind what comes before it.
+    order, at = {}, 0
+    for row in result.rows:
+        at = at if row.start is None else row.start
+        order[row.target] = at
+    result.rows.sort(key=lambda row: order[row.target])
     return result
 
 
 def _rows(written, writer, direction, target_format):
     plain = _strip_places(written)
     start = plain.lstrip()[:1]
-    places, found, whole = _Places(written, writer.origins, writer.calls), [], True
+    places, found, whole, holders = _Places(written, writer.origins, writer.calls), [], True, []
     if start in ('{', '['):
-        fmt, spans = 'JSON', []
-        leaves, whole = reader._json_leaves(written, spans)
+        fmt, spans, held = 'JSON', [], []
+        leaves, whole = reader._json_leaves(written, spans, held)
         for (path, text), (key, (first, last)) in zip(leaves, spans):
             found.append((path, text, places.start(first), places.end(last), key and (places.start(key[0]), places.end(key[1]))))
+        for path, bracket, key, first, last, count in held:
+            at = (places.start(first[0]), places.end(last[1]), key and (places.start(key[0]), places.end(key[1])))
+            holders.append(Holder(path, name_of(path) or '', bracket, at[2], *at[:2], count))
+            if not count and path:
+                found.append((path, bracket + '}]'[bracket == '['], *at))
     elif start == '<':
         fmt = 'XML'
         leaves, whole = _xml_rows(written)
         for path, text in leaves:
             marks = [m for m in ANY.finditer(text)]
+            if str(path[-1])[:1] == '@':
+                # Inside a tag there are no marks of places, so only a value that is one expression can be found again.
+                origin = writer.origins[int(marks[0][1])] if len(marks) == 1 and marks[0][0] == text and marks[0][1] is not None else None
+                found.append((path, text, *(origin[:2] if origin else (None, None)), None))
+                continue
             first = next((int(m[2]) for m in marks if m[2] is not None), None)
             last = max((int(m[2]) for m in marks if m[2] is not None), default=None)
             found.append((path, text, first, last, None))
     elif not start:
-        return [], target_format, True
+        return [], target_format, True, []
     else:
         fmt = 'ISO' if target_format == 'ISO' else 'FORM'
         for path, first, last, key in _lines(written):
@@ -379,15 +482,16 @@ def _rows(written, writer, direction, target_format):
         fmt = 'ISO' if all(path[0].isdigit() for path, *_ in found) else fmt
     rows = []
     for path, text, first, last, key in found:
-        target = reader._target(path)
+        target = name_of(path)
         if target is None:
             whole = False
             continue
+        whole = whole and reader._target(path) is not None
         marks = [(writer.values[int(n)], writer.origins[int(n)]) for n in MARKER.findall(text)]
         clean = _strip_places(text)
-        how, source = reader._content(clean, writer.values, direction)
+        how, source = ('empty', None) if text in ('{}', '[]') and fmt == 'JSON' else reader._content(clean, writer.values, direction)
         rows.append(Row(path=path, target=target, how=how, source=source, start=first, end=last, key=key, marks=marks, text=clean, fmt=fmt))
-    return rows, fmt, whole
+    return rows, fmt, whole, holders
 
 
 def _finish(row, variants, result):
@@ -404,7 +508,7 @@ def _finish(row, variants, result):
             row.marks = only[0].marks
         else:
             row.how, row.source = 'conditional', None
-    if row.fmt == 'XML' and row.start is not None:
+    if row.fmt == 'XML' and row.start is not None and str(row.path[-1])[:1] != '@':
         # A text inside one element has a mark in front only; it ends where the element closes.
         row.end = max(row.end, template.find('</', row.end) if '</' in template[row.end:] else row.end)
     if row.start is None or row.end is None or row.end < row.start:
@@ -471,6 +575,24 @@ def moment_of(code):
     return next(found for found in match.groups() if found) if match else None
 
 
+def absent(row, said):
+    """{'absent': what is written when the input does not have this field}. None: the template stops there. Nothing at all when that is worked out in another way."""
+    if len(row.marks) != 1 or not row.marks[0][1] or row.marks[0][1][4] or '<#if' in said:
+        return {}
+    found = default_of(row.marks[0][1][2])
+    if not found or not found[2]:
+        return {'absent': found[2]} if found else {}
+    if found[2] == 'null' and not row.quoted and row.fmt == 'JSON':
+        return {'absent': ''}
+    # What is not escaped behind it stands escaped in the template.
+    said, escaped = found[2], re.search(r'\?(?:json_string|js_string|xml|html|xhtml)\b', found[1])
+    if not escaped and row.fmt == 'JSON' and row.quoted:
+        said = literal_value(f'"{said}"')
+    elif not escaped and row.fmt == 'XML':
+        said = said.replace('&lt;', '<').replace('&gt;', '>').replace('&amp;', '&')
+    return {'absent': said}
+
+
 def describe(outlined, names=None):
     """The table for a person: one dictionary per output value. `names` turns a field the template reads into the sample's own name for it."""
     names = names or (lambda name: name)
@@ -481,6 +603,8 @@ def describe(outlined, names=None):
         around = MARKER.sub('\0', row.text)
         if row.how == 'conditional':
             item.update(kind='rule' if row.rule else 'code', rule=row.rule and {'target': row.target, 'branches': [{**b, 'field': names(b['field'])} for b in row.rule['branches']], 'else': row.rule['else']}, reads=[names(s) for s in row.sources])
+        elif row.how == 'empty':
+            item.update(kind='empty', source_field='=' + row.text)
         elif row.how == 'fixed':
             item.update(kind='fixed', source_field='=' + str(literal_value(row.text)))
         elif row.how == 'made':
@@ -488,8 +612,8 @@ def describe(outlined, names=None):
             pattern = moment_of(code) if around.strip('"\'') == '\0' else None
             item.update(kind='now' if pattern else 'code', source_field='@now:' + pattern if pattern else '')
         elif row.how in ('direct', 'changed') and row.source and not row.source.startswith('@') and row.format is not None:
-            item.update(kind='field', source_field=names(row.source), **({'format': row.format, 'format_label': conversions.label(row.format)} if row.format else {}))
-        elif row.how in ('direct', 'changed', 'combined') and row.marks and all(v.how in ('direct', 'changed') and len(v.paths) == 1 and origin and format_of(origin[2]) == '' for v, origin in row.marks) and '<#' not in said:
+            item.update(kind='field', source_field=names(row.source), **({'format': row.format, 'format_label': conversions.label(row.format)} if row.format else {}), **absent(row, said))
+        elif row.how in ('direct', 'changed', 'combined') and row.marks and all(v.how in ('direct', 'changed') and len(v.paths) == 1 and origin and format_of(origin[2]) == '' and (default_of(origin[2]) or ('', '', '?'))[2] in (None, '') for v, origin in row.marks) and '<#' not in said:
             sources = iter([reader._source(v.paths[0], outlined.direction) for v, _ in row.marks])
             text = ''.join('{' + names(next(sources) or '?') + '}' if piece == '\0' else piece for piece in re.split('(\0)', literal_value(around)) if piece)
             item.update(kind='text', source_field='@text:' + text) if '{?}' not in text else item.update(reads=[names(s) for s in row.sources])

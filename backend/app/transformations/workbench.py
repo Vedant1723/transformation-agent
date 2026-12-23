@@ -253,7 +253,7 @@ def generate(request, learned=None, similar=(), model=None, live=(), learned_for
     sources = indexed_fields(source,'Source')
     targets = indexed_fields(target,'Target')
     source_lists = collections(source, request.source.format.upper() == 'XML')
-    loops, loop_warnings = plan_loops(target, source_lists, request.target.format.upper() == 'XML')
+    loops, loop_warnings = plan_loops(target, source_lists, request.target.format.upper() == 'XML', source)
     for plan in loops.values():
         if not any(p[:len(plan['prototype'])] == plan['prototype'] for p,v in sources.values()):
             raise ValueError(f"Collection {path_name(plan['source'])} has no sample fields. Add one representative item for generation; the generated loop accepts empty lists at runtime.")
@@ -311,6 +311,9 @@ def generate(request, learned=None, similar=(), model=None, live=(), learned_for
                 # header is a legacy alias of headers; offering both makes every header match ambiguous.
                 and not (request.direction == 'REQUEST' and request.headers and pair[0][0] == 'header')}
 
+    def said(value):
+        return '' if value is None or isinstance(value, (bool, dict, list)) else str(value).strip().casefold()
+
     def match(name, path, value):
         """(source, confidence, reason) for an output nobody decided yet, from the strongest evidence to the weakest."""
         pool = pool_for(path)
@@ -324,6 +327,11 @@ def generate(request, learned=None, similar=(), model=None, live=(), learned_for
             found, sure, _ = matching.find(path, value, inside, samples, model, 'RESPONSE')
             if found:
                 chosen, confidence, reason = found, min(sure, .8), f'From the first entry of {path_name(owner(sources[found][0]))}'
+        if not chosen and target_owner(path) is not None and said(value) not in ('', '0', '1') and not matching.SECRETS.search(str(matching.leaf(path))):
+            # One item of a list has few fields, so that the same value stands in both says something, however short it is.
+            shared = [n for n, (source, other) in pool.items() if said(other) == said(value) and not matching.opposite(path, source) and not roles.clash(path, source)]
+            if len(shared) == 1:
+                chosen, confidence, reason = shared[0], .8, matching.SAME_VALUE
         scalar = [n for n, pair in pool.items() if pair[0] == source_lists.get(target_owner(path))]
         if len(scalar) == 1:
             chosen, confidence, reason = scalar[0], 1.0, 'Scalar collection item'

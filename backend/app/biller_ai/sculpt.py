@@ -145,6 +145,33 @@ def _differences(output, expected, fmt):
     return [f'{path} is missing' for path in sorted(wanted - made)] + [f'{path} is not expected' for path in sorted(made - wanted)]
 
 
+def render(template, direction, sample, headers, properties, source_format, target_format):
+    """What a template writes for exactly this input: {'status': passed, failed or untested, 'error', 'output', 'note'}."""
+    result = {'status': 'failed', 'error': '', 'output': '', 'note': ''}
+    try:
+        payload = _parse(sample, source_format)
+    except (ValueError, TypeError, etree.XMLSyntaxError) as exc:
+        return {**result, 'error': f'The saved sample is not valid {source_format}: {exc}'}
+    try:
+        rendered = FreeMarkerRuntimeClient().execute(template, payload, direction, additionalProperties=properties, headers=headers,
+                                                     source_format=source_format, target_format=target_format)
+    except (httpx.HTTPError, ValueError) as exc:
+        return {**result, 'status': 'untested', 'note': f'The template could not be tested, because the renderer is not available ({type(exc).__name__}).'}
+    if not rendered.get('success'):
+        return {**result, 'error': str(rendered.get('validation_message') or rendered.get('error') or 'The renderer rejected the template.')}
+    result['output'] = output = rendered.get('output', '')
+    try:
+        if target_format == 'JSON':
+            strict_json(output)
+        elif target_format == 'XML':
+            xml_root(output)
+        else:
+            normalize(output, 'ISO')
+    except (ValueError, TypeError, etree.XMLSyntaxError) as exc:
+        return {**result, 'error': f'The output is not valid {target_format}: {exc}'}
+    return {**result, 'status': 'passed'}
+
+
 def test_side(part):
     """Render one side with its saved sample and compare the result with the saved expected output."""
     side, template, source_format, target_format = part['side'], part['template'], part['sourceFormat'], part['targetFormat']
@@ -167,34 +194,14 @@ def test_side(part):
             # It reads nothing from the input, so any input will do.
             sample = '<root/>' if source_format == 'XML' else '{}'
             result['input'] = sample
-    try:
-        payload = _parse(sample, source_format)
-    except (ValueError, TypeError, etree.XMLSyntaxError) as exc:
-        result.update(status='failed', error=f'The saved sample is not valid {source_format}: {exc}')
-        return result
-    try:
-        rendered = FreeMarkerRuntimeClient().execute(template, payload, side.upper(), additionalProperties=properties, headers=headers,
-                                                     source_format=source_format, target_format=target_format)
-    except (httpx.HTTPError, ValueError) as exc:
-        result['note'] = (result['note'] + ' ' if result['note'] else '') + f'The template could not be tested, because the renderer is not available ({type(exc).__name__}).'
-        return result
-    if not rendered.get('success'):
-        result.update(status='failed', error=str(rendered.get('validation_message') or rendered.get('error') or 'The renderer rejected the template.'))
-        return result
-    output = rendered.get('output', '')
-    result['output'] = output
-    try:
-        if target_format == 'JSON':
-            strict_json(output)
-        elif target_format == 'XML':
-            xml_root(output)
-        else:
-            normalize(output, 'ISO')
-    except (ValueError, TypeError, etree.XMLSyntaxError) as exc:
-        result.update(status='failed', error=f'The output is not valid {target_format}: {exc}')
+    done = render(template, side.upper(), sample, headers, properties, source_format, target_format)
+    result.update(status=done['status'], error=done['error'], output=done['output'])
+    if done['note']:
+        result['note'] = (result['note'] + ' ' if result['note'] else '') + done['note']
+    if done['status'] != 'passed':
         return result
     if part['expected'].strip() and not result['note'].startswith('No sample'):
-        result['differences'] = _differences(output, part['expected'], target_format)
+        result['differences'] = _differences(done['output'], part['expected'], target_format)
         result['status'] = 'different' if result['differences'] else 'passed'
         if not result['differences']:
             result['note'] = (result['note'] + ' ' if result['note'] else '') + 'The output has the same fields as the expected output saved with the template.'

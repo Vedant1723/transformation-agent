@@ -147,8 +147,9 @@ and what it writes for the sample. All paths are under `/transformation-agent/ap
 |---|---|
 | `POST /live` | A live template by country and flow name: both sides as a table, and what is worth a look in them (`found`) |
 | `POST /open` | The same for any template text, with or without a sample |
-| `POST /build` | Templates for both sides from samples of the partner, or from anything pasted: JSON, XML, ISO lines, cURL with its reply, a template, a Sculpt record |
+| `POST /build` | Templates for both sides from samples of the partner, or from anything pasted: JSON, XML, ISO lines, cURL with its reply, a template, a Sculpt record. Our side comes from a standard API (`preset`, or the one that fits), or from our own samples: `"ours": {"request": …, "response": …}` |
 | `POST /change` | One change, or several: `{"target": "status", "source": "result_code"}`, or in words, `send the date as 22/12/2026` |
+| `POST /test` | Tries a template with inputs. Without `inputs` it suggests those worth trying; with them it says what each gives (`runs`), whether that is as it should be, and what would put it right |
 | `POST /approve` | Remembers how the fields are filled, for the next partner |
 | `POST /draft` | What saving to Sculpt would change, line by line. The answer goes to `/biller-ai/apply`, which saves it |
 | `POST /elsewhere` | The same change in the other countries of this partner, as a draft for each |
@@ -156,7 +157,25 @@ and what it writes for the sample. All paths are under `/transformation-agent/ap
 
 - **A change touches one expression.** Everything else in the template stays as it was, down to the spaces, and the result is read again to
   make sure that the change did what was asked.
-- **What cannot be shown as a table** (macros of its own, plain text) opens as code, with its output beside it.
+- **What cannot be shown as a table** (macros of its own, plain text) opens as code, with its output beside it. What it writes is listed too.
+- **The table is complete.** Empty objects and lists, attributes of XML, fields with unusual names and what only shows when the template runs are in it.
+- **Groups and lists** are made on the way: `{"add": "customer.address.city"}`, `{"add": "items[].code", "source": "lines.0.sku"}`. `"exact": true` counts from
+  the top level; without it, the end of a name is enough. A list that is begun like this gets one item for every item of the list that its first field
+  comes from. `{"target": "items", "each": "lines"}` does the same with one that has a single item, and `{"target": "customer", "remove": true}` takes a
+  whole group or list away. `lists` in the answer says which list of the input fills which one of the output.
+- **Only some items of a list:** `{"target": "items", "only": {"field": "lines.0.type", "operator": "in", "value": ["BILL"]}}`, and `"only": null` for all of
+  them. `lists` in the answer has the condition, or its code when it is written in another way.
+- **When the input does not have a field:** `{"target": "currency", "absent": "KES"}` writes KES, `""` leaves it empty, and `null` stops the template, so that
+  nothing is sent. `absent` of a row says how it is now. In words: `send KES when currency is missing`.
+- **Checks** stop the template before it writes anything: `{"check": {"field": "meter", "type": "length", "value": 10, "message": "The meter number has 10
+  digits"}}`. The types are `required`, `min`, `max`, `length`, `min_length`, `max_length`, `enum`, `regex`, `type` (number or boolean) and `email`.
+- **Our own samples** are used as they are. `ours.request` can be the payload, or the whole sample of a flow template with `inputRequest`, `inputHeaders` and
+  `additionalProperties`. With an empty `inputRequest`, only the headers and additional properties are taken from it, and the request from the standard API.
+  `preset` in the answer is `null` when no standard API was needed.
+- **Testing** is made of the sample. It tries every value that a condition asks for, what each check should stop, empty and longer lists, an amount with seven
+  digits, a text with quotes, `&` and `<`, and the input without each field that is used. `ok` of a run is `true`, `false`, or `null` when only a person can say:
+  a field that is missing makes the template fail, and whether that can happen is not known here. `fixes` are changes of the template text, by character.
+  Without a phone number, an account, an amount or our reference nothing should be sent, so failing is right there.
 - **The output is real.** Each side is rendered with the sample in the template (`requestInput`, `responsePayload`). Without one, a sample is made
   from the fields that the template reads, with what they would hold in that country: a phone number, its currency, the date of today. It is only shown:
   a live template does not get it with a change (`made` says so). A sample that a person writes is saved.

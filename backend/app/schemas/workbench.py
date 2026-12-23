@@ -1,6 +1,6 @@
 """What the page sends to open, change and build a transformation. A template is always sent whole: it is the only truth about itself."""
 import re
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -46,10 +46,33 @@ class BuildRequest(BaseModel):
     response: str = Field(default='', max_length=MAX_TEXT)
     failure: str = Field(default='', max_length=MAX_TEXT)
     preset: str = Field(default='', max_length=80, description='The standard API on our side. Empty: the one that fits best.')
-    ours: dict[str, str] = Field(default_factory=dict, description='Our own samples, request and response, instead of a standard API.')
+    ours: dict[Literal['request', 'response'], Annotated[str, Field(max_length=MAX_TEXT)]] = Field(default_factory=dict, description='Our own samples, request and response, instead of a standard API.')
     country: str = Field(default='', max_length=2)
     mappings: dict[str, dict[str, str]] = Field(default_factory=dict, description='Decisions to keep, by side.')
     learn: bool = True
+
+    @field_validator('ours', mode='before')
+    @classmethod
+    def as_texts(cls, value):
+        import json
+        return {side: '' if said is None else said if isinstance(said, str) else json.dumps(said, ensure_ascii=False) for side, said in value.items()} if isinstance(value, dict) else value
+
+
+class TestInput(BaseModel):
+    """One input to try a template with, and what should come of it."""
+    __test__ = False  # No test of pytest.
+    id: str = Field(default='', max_length=40)
+    name: str = Field(default='', max_length=300)
+    source: str = Field(default='', max_length=MAX_TEXT)
+    headers: dict[str, Any] = Field(default_factory=dict)
+    properties: dict[str, Any] = Field(default_factory=dict)
+    expect: dict[str, Any] = Field(default_factory=dict, description='As it was suggested. Empty for an input of your own.')
+
+
+class TryRequest(BaseModel):
+    part: Part
+    inputs: list[TestInput] = Field(default_factory=list, max_length=40, description='None: inputs worth trying are suggested.')
+    opco: str = Field(default='', max_length=2, description='Whose values a sample gets that has to be made up.')
 
 
 class ApproveRequest(BaseModel):
@@ -103,7 +126,7 @@ class ReplicateRequest(BaseModel):
 
 class DraftRequest(BaseModel):
     opco: str = Field(max_length=2)
-    parts: list[Part] = Field(min_length=1, max_length=2)
+    parts: list[Part] = Field(max_length=2, description='The templates. None when only other values of a live template change.')
     params: dict[str, str] = Field(default_factory=dict, description='The live template to change, as it was opened. Empty: a new one.')
     name: str = Field(default='', max_length=120, description='The flow name of a new template. Without one, it is made from the partner, the way live templates are named.')
     partner: str = Field(default='', max_length=120, description='Who a new template is for, such as Kilima Power.')
@@ -111,3 +134,9 @@ class DraftRequest(BaseModel):
     values: dict[str, Any] = Field(default_factory=dict, description='Other values of the record, such as url and httpMethod.')
     complete: bool = Field(default=False, description='Also write the braces around references that are live without them, such as $body.x.')
     _opco = field_validator('opco')(_country)
+
+    @model_validator(mode='after')
+    def something(self):
+        if not self.parts and not self.params.get('id'):
+            raise ValueError('A new template needs a request or a response template.')
+        return self

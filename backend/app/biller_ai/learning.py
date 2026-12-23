@@ -34,7 +34,7 @@ from app.knowledge.db_models import KnowledgeItemModel as Item
 from app.services import live_templates, template_check, template_review
 from app.transformations.template_corrections import correct_bare_references
 from app.transformations.template_outline import outline
-from app.transformations.template_reader import PASSED_ON, VERSION, NoFields, Unreadable
+from app.transformations.template_reader import PASSED_ON, VERSION, NoFields, Unreadable, _target as target_of
 
 RUN = 'LEARNING_RUN'
 # The last step, after all countries. Its row stands beside theirs.
@@ -184,7 +184,8 @@ def _worth_a_look(record, run):
             continue
         source, target = sculpt.formats(record.get(kind))
         try:
-            rows = outline(correct_bare_references(text)[0], side.upper(), target).rows
+            # A name that could be data, such as a phone number, is not kept.
+            rows = [row for row in outline(correct_bare_references(text)[0], side.upper(), target).rows if target_of(row.path)]
         except (Unreadable, etree.XMLSyntaxError, RecursionError, ValueError, IndexError):
             rows = []
             line = run(template_review.broken, text, side.upper(), source, target) if run else 0

@@ -93,7 +93,7 @@ def look(direction, template, target_format, rows=None, address='', headers=None
     for name, value in fixed.items():
         if matching.SECRETS.search(str(matching.leaf(_path(name)))) and len(value.strip()) >= 4 and value.strip().lower() not in PLACEHOLDERS:
             found.append({'kind': 'secret', 'field': name})
-    known = all(row.how in ('direct', 'changed', 'fixed', 'made', 'combined') for row in rows)
+    known = all(row.how in ('direct', 'changed', 'fixed', 'made', 'combined', 'empty') for row in rows)
     parts = {roles.role(_path(name))[0] for name in reads}
     made = any(row.how == 'made' and roles.by_name(_path(row.target))[0] == 'reference' for row in rows)
     if known and 'amount' in parts and 'reference' not in parts and not made and not re.search(r'[${]', address + str(headers or '')) and not any(roles.by_name(_path(name))[0] == 'reference' for name in fixed):

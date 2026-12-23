@@ -10,6 +10,7 @@ import re
 
 from lxml import etree
 
+from app.transformations.request_context import without
 from app.transformations.template_corrections import correct_bare_references
 from app.transformations.workbench import path_name
 
@@ -673,8 +674,10 @@ def _macro(code):
 JSON = re.compile(r'''\s+|\ue002\d+\ue003|//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{}\[\]:,]|[^\s{}\[\]:,"]+''', re.S)
 
 
-def _json_leaves(text, spans=None):
-    """([(path, text)], is it complete) of JSON output. `spans` gets, for each of them, where the key and the value start and end. Missing and extra commas are fine: conditions leave those behind. So are comments and single quotes."""
+def _json_leaves(text, spans=None, holders=None):
+    """([(path, text)], is it complete) of JSON output. `spans` gets, for each of them, where the key and the value start and end. Missing and extra commas are fine: conditions leave those behind. So are comments and single quotes.
+
+    `holders` gets every object and list: (path, its bracket, where its key is, where its brackets are, how many things are in it)."""
     tokens, where, at = [], [], 0
     while at < len(text):
         match = JSON.match(text, at)
@@ -699,7 +702,7 @@ def _json_leaves(text, spans=None):
         token = peek()
         at += 1
         if token in ('{', '['):
-            index, closing = 0, '}' if token == '{' else ']'
+            index, closing, opened = 0, '}' if token == '{' else ']', at - 1
             while True:
                 while peek() == ',':
                     at += 1
@@ -711,6 +714,8 @@ def _json_leaves(text, spans=None):
                     return
                 if peek() == closing:
                     at += 1
+                    if holders is not None:
+                        holders.append((path, token, where[key_at] if key_at is not None else None, where[opened], where[at - 1], index))
                     return
                 if token == '{':
                     key = peek()
@@ -719,6 +724,7 @@ def _json_leaves(text, spans=None):
                     at += 2
                     key = PLACE.sub('', key) if spans is not None else key
                     value(path + (key[1:-1] if key[0] in '"\'' else key,), at - 2)
+                    index += 1
                 else:
                     value(path + (index,))
                     index += 1
@@ -927,7 +933,7 @@ def read_template(template, direction='REQUEST', target_format='JSON'):
     if len(template) > MAX_TEMPLATE:
         raise Unreadable('it is too long')
     template, _ = correct_bare_references(template)
-    tree = _Tree(_pieces(template))
+    tree = _Tree(_pieces(without(template)))
     nodes = tree.inside()
     macros = {_macro(n[1])[0]: (_macro(n[1])[1], n[2]) for n in nodes if n[0] == 'macro'}
     printers = frozenset(_macro(n[1])[0] for n in nodes if n[0] in ('macro', 'function') and _prints_any(n))

@@ -14,6 +14,16 @@ def setup(xml=False):
         '<#assign body = ' + merge + '"addProps": additionalProperties!(body.addProps!{}), "headers": headers!(body.headers!(body.header!{})), "header": headers!(body.headers!(body.header!{}))}>\n')
 
 
+_SETUPS = tuple(setup(xml).rstrip('\n') for xml in (False, True))
+
+
+def without(template):
+    """The same text, as long as before, with blanks where these lines stand. They only make sure that body.request, headers and addProps are there."""
+    for lines in _SETUPS if CONTEXT_MARKER in template else ():
+        template = template.replace(lines, re.sub(r'[^\n]', ' ', lines))
+    return template
+
+
 def is_request(template):
     """A template that reads the gateway's request envelope is for a request, also when nobody says so."""
     return CONTEXT_MARKER in template or re.search(r'\bbody\.(?:request|headers|header|addProps)\b', template) is not None

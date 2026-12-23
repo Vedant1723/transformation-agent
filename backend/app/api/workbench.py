@@ -6,9 +6,9 @@ from app.core import person
 from app.core.auth import get_current_user
 from app.database.session import get_db
 from app.models.user import UserModel
-from app.schemas.workbench import ApproveRequest, BuildRequest, ChangeRequest, DraftRequest, LiveRequest, Part, ReplicateRequest
+from app.schemas.workbench import ApproveRequest, BuildRequest, ChangeRequest, DraftRequest, LiveRequest, Part, ReplicateRequest, TryRequest
 from app.services import replicate as copies
-from app.services import same_change, template_work
+from app.services import same_change, template_tests, template_work
 
 router = APIRouter(prefix='/api/v1/workbench', tags=['Workbench'], dependencies=[Depends(person.required)])
 
@@ -23,6 +23,12 @@ def open_template(request: Part, user: UserModel = Depends(get_current_user)):
 def change(request: ChangeRequest, user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
     """Change one thing and leave everything else as it is. In plain words, or as {target, source}, {target, format}, {target, rule}, {add}, {target, ask}, {check} and so on."""
     return {'success': True, 'data': template_work.change(request, db)}
+
+
+@router.post('/test')
+def test(request: TryRequest, user: UserModel = Depends(get_current_user)):
+    """Try a template with inputs of your own. Without inputs, those worth trying are suggested. Nothing is saved."""
+    return {'success': True, 'data': template_tests.run(request)}
 
 
 @router.post('/build')

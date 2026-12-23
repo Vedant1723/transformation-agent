@@ -181,11 +181,23 @@ class Reader:
         text = text.strip().rstrip('.!')
         while FILLER.match(text):
             text = FILLER.sub('', text, count=1)
-        for form in (self.rule, self.gone, self.renamed, self.added, self.swapped, self.checked, self.formatted, self.mapped):
+        for form in (self.defaulted, self.rule, self.gone, self.renamed, self.added, self.swapped, self.checked, self.formatted, self.mapped):
             found = form(text)
             if found:
                 return found if isinstance(found, list) else [found]
         raise NotUnderstood(text)
+
+    def defaulted(self, text):
+        """“send KES when currency is missing”: what is written when the input does not have it."""
+        gone = r'(?:is|are)\s+(?:missing|empty|blank|absent|not (?:there|given|sent|present|set|filled))'
+        found = re.fullmatch(r'(?i)(?:send|use|write|put|set it to)\s+(?P<a>' + QUOTED + r'|.+?)\s+(?:when|if)\s+(?:the\s+)?(?P<t>.+?)\s+' + gone, text) or re.fullmatch(r'(?i)(?:when|if)\s+(?:the\s+)?(?P<t>.+?)\s+' + gone + r'\s*,?\s*(?:then\s+)?(?:send|use|write|put|set it to)\s+(?P<a>.+)', text)
+        if not found or not _is_quoted(found['a']) and re.search(r'(?i)\s(?:is|to|=|as|for|in|from)\s', f" {found['a']} "):
+            return None
+        source = next(iter(find(found['t'], self.sources)), None)
+        filled = [name for name, row in self.rows.items() if row.get('kind') == 'field' and row.get('source_field') == source]
+        target = self.target(found['t'], text) or (filled[0] if len(filled) == 1 else None)
+        said = _unquote(found['a'])
+        return {'target': target, 'absent': '' if re.fullmatch(r'(?i)(?:it )?(?:empty|blank|nothing|an empty (?:text|string|value))', said) and not _is_quoted(found['a']) else said} if target else None
 
     def rule(self, text):
         first = re.fullmatch(r'(?i)(?:(?:set|make|send|write)\s+)?(?P<t>.+?)\s+(?:is|to|=|as|should be|must be|becomes)\s+(?P<a>' + QUOTED + r'|\S+)\s+(?:when|if|where)\s+(?P<s>.+?)\s*(?P<op>is not|isn\'t|!=|is one of|in|is|=|==|equals|are)\s+(?P<v>.+?)(?:\s*,?\s*(?:else|otherwise|or else)\s*(?:it is|is|send|use|set|write)?\s*(?P<b>' + QUOTED + r'|\S+))?', text)
@@ -200,6 +212,10 @@ class Reader:
         negative = found['op'].lower() in ('is not', "isn't", '!=')
         operator = ('not_in' if negative else 'in') if len(values) > 1 else 'ne' if negative else 'eq'
         other = _unquote(found['b'].rstrip(',')) if found['b'] else ''
+        there = not _is_quoted(found['v']) and re.fullmatch(r'(?i)(missing|empty|blank|absent|not there|not given)|(there|given|present|filled)', found['v'].strip())
+        if there:
+            # “is missing” asks whether there is a value, and is no value itself.
+            return {'target': target, 'rule': {'branches': [{'field': source, 'operator': 'not_exists' if bool(there[1]) != negative else 'exists', 'then': _unquote(found['a'].rstrip(','))}], 'else': other}}
         return {'target': target, 'rule': {'branches': [{'field': source, 'operator': operator, 'value': values if len(values) > 1 else values[0], 'then': _unquote(found['a'].rstrip(','))}], 'else': other}}
 
     def gone(self, text):

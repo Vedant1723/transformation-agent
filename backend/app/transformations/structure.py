@@ -57,16 +57,39 @@ def collections(value, xml=False, path=()):
     return found
 
 
+def _held(value, path=()):
+    """{the name of a field in this item: its value}, without what stands in lists of its own."""
+    if isinstance(value, dict):
+        return {name: said for key, inner in value.items() for name, said in _held(inner, path + (key,)).items()}
+    return {} if isinstance(value, list) else {path: value}
+
+
+def alike(one, two):
+    """0 to 1: do these two items hold the same things, whatever their lists are called? Equal values and equal names count."""
+    mine, theirs = _held(one), _held(two)
+    said = lambda value: '' if value is None or isinstance(value, bool) else str(value).strip().casefold()
+    values, names = {said(v) for v in theirs.values()} - {'', '0', '1'}, {frozenset(tokens(p[-1])) for p in theirs if p}
+    equal = [path for path, value in mine.items() if said(value) in values]
+    found = {*equal, *(path for path in mine if path and frozenset(tokens(path[-1])) in names)}
+    # One small number that is the same proves nothing.
+    return len(found) / len(mine) if len(found) > 1 or any(len(said(mine[path])) > 1 for path in equal) else 0
+
+
 @_log_traced('app.transformations.structure.plan_loops', level=10)
-def plan_loops(target, source_collections, xml=False):
+def plan_loops(target, source_collections, xml=False, source_sample=None):
     plans, warnings = {}, []
+    def item(path):
+        value = source_sample
+        for part in path:
+            value = value[part] if isinstance(value, dict) and part in value or isinstance(value, list) and isinstance(part, int) and part < len(value) else None
+        return value
     def walk(value, path=(), parent=None):
         is_list = isinstance(value, list)
         item_path = path + (0,) if is_list else path
         prototype = value[0] if is_list and value else value
         wrapper = isinstance(value, dict) and path and any(isinstance(v, (dict,list)) and tokens(k) & tokens(path[-1]) for k,v in value.items())
         if is_list or (xml and isinstance(value, (dict,str)) and len(path) > 1 and not wrapper):
-            eligible = []
+            eligible, inside = [], []
             for source, source_item in source_collections.items():
                 owners = [p for p, item in source_collections.items() if p != source and source[:len(item)] == item]
                 owner = max(owners, key=len) if owners else None
@@ -76,7 +99,10 @@ def plan_loops(target, source_collections, xml=False):
                 score = len(tokens(name) & tokens(source[-1]))
                 if score:
                     eligible.append((score, source, source_item))
-            eligible.sort(key=lambda x:x[0], reverse=True)
+                elif is_list and value and (same := alike(prototype, item(source_item))) >= .5:
+                    inside.append((same, source, source_item))
+            # Another name for the list, such as rows for lines, does not matter when what is in it is the same.
+            eligible = sorted(eligible or inside, key=lambda x:x[0], reverse=True)
             if eligible and (len(eligible) == 1 or eligible[0][0] > eligible[1][0]):
                 if is_list and not value:
                     raise ValueError(f'Target list {".".join(map(str,path))} needs one example item to define the output fields.')

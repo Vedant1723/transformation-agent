@@ -5,6 +5,8 @@ A change is small and says what is wanted, not how:
   {'target': 'payment.date', 'format': 'date:...>yyyyMMdd'}     how the value is written; none for as it is
   {'target': 'status', 'rule': {'branches': [...], 'else': …}}  a value that depends on a condition
   {'target': 'remarks', 'remove': True}, {'target': 'ref', 'rename': 'reference'}, {'add': 'payment.channel', 'source': '=USSD'}
+  {'add': 'customer.address.city'}, {'add': 'items[].code'}     what is not there yet around it, objects and lists, is made too
+  {'target': 'items', 'each': 'lines'}                          one item for every item of a list of the input
   {'check': {'field': 'payer.msisdn', 'type': 'required'}}, {'drop_check': 0}
 After every change the template is read again. When anything else moved with it, the change is refused and says so.
 """
@@ -13,9 +15,9 @@ import re
 
 from app.transformations import billing_terms, conversions, template_reader as reader
 from app.transformations.business_conditions import OPERATORS, render as render_condition
-from app.transformations.template_outline import MARKER, _bare, outline
+from app.transformations.template_outline import MARKER, Row, _bare, absent, condition, default_of, outline
 from app.transformations.template_reader import Unreadable
-from app.transformations.workbench import expression, literal, validation_blocks
+from app.transformations.workbench import expression, literal, path_name, validation_blocks
 
 
 class Cannot(ValueError):
@@ -25,6 +27,36 @@ class Cannot(ValueError):
 def parts_of(name):
     """items.0.{urn:x}code as its parts."""
     return tuple(int(p) if p.isdigit() else p for p in re.findall(r'(?:\{[^}]*\})?[^.{}]+', name))
+
+
+def steps(name):
+    """The way to a new field. items[].code, items[0].code and items.0.code are the same place."""
+    return parts_of(re.sub(r'\[\s*(\d*)\s*\]', lambda found: f'.{found[1] or 0}', str(name).strip()).strip('.'))
+
+
+def spoken(name):
+    """The name as people read it: items[].code for the code of each item."""
+    return re.sub(r'(?<=.)\.0(?=\.|$)', '[]', name)
+
+
+def _plain(path):
+    """A path as people write it: without namespaces, and in any case."""
+    return tuple(part if isinstance(part, int) else re.sub(r'^\{[^}]*\}', '', part).lower() for part in path)
+
+
+SAYS = {'required': '{} is required', 'length': '{} must have exactly {} characters', 'min_length': '{} must have at least {} characters', 'max_length': '{} must have at most {} characters',
+        'min': '{} must be at least {}', 'max': '{} must be at most {}', 'enum': '{} must be one of {}', 'type': '{} must be a {}', 'email': '{} must be an email address', 'regex': '{} does not look as it should'}
+
+
+def _filtered(code):
+    """(the list, the variable, the test) of xs?filter(x -> x.type == "A"). Without a test: (the list, '', ''). When it is written in another way: (None, '', the code)."""
+    code = _bare(code)
+    found = re.fullmatch(r'(.*?\S)\s*\?\s*filter\s*\(\s*(\w+)\s*->\s*(.*)\)', code, re.S)
+    if not found:
+        return (code, '', '') if '?filter' not in code else (None, '', code)
+    if _bare(f'({found[3]})') != _bare(found[3]) or found[3].count('(') != found[3].count(')') or '?filter' in found[3]:
+        return None, '', code
+    return found[1], found[2], found[3].strip()
 
 
 def _key(row):
@@ -38,7 +70,7 @@ class Editor:
         self.direction, self.source_format, self.target_format = direction, source_format, target_format
         self.given, self.wanted = given or {}, wanted or {}
         self.now = outline(template, direction, target_format)
-        self.said = []
+        self.said, self.added = [], ''
 
     @property
     def template(self):
@@ -49,7 +81,7 @@ class Editor:
     def row(self, target):
         found = [r for r in self.now.rows if r.target == target] or [r for r in self.now.rows if re.sub(r'\.0(?=\.|$)', '', r.target) == re.sub(r'\.0(?=\.|$)', '', target)]
         if not found:
-            raise Cannot(f'The template has no field {target}.')
+            raise Cannot(f'The template has no field {spoken(target)}.')
         return found[0]
 
     def scope(self, at):
@@ -67,7 +99,7 @@ class Editor:
         """How the template at this place reads an input field: the shortest way through its own variables."""
         path = parts_of(name)
         if self.given and name not in self.given and not any(n.startswith(name + '.') for n in self.given):
-            raise Cannot(f'The input has no field {name}.')
+            raise Cannot(f'The input has no field {spoken(name)}.')
         env, metadata = self.scope(at), self.direction == 'REQUEST' and path[0] in ('headers', 'addProps')
         xml = self.source_format == 'XML' and not metadata
         wrapped = self.direction == 'REQUEST' and not metadata and (bool(re.search(r'\bbody\s*(?:\.request\b|\["request"\])', self.template)) or not re.search(r'\bbody\s*[.\[]', self.template))
@@ -202,22 +234,30 @@ class Editor:
                 return action(change)
         if change.get('rule') or (change.get('source') or '=')[0] != '=':
             self.load_input()
+        if change.get('each'):
+            return self.each(change['target'], change['each'])
+        if 'only' in change:
+            return self.only(change['target'], change['only'])
+        if change.get('remove') and any(h.target == change['target'] and h.count for h in self.now.holders):
+            return self.remove_holder(change['target'])
         row = self.row(change['target'])
         if row.start is None:
-            raise Cannot(f'{row.target} is written by something that only shows when the template runs. Change it in the code.')
+            raise Cannot(f'{spoken(row.target)} ' + ('is an attribute, and is changed in the code.' if str(row.path[-1])[:1] == '@' else 'is written by something that only shows when the template runs. Change it in the code.'))
         if change.get('remove'):
             return self.remove(row)
         if change.get('rename'):
             return self.rename(row, change['rename'])
         if change.get('rule'):
             return self.set_rule(row, change['rule'])
+        if 'absent' in change and 'source' not in change:
+            return self.set_absent(row, change['absent'])
         source, conversion = change.get('source'), change.get('format')
         if conversion is not None and not conversions.valid(conversion):
             raise Cannot(f'The format {conversion} is not known.')
         if source is None:
             source = row.source
             if not source or source.startswith('@') or conversion is None:
-                raise Cannot(f'{row.target} has no input field whose value can be converted.')
+                raise Cannot(f'{spoken(row.target)} has no input field whose value can be converted.')
             source = self.own_name(source)
         self.set_source(row, source, conversion)
 
@@ -227,10 +267,16 @@ class Editor:
             return name
         bare = lambda n: [re.sub(r'^\{[^}]*\}', '', str(p)) for p in parts_of(n)]
         wanted = bare(name)
-        return next((n for n in self.given if bare(n)[-len(wanted):] == wanted), name)
+        found = next((n for n in self.given if bare(n)[-len(wanted):] == wanted), None)
+        if found is None and self.source_format == 'XML' and '0' in wanted:
+            # In XML, the first of an element is the element itself: receipt[0] is receipt.
+            first = [part for part in wanted if part != '0']
+            found = next((n for n in self.given if first and [part for part in bare(n) if part != '0'][-len(first):] == first), None)
+        return found or name
 
     def set_source(self, row, source, conversion=None):
-        template = None
+        row, lists = self.spread(row, source) if source[:1] not in '=@' else (row, [])
+        template = kept = None
         simple = row.how in ('direct', 'changed') and row.source and not row.source.startswith('@') and len(row.marks) == 1 and row.marks[0][1]
         if simple and conversion is None and source[:1] not in '=@' and row.format in ('', None) and (not self.numeric(source) or '?c' in row.marks[0][1][2]):
             fresh = '' if row.format is None else self.conversion(row, source)
@@ -239,15 +285,20 @@ class Editor:
                 template = self.swap(row, source)
         if template is None:
             text, _ = self.written(row, source, '' if conversion == conversions.AS_IS else conversion)
+            kept = self.absent_of(row) if source[:1] not in '=@' else None
             template = self.put(row.start, row.end, text)
             if conversions.needs_locale(conversion or '') or "string(\"0." in text or 'MMM' in text:
                 template = template if 'locale' in template else '<#setting locale="en_US">\n' + template
         self.settle(template, moved=(row.target,))
         after = next((r for r in self.now.rows if r.target == row.target), None)
         if after is None:
-            raise Cannot(f'This change would remove {row.target}. Change it in the code.')
-        self.said.append(f'{row.target} now ' + ('is always ' + (source[1:] or 'empty') if source[0:1] == '=' else 'is the time it is sent' if source.startswith('@now') else 'is the text ' + source[6:] if source.startswith('@text:') else
-                         f'comes from {source}' + (f', {conversions.label(after.format, self.given.get(self.own_name(source)))}' if after.format else '')))
+            raise Cannot(f'This change would remove {spoken(row.target)}. Change it in the code.')
+        if kept and self.absent_of(after) not in (None, kept):
+            # What someone decided for a missing value stays, however the value is written.
+            self.set_absent(after, kept)
+            self.said.pop()
+        self.said.append(f'{spoken(row.target)} now ' + ('is always ' + (source[1:] or 'empty') if source[0:1] == '=' else 'is the time it is sent' if source.startswith('@now') else 'is the text ' + source[6:] if source.startswith('@text:') else
+                         f'comes from {spoken(source)}' + (f', {conversions.label(after.format, self.given.get(self.own_name(source)))}' if after.format else '')) + (f', for each of {spoken(lists[-1])}' if lists else ''))
 
     def swap(self, row, source):
         """The template with only the field name replaced in this expression, or None when it is not written plainly."""
@@ -278,6 +329,38 @@ class Editor:
             return self.put(start, end, inside.replace(before, code, 1)) if before in inside else None
         return self.put(start, end, inside[:2] + code + '}') if inside.startswith('${') else None
 
+    def absent_of(self, row):
+        """What is written when the input does not have this field: a text, or None when the template stops there or decides it in its own way."""
+        return absent(row, self.template[row.start:row.end]).get('absent') if row.how in ('direct', 'changed') and row.start is not None else None
+
+    def set_absent(self, row, value):
+        """What is written when the input does not have this field. None: the template stops, so nothing is sent."""
+        found = default_of(row.marks[0][1][2]) if row.how in ('direct', 'changed') and len(row.marks) == 1 and row.marks[0][1] and not row.marks[0][1][4] else None
+        start, end = row.marks[0][1][:2] if found else (0, 0)
+        if found is None or not self.template[start:end].startswith('${') or '<#if' in self.template[row.start:row.end]:
+            raise Cannot(f'{spoken(row.target)} is written in its own way when something is missing. Change it in the code.')
+        before, after, given = found
+        kind = self.kind(row)
+        if value is not None:
+            value = str(value).lower() if isinstance(value, bool) else str(value)
+            if kind in ('number', 'boolean') or row.fmt == 'JSON' and not row.quoted:
+                value = value.strip() or 'null'
+                if not re.fullmatch(r'null|true|false' if kind == 'boolean' else r'null|-?\d{1,18}(\.\d+)?', value.lower()):
+                    raise Cannot(f'{spoken(row.target)} is ' + ('true or false' if kind == 'boolean' else 'a number') + f', so it cannot be {value}.')
+        if value is None:
+            code = before + after
+        else:
+            if given is None:
+                code = before.strip()
+                if self.source_format == 'XML' and re.fullmatch(r'\(?[\w.@$]+\)?', code):
+                    code = f'{_bare(code)}[0]'  # A missing element is an empty list of them, and that is no missing value.
+                before, after = (code if _bare(code) != code else f'({code})'), ''
+            # Behind the default it is escaped together with the value. Without that, it is escaped here.
+            text = value if re.search(r'\?(?:json_string|xml|html|xhtml)\b', after) or kind not in ('text', 'xml') else json.dumps(value, ensure_ascii=False)[1:-1] if kind == 'text' else re.sub(r'[&<>]', lambda m: {'&': '&amp;', '<': '&lt;', '>': '&gt;'}[m[0]], value) if not re.search(r'<#escape\b|output_format', self.template) else value
+            code = f'{before}!{literal(text)}{after}'
+        self.settle(self.put(start, end, '${' + code + '}'), moved=(row.target,))
+        self.said.append(f'Nothing is sent when {spoken(row.source)} is missing' if value is None else f'{spoken(row.target)} is ' + (value if value not in ('', 'null') else 'empty') + f' when {spoken(row.source)} is missing')
+
     def set_rule(self, row, rule):
         branches, other = rule.get('branches') or [], rule.get('else', '')
         if not 1 <= len(branches) <= 10 or any(b.get('operator') not in OPERATORS or not b.get('field') for b in branches):
@@ -294,15 +377,15 @@ class Editor:
         references = {path: self.reference(field, row.start) for field, path in paths.items()}
         text = render_condition({'branches': branches, 'else': other}, references.__getitem__, constant, literal, self.source_format, paths)
         self.settle(self.put(row.start, row.end, text), moved=(row.target,))
-        self.said.append(f'{row.target} now depends on {branches[0]["field"]}')
+        self.said.append(f'{spoken(row.target)} now depends on {spoken(branches[0]["field"])}')
 
     # -------------------------------------------------------------- fields that come, go or get another name
 
-    def remove(self, row):
+    def remove(self, row, gone=()):
         text, start, end = self.template, row.start, row.end
         if row.fmt == 'JSON':
             if not row.key or row.key[0] is None:
-                raise Cannot(f'{row.target} is an item of a list. Remove it in the code.')
+                raise Cannot(f'{spoken(row.target)} is an item of a list. Remove it in the code.')
             start = row.key[0]
             own_line = re.search(r'(?:^|\n)[ \t]*$', text[:start])
             after = re.match(r'\s*,[ \t]*\n?' if own_line else r'\s*,[ \t]*', text[end:])
@@ -315,14 +398,17 @@ class Editor:
         elif row.fmt == 'XML':
             opened, closed = re.search(r'<[^<>/!?][^<>]*>$', text[:start]), re.match(r'</[^<>]*>[ \t]*\n?', text[end:])
             if not opened or not closed:
-                raise Cannot(f'{row.target} cannot be removed on its own. Remove it in the code.')
+                raise Cannot(f'{spoken(row.target)} cannot be removed on its own. Remove it in the code.')
             start, end = opened.start(), end + closed.end()
             start -= len(re.search(r'[ \t]*$', text[:start])[0]) if closed[0].endswith('\n') else 0
         else:
             start = row.key[0]
             end += 1 if text[end:end + 1] in ('\n', '&') else 0
-        self.settle(self.put(start, end, ''), gone=(row.target,))
-        self.said.append(f'{row.target} is no longer sent')
+        template = self.put(start, end, '')
+        # The object it was in can be empty now, and then it is a row of its own.
+        empty = [name for name, r in self.fresh(template).items() if r.how == 'empty']
+        self.settle(template, gone=(row.target, *gone), new=tuple(empty))
+        self.said.append(f'{spoken(row.target)} is no longer sent')
 
     def rename(self, row, name):
         name, last = name.strip(), re.sub(r'^\{[^}]*\}', '', str(row.path[-1]))
@@ -334,25 +420,32 @@ class Editor:
         elif row.fmt == 'XML':
             opened, closed = re.search(r'<((?:[\w.\-]+:)?)' + re.escape(last) + r'(\s[^<>]*)?>$', text[:row.start]), re.match(r'</((?:[\w.\-]+:)?)' + re.escape(last) + r'\s*>', text[row.end:])
             if not opened or not closed:
-                raise Cannot(f'{row.target} cannot be renamed on its own. Rename it in the code.')
+                raise Cannot(f'{spoken(row.target)} cannot be renamed on its own. Rename it in the code.')
             template = text[:opened.start()] + f'<{opened[1]}{name}{opened[2] or ""}>' + text[row.start:row.end] + f'</{closed[1]}{name}>' + text[row.end + closed.end():]
         elif row.fmt in ('ISO', 'FORM'):
             template = text[:row.key[0]] + name + text[text.index('=', row.key[0]):]
         else:
-            raise Cannot(f'{row.target} cannot be renamed. Rename it in the code.')
+            raise Cannot(f'{spoken(row.target)} cannot be renamed. Rename it in the code.')
         parent = row.target[:-len(str(row.path[-1]))]
         new = next((parent + n for n in (name, name.split(':')[-1])), name)
         fresh = outline(template, self.direction, self.target_format)
         added = [r.target for r in fresh.rows if r.target not in {o.target for o in self.now.rows}]
         self.settle(template, gone=(row.target,), new=added[:1] or (new,))
-        self.said.append(f'{row.target} is now called {name}')
+        self.said.append(f'{spoken(row.target)} is now called {name}')
 
     def add(self, change):
-        name, source = change['add'].strip().strip('.'), change.get('source') or '='
+        path, source = steps(change['add']), change.get('source') or '='
+        if not path:
+            raise Cannot('Give the new field a name.')
         if source[0] != '=':
             self.load_input()
+        if not self.now.rows and not self.now.holders:
+            return self.begin(path, source, change)
+        name = '.'.join(map(str, path))
         parent, _, leaf = name.rpartition('.')
         parents = [r for r in self.now.rows if r.start is not None]
+        if self.now.format == 'JSON' and self.now.holders and (change.get('exact') or not self.beside(parent, parents) or isinstance(path[-1], int)):
+            return self.nest(path, source, change)
         if not parents:
             raise Cannot('Add the first field in the code.')
         if not parent and parents[0].fmt == 'XML':
@@ -363,21 +456,19 @@ class Editor:
             parent = max(counts, key=counts.get)
         elif not parent and not any('.' not in r.target for r in parents):
             parent = parents[-1].target.rpartition('.')[0]
-        same = lambda t: re.sub(r'\{[^}]*\}', '', t.rpartition('.')[0]).lower() == re.sub(r'\{[^}]*\}', '', parent).lower()
-        beside = [r for r in parents if same(r.target)]
+        beside = self.beside(parent, parents)
+        if not beside and parents[0].fmt == 'XML' and parent:
+            return self.nest_xml(path, source, change)
         if not beside:
-            ends = [r for r in parents if re.sub(r'\{[^}]*\}', '', r.target.rpartition('.')[0]).lower().endswith('.' + parent.lower())]
-            beside = [r for r in ends if r.target.rpartition('.')[0] == ends[0].target.rpartition('.')[0]] if ends else []
-        if not beside:
-            raise Cannot(f'There is no place called {parent or "at the top"} in the output yet. Add it in the code.')
+            raise Cannot(f'Fields of this message have no fields of their own, so {spoken(name)} cannot be added. Give it a name without dots.')
         if not re.fullmatch(r'[\w\-:$@]{1,120}', leaf):
             raise Cannot('A field name can have letters, digits, dashes and underscores.')
         depth = lambda r: sum(start < r.start and end > r.end for n, _, start, end in self.now.blocks)
         least = min(map(depth, beside))
         row = [r for r in beside if depth(r) == least][-1]
         target = (row.target.rpartition('.')[0] + '.' if '.' in row.target else '') + leaf
-        if any(r.target == target for r in self.now.rows):
-            raise Cannot(f'{target} is there already.')
+        if any(r.target == target or r.target.startswith(target + '.') for r in self.now.rows):
+            raise Cannot(f'{spoken(target)} is there already.')
         text, fake = self.template, type(row)(path=(*row.path[:-1], leaf), target=target, start=row.start, end=row.start, fmt=row.fmt, quoted=None, format='', marks=[], how='fixed')
         value = self.given.get(source)
         fake.quoted = row.fmt == 'JSON' and not (isinstance(value, (int, float)) and isinstance(self.wanted.get(target), (int, float))) and not (source[0:1] == '=' and re.fullmatch(r'=(?:-?\d{1,15}(\.\d+)?|true|false|null)', source) and change.get('typed'))
@@ -393,11 +484,363 @@ class Editor:
             template = self.put(at, at, f'\n{indent}<{closed[1]}{leaf}>{written}</{closed[1]}{leaf}>')
         else:
             template = self.put(row.end, row.end, ('\n' if row.fmt == 'ISO' else '&') + f'{leaf}={written}')
-        fresh = {r.target for r in outline(template, self.direction, self.target_format).rows} - {r.target for r in self.now.rows}
-        self.settle(template, new=tuple(fresh))
+        self.accept(template)
+
+    def beside(self, parent, rows):
+        """The fields that stand in this object already. The end of its name is enough: address for customer.address."""
+        plain = lambda text: re.sub(r'\{[^}]*\}', '', text).lower()
+        found = [r for r in rows if plain(r.target.rpartition('.')[0]) == plain(parent)]
+        ends = [] if found or not parent else [r for r in rows if plain(r.target.rpartition('.')[0]).endswith('.' + parent.lower())]
+        return found or [r for r in ends if r.target.rpartition('.')[0] == ends[0].target.rpartition('.')[0]]
+
+    # -------------------------------------------------------------- objects and lists
+
+    def holders(self, path):
+        """Every place that writes this object or list. The answer for a refusal can have one of its own."""
+        return [holder for holder in self.now.holders if _plain(holder.path) == _plain(path)]
+
+    def begin(self, path, source, change):
+        """The first field of a template that writes nothing yet."""
+        if self.now.format == 'JSON':
+            self.settle(self.template.rstrip() + '\n{\n}')
+            return self.nest(path, source, change)
+        path = [part for part in path if not isinstance(part, int)]
+        if self.now.format != 'XML':
+            raise Cannot('Add the first field in the code.')
+        if len(path) < 2 or not all(re.fullmatch(r'[A-Za-z_][\w\-]{0,119}', part) for part in path):
+            raise Cannot('Around everything in XML is one element. Name it too: Payment.reference.')
+        lead, text = self.template.rstrip(), ''
+        for depth in range(len(path) - 1, -1, -1):
+            inner = f'\n{text}\n{"  " * depth}' if text else ''
+            text = f'{"  " * depth}<{path[depth]}>{inner}</{path[depth]}>'
+        self.accept(f'{lead}\n{text}'.lstrip())
+        self.fill(source, change)
+
+    def fill(self, source, change):
+        """What was just added gets its value. That is one thing to say, not two."""
+        if source == '=':
+            return
+        said = self.said[-1]
+        self.set_source(self.row(self.added), source, change.get('format'))
+        lists = re.search(r', for each of .*$', self.said.pop())
+        self.said[-1] = said + (lists[0] if lists else '')
+
+    def nest(self, path, source, change):
+        """A new field in JSON, with the objects and lists around it that are not there yet."""
+        top = (0,) if any(h.path == () and h.kind == '[' for h in self.now.holders) and self.holders((0,)) else ()
+        path = [*top, *path]
+        if len(path) == len(top) + 1 and not change.get('exact') and self.now.rows and all(len(r.path) > len(top) + 1 for r in self.now.rows):
+            # Everything stands in objects, so a name alone belongs to the last of them.
+            path = [*next((h.path for row in reversed(self.now.rows) for h in self.holders(row.path[:-1]) if h.kind == '{'), top), path[-1]]
+        path, at = self.reach(path, len(top))
+        if at == len(top) and len(path) > at + 1:
+            # The end of a name is enough: address.city for customer.address.city.
+            inside = _plain(path[at:-1])
+            ends = next((h for h in self.now.holders if len(h.path) > len(inside) and _plain(h.path)[-len(inside):] == inside), None)
+            if ends:
+                path, at = self.reach([*ends.path, path[-1]], len(ends.path))
+        target = path_name(path[len(top):])
+        if any(_plain(row.path) == _plain(path) for row in self.now.rows) or self.holders(path):
+            raise Cannot(f'{spoken(target)} is there already.')
+        for part in path[at:]:
+            if isinstance(part, str) and not re.fullmatch(r'[\w\-:$@](?:[\w\-:$@ ]{0,118}[\w\-:$@])?', part):
+                raise Cannot('A field name can have letters, digits, dashes and underscores. A dot makes a group: customer.name.')
+        # "customer": null or "customer": {} makes room for the first thing in it.
+        value = next((row for row in self.now.rows if len(path) > at + 1 and _plain(row.path) == _plain(path[:at + 1])), None)
+        if value:
+            if value.start is None or value.how != 'fixed' or value.text.strip().strip('"\'') not in ('', 'null'):
+                raise Cannot(f'{spoken(value.target)} has a value of its own, so nothing can be added inside it. Remove it first, or choose another name.')
+            places = [(value.start, value.end, value.path)]
+        else:
+            places = [(h.start, h.end, h) for h in self.holders(path[:at])]
+        template, given = self.template, self.given.get(source)
+        # In a list it is added first and filled then, because the list may have to be filled with it.
+        listed = source[:1] not in '=@' and any(isinstance(part, int) for part in path) and any(isinstance(part, int) for part in parts_of(source))
+        typed = listed and isinstance(given, (int, float)) and isinstance(self.wanted.get(target), (int, float))
+        first, how = ('=null' if typed else '=', {**change, 'typed': typed}) if listed else (source, change)
+        for start, end, holder in sorted(places, key=lambda place: -place[0]):
+            if value:
+                template = template[:start] + self.around(path[at:], first, how, start, target, inside=True) + template[end:]
+            else:
+                template = self.into(template, holder, path[at:], first, how, target)
+        gone = [row.target for row in self.now.rows if row.how == 'empty' and _plain(row.path) == _plain(path[:len(row.path)])] + ([value.target] if value else [])
+        self.accept(template, gone)
+        if listed:
+            self.fill(source, change)
+
+    def accept(self, template, gone=()):
+        """The text with one field more."""
+        fresh = list(self.fresh(template))
+        self.settle(template, gone=tuple(gone), new=tuple(fresh))
         if len(fresh) != 1:
             raise Cannot('Add this field in the code.')
-        self.said.append(f'{fresh.pop()} is added')
+        self.added = fresh[0]
+        self.said.append(f'{spoken(self.added)} is added')
+
+    def fresh(self, template):
+        """{name: row} of what is only there with this text. Nothing when it cannot be read; settle() says why."""
+        known = {row.target for row in self.now.rows}
+        try:
+            return {row.target: row for row in outline(template, self.direction, self.target_format).rows if row.target not in known}
+        except Unreadable:
+            return {}
+
+    def reach(self, path, at):
+        """(the path with the position in every list, how much of it is there already)."""
+        path = list(path)
+        while True:
+            here = self.holders(path[:at])
+            if not here:
+                raise Cannot('Add this field in the code.')
+            if here[0].kind == '[' and isinstance(path[at], str):
+                path.insert(at, 0)  # items.code is the code of each item.
+            elif here[0].kind == '{' and isinstance(path[at], int):
+                path[at] = str(path[at])
+            if at >= len(path) - 1 or not self.holders(path[:at + 1]):
+                return path, at
+            at += 1
+
+    def into(self, template, holder, rest, source, change, target):
+        """The template with something new at the end of this object or list."""
+        inner = [(name, start, end) for name, _, start, end in self.now.blocks if start > holder.start and end < holder.end]
+        if holder.kind == '[':
+            if any(name in ('list', 'foreach') for name, *_ in inner):
+                raise Cannot(f'{spoken(holder.target) or "The list"} is filled with every item of the input, so a single item cannot be added. Add a field to its items instead.')
+            if not isinstance(rest[0], int) or rest[0] != holder.count:
+                raise Cannot(f'{spoken(holder.target) or "The list"} has {holder.count} {"item" if holder.count == 1 else "items"}, so the next one is {spoken(holder.target)}[{holder.count}].')
+        # What stands directly in it. When all of that depends on a condition, nobody knows whether a comma is needed.
+        members = [row.start for row in self.now.rows if row.start is not None and row.path[:-1] == holder.path] + [h.start for h in self.now.holders if h.path[:-1] == holder.path and h.path]
+        members = [at for at in members if holder.start < at < holder.end]
+        if holder.count and members and all(any(start < at < end for _, start, end in inner) for at in members):
+            raise Cannot(f'Everything in {spoken(holder.target) or "the output"} depends on a condition. Add this field in the code.')
+        close = holder.end - 1
+        before = template[:close].rstrip()
+        text = self.around(rest, source, change, close, target, holder)
+        own_line, indent = self.shape(holder)
+        if not own_line:
+            comma = '' if not holder.count or before.endswith(',') else ', '
+            return before + comma + text + template[close:]
+        comma = '' if not holder.count or before.endswith(',') else ','
+        return before + f'{comma}\n{indent}{text}\n{re.search(r"[ \t]*$", template[:close])[0] if self.closes_alone(template, close) else self.indent_at(holder.start)}' + template[close:]
+
+    def indent_at(self, at):
+        """How far the line is moved in on which this place is."""
+        return re.search(r'(?:^|\n)([ \t]*)[^\n]*$', self.template[:at])[1]
+
+    @staticmethod
+    def closes_alone(template, close):
+        return re.search(r'\n[ \t]*$', template[:close]) is not None
+
+    def shape(self, holder):
+        """(does everything in it stand on a line of its own, how far is that moved in)."""
+        inner, outside = self.template[holder.start + 1:holder.end - 1], self.indent_at(holder.start)
+        first = re.match(r'\s*\n([ \t]*)\S', inner)
+        if first:
+            return True, first[1]
+        unit = next((found[1] for found in re.finditer(r'\n([ \t]+)\S', self.template[self.now.begin:])), '  ')
+        # An empty one takes the way in which everything around it is written.
+        return not inner.strip() and '\n' in self.template[self.now.begin:].strip(), outside + (unit if len(unit) <= 4 else '  ')
+
+    def around(self, rest, source, change, at, target, holder=None, inside=False):
+        """"customer": {"name": ...}: the new value with the objects and lists around it, as it stands at this place. inside: without the first name."""
+        lined, indent = self.shape(holder) if holder else ('\n' in self.template[self.now.begin:].strip(), self.indent_at(at))
+        unit = '  '
+        fake = type(self.now.rows[0] if self.now.rows else Row())(path=tuple(rest), target=target, start=at, end=at, fmt='JSON', format='', marks=[], how='fixed')
+        value = self.given.get(source)
+        typed = isinstance(value, (int, float)) and isinstance(self.wanted.get(target), (int, float)) or source[0:1] == '=' and change.get('typed') and re.fullmatch(r'=(?:-?\d{1,15}(\.\d+)?|true|false|null)', source)
+        fake.quoted = not typed
+
+        def write(parts, depth):
+            if not parts:
+                return self.written(fake, source, change.get('format'))[0]
+            value = write(parts[1:], depth + 1)
+            text = value if isinstance(parts[0], int) or inside and not depth else f'{json.dumps(parts[0], ensure_ascii=False)}: {value}'
+            if not depth:
+                return text
+            brackets = '[]' if isinstance(parts[0], int) else '{}'
+            near, far = indent + unit * depth, indent + unit * (depth - 1)
+            return f'{brackets[0]}\n{near}{text}\n{far}{brackets[1]}' if lined else brackets[0] + text + brackets[1]
+        return write(list(rest), 0)
+
+    def nest_xml(self, path, source, change):
+        """A new element in XML, with the elements around it that are not there yet."""
+        rows = [r for r in self.now.rows if r.start is not None and str(r.path[-1])[:1] != '@']
+        bare = lambda row: tuple(part for part in _plain(row.path) if not isinstance(part, int))
+        path = [part for part in path if not isinstance(part, int)]
+        root = bare(rows[0])[0]
+        for start in range(min(map(len, map(bare, rows)))):
+            # Envelopes around everything need not be said.
+            for at in range(len(path) - 1, 0, -1):
+                inside = [r for r in rows if len(bare(r)) > start + at and bare(r)[start:start + at] == _plain(path[:at])]
+                if inside:
+                    return self.put_xml(inside, start + at, path[at:], source, change)
+        counts = {}
+        for r in rows:
+            counts[bare(r)[:-1]] = counts.get(bare(r)[:-1], 0) + 1
+        parent = max(counts, key=counts.get) or (root,)
+        return self.put_xml([r for r in rows if bare(r)[:len(parent)] == parent], len(parent), path, source, change)
+
+    def put_xml(self, inside, level, rest, source, change):
+        """Behind the last element at this level: the new one."""
+        depth = lambda r: sum(start < r.start and end > r.end for _, _, start, end in self.now.blocks)
+        row = [r for r in inside if depth(r) == min(map(depth, inside))][-1]
+        at, prefix = row.end, ''
+        for _ in range(len([part for part in row.path if not isinstance(part, int)]) - level):
+            closed = re.compile(r'(?:\s|</#[^>]*>|<#--.*?-->)*</((?:[\w.\-]+:)?)[^<>\s/]+\s*>', re.S).match(self.template, at)
+            if not closed:
+                raise Cannot('Add this field in the code.')
+            at, prefix = closed.end(), closed[1]
+        for part in rest:
+            if not re.fullmatch(r'[A-Za-z_][\w\-]{0,119}', part):
+                raise Cannot('Attributes are added in the code.' if part[:1] == '@' else 'The name of an element starts with a letter and has letters, digits, dashes and underscores.')
+        fake = type(row)(path=(*row.path[:-1], *rest), target='.'.join(rest), start=at, end=at, fmt='XML', format='', marks=[], how='fixed', quoted=False)
+        indent, text = self.indent_at(at), self.written(fake, source, change.get('format'))[0]
+        lined = '\n' in self.template[self.now.begin:].strip()
+        for n in range(len(rest) - 1, -1, -1):
+            tag, near, far = prefix + rest[n], indent + '  ' * (n + 1), indent + '  ' * n
+            text = f'<{tag}>{text}</{tag}>' if n == len(rest) - 1 or not lined else f'<{tag}>\n{near}{text}\n{far}</{tag}>'
+        self.accept(self.put(at, at, (f'\n{indent}' if lined else '') + text))
+
+    def loops(self, holder):
+        """The <#list> blocks that fill this list, without those of the lists inside it."""
+        inner = [h for h in self.now.holders if h.kind == '[' and holder.start < h.start and h.end < holder.end]
+        return [block for block in self.now.blocks if block[0] in ('list', 'foreach') and holder.start < block[2] and block[3] < holder.end and not any(h.start < block[2] and block[3] < h.end for h in inner)]
+
+    def lists(self):
+        """[{'target': a list of the output, 'each': the list of the input that fills it, 'one': can it be repeated}]."""
+        found, seen = [], set()
+        for holder in self.now.holders:
+            if holder.kind != '[' or not holder.path or holder.target in seen:
+                continue
+            seen.add(holder.target)
+            each, loops = '', self.loops(holder)
+            each = self.gone_through(loops[0]) if loops else ''
+            found.append({'target': holder.target, 'each': each, 'one': not loops and holder.count == 1, **(self.chosen(loops[0], each) if each else {})})
+        return found
+
+    def gone_through(self, loop):
+        """The list of the input that a <#list> goes through."""
+        code = re.match(r'(.*\S)\s+as\s+\w+', loop[1], re.S)
+        value = code and reader._read(code[1], self.scope(loop[2]), self.now.free)
+        return self.own_list(reader._source(value.paths[0], self.direction) or '') if value and len(value.paths) == 1 else ''
+
+    def own_list(self, name):
+        """The sample's own name for a list that the template goes through."""
+        bare, wanted = lambda parts: [re.sub(r'^\{[^}]*\}', '', str(p)) for p in parts], [str(part) for part in parts_of(name)]
+        if not name or any(n.startswith((f'{name}.0.', f'{name}.')) or n == f'{name}.0' for n in self.given):
+            return name
+        for given in self.given:
+            parts = parts_of(given)
+            for end in range(len(wanted), len(parts) + 1):
+                if bare(parts[:end])[-len(wanted):] == wanted:
+                    return path_name(parts[:end])
+        return name
+
+    def chosen(self, loop, each):
+        """{'only': {'field', 'operator', 'value'}} when only some of the items are taken, {'only': {'code'}} when that is decided in its own way."""
+        _, word, test = _filtered(re.match(r'(.*\S)\s+as\s+\w+', loop[1], re.S)[1])
+        if not test:
+            return {}
+        simple = condition(test) if word else None
+        value = simple and reader._read(simple[0], {**self.scope(loop[2]), word: reader.Value([(*self.path_of(loop), 0)], 'direct')}, self.now.free)
+        name = self.own_name(reader._source(value.paths[0], self.direction) or '') if value and len(value.paths) == 1 else ''
+        return {'only': {'field': name, 'operator': simple[1], **({'value': simple[2]} if simple[2] is not None else {})} if name.startswith(each) else {'code': test[:200]}}
+
+    def path_of(self, loop):
+        return reader._read(re.match(r'(.*\S)\s+as\s+\w+', loop[1], re.S)[1], self.scope(loop[2]), self.now.free).paths[0]
+
+    def only(self, target, rule):
+        """Which items of the input this list of the output has: those with a value, or all of them (None)."""
+        holder = next((h for h in self.now.holders if h.kind == '[' and h.path and h.target == target), None)
+        loop = next(iter(self.loops(holder)), None) if holder else None
+        each = self.gone_through(loop) if loop else ''
+        if not each:
+            raise Cannot(f'{spoken(target)} is not filled from a list of the input.')
+        code, word = re.match(r'(.*\S)\s+as\s+(\w+)', loop[1], re.S).groups()
+        base = _filtered(code)[0]
+        if base is None:
+            raise Cannot(f'{spoken(target)} chooses its items in its own way. Change it in the code.')
+        if rule:
+            path, inside = parts_of(rule.get('field') or ''), parts_of(each)
+            inside = (*inside, 0) if path[len(inside):len(inside) + 1] == (0,) else inside  # A list of one in XML has no number.
+            if rule.get('operator') not in OPERATORS or path[:len(inside)] != inside or self.source_format != 'XML' and inside[-1] != 0:
+                raise Cannot(f'Choose a field that each of {spoken(each)} has, and a comparison.')
+            own = word + (expression(('x', *path[len(inside):]), self.source_format, 'RESPONSE')[len(expression(('x',), self.source_format, 'RESPONSE')):] if path[len(inside):] else '')
+            branch = {'field': rule['field'], 'operator': rule['operator'], 'value': rule.get('value', ''), 'then': ''}
+            test = render_condition({'branches': [branch], 'else': ''}, lambda _: own, lambda _: '', literal, self.source_format, {rule['field']: path})[len('<#if '):-len('><#else></#if>')]
+            base = f'({_bare(base) if "!" in base else f"({_bare(base)})![]"})?filter({word} -> {_bare(test)})'
+        else:
+            base = _bare(base)
+        at = self.template.index(code, loop[2])
+        self.settle(self.put(at, at + len(code), base))
+        name = lambda: spoken('.'.join(map(str, path[len(inside):])) or each)
+        words = {'eq': 'is', 'ne': 'is not', 'in': 'is one of', 'not_in': 'is none of', 'gt': 'is more than', 'gte': 'is at least', 'lt': 'is less than', 'lte': 'is at most', 'exists': 'is there', 'not_exists': 'is missing'}
+        wanted = rule and rule.get('value')
+        self.said.append(f'{spoken(target)} has only those of {spoken(each)} where {name()} {words[rule["operator"]]}' + ('' if 'exists' in rule['operator'] else ' ' + (', '.join(map(str, wanted)) if isinstance(wanted, list) else str(wanted))) if rule else f'{spoken(target)} has all of {spoken(each)}')
+
+    def spread(self, row, source):
+        """(the row, the lists of the input that are gone through for it). A list that someone just began gets one item for every item of the list that its first field comes from."""
+        if row.fmt != 'JSON' or self.now.free:
+            return row, []
+        lists, inside = [], parts_of(source)
+        mine, theirs = ([n for n, part in enumerate(path) if isinstance(part, int)] for path in (row.path, inside))
+        for m, n in reversed(list(zip(reversed(mine), reversed(theirs)))):
+            holder = next((h for h in self.holders(row.path[:m]) if h.kind == '[' and h.count == 1), None)
+            others = [r for r in self.now.rows if r.path[:m + 1] == row.path[:m + 1] and r.target != row.target]
+            if holder and not self.loops(holder) and all(r.how in ('fixed', 'empty') and r.text.strip().strip('"') in ('', 'null', '{}', '[]') for r in others):
+                lists.append(path_name(inside[:n]))
+                self.repeat(holder, lists[-1])
+                row = self.row(row.target)
+        return row, lists
+
+    def each(self, target, name):
+        """This list of the output gets one item for every item of this list of the input."""
+        holder = next((h for h in self.now.holders if h.kind == '[' and h.path and h.target == target), None)
+        if holder is None:
+            raise Cannot(f'{spoken(target)} is no list of the output.')
+        if self.loops(holder):
+            raise Cannot(f'{spoken(target)} is filled from a list already. Change that in the code.')
+        if holder.count != 1:
+            raise Cannot(f'{spoken(target)} has {holder.count} items of its own. Leave one of them, and it can be repeated.')
+        if self.given and not any(n.startswith(name + '.0') for n in self.given):
+            raise Cannot(f'The input has no list {spoken(name)}.')
+        start = parts_of(name) + (0,)
+        first = [r.target for r in self.now.rows if r.path[:len(holder.path) + 1] == (*holder.path, 0) and len(r.marks) == 1 and any(parts_of(self.own_name(s))[:len(start)] == start for s in [r.source or ''] if s[:1] not in ('', '@'))]
+        self.repeat(holder, name)
+        for field in first:
+            # What read the first one of them reads each of them now.
+            row = self.row(field)
+            template = self.swap(row, self.own_name(row.source))
+            if template is None:
+                raise Cannot(f'{spoken(field)} reads only the first of {spoken(name)}. Change it in the code.')
+            self.settle(template, moved=(field,))
+        self.said.append(f'{spoken(target)} has one item for each of {spoken(name)}')
+
+    def repeat(self, holder, name):
+        """The only item of this list stands in <#list> from now on."""
+        item = next((h for h in self.now.holders if h.path == (*holder.path, 0) and holder.start < h.start and h.end < holder.end), None) or next((r for r in self.now.rows if r.path == (*holder.path, 0)), None)
+        if item is None or item.start is None:
+            raise Cannot(f'{spoken(holder.target)} cannot be repeated on its own. Change it in the code.')
+        text, start, end, word, n = self.template, item.start, item.end, 'item', 1
+        while re.search(rf'\b{word}\b', re.sub(r'"(?:\\.|[^"\\$])*"', '', text)):
+            n += 1
+            word = f'item{n}'
+        loop = f'<#list ({self.reference(name, start)})![] as {word}>'
+        lined = re.search(r'\n([ \t]*)$', text[:start]) if re.match(r'[ \t]*\n', text[end:]) else None
+        if lined:
+            loop, close = f'{loop}\n{lined[1]}', f'<#sep>,</#sep>\n{lined[1]}</#list>'
+        else:
+            close = '<#sep>,</#sep></#list>'
+        self.settle(text[:start] + loop + text[start:end] + close + text[end:])
+
+    def remove_holder(self, target):
+        """A whole object or list goes, with everything in it."""
+        here = [h for h in self.now.holders if h.target == target and h.path]
+        if len(here) != 1 or not here[0].key or here[0].key[0] is None:
+            raise Cannot(f'{spoken(target)} cannot be removed on its own. Remove it in the code.')
+        holder = here[0]
+        gone = [r.target for r in self.now.rows if r.path[:len(holder.path)] == holder.path]
+        self.remove(Row(path=holder.path, target=target, fmt='JSON', key=holder.key, start=holder.start, end=holder.end), gone)
 
     # -------------------------------------------------------------- checks of the input
 
@@ -418,17 +861,25 @@ class Editor:
         rule = {'on_failure': 'stop', **change['check']}
         field = rule.get('field')
         if self.given and field not in self.given:
-            raise Cannot(f'The input has no field {field}.')
+            raise Cannot(f'The input has no field {spoken(field)}.')
         self.load_input()
         at = self.now.begin
         around = [start for _, _, start, end in self.now.blocks if start < at < end]
         at = min(around, default=at)
         reference = self.reference(field, at)
-        guard = validation_blocks([rule], {field: parts_of(field)}, self.source_format, direction=self.direction, expression_fn=lambda path: reference)
-        if not guard:
-            raise Cannot('This check could not be written.')
+        kind, value = rule.get('type'), str(rule.get('value', '')).strip()
+        if kind in ('min', 'max', 'length', 'min_length', 'max_length') and not re.fullmatch(r'\d{1,15}' if 'length' in kind else r'-?\d{1,15}(\.\d+)?', value):
+            raise Cannot('Enter how many characters, as a whole number.' if 'length' in kind else 'Enter a number to compare with.')
+        # What the partner's side, or a person in the log, reads when it stops here.
+        rule['message'] = str(rule.get('message') or '').strip()[:300] or SAYS.get(kind, '{} is not valid').format(spoken(field), value)
+        try:
+            guard = validation_blocks([rule], {field: parts_of(field)}, self.source_format, direction=self.direction, expression_fn=lambda path: reference)
+        except re.error:
+            raise Cannot('This pattern cannot be read. An example of one: [0-9]{6,15}') from None
+        except ValueError as exc:
+            raise Cannot(str(exc)) from None
         self.settle(self.put(at, at, guard + '\n'))
-        self.said.append(f'{field} is checked before anything is sent')
+        self.said.append(f'{spoken(field)} is checked before anything is sent')
 
     def drop_check(self, change):
         found = self.checks()
