@@ -160,6 +160,7 @@ PAYS = {'payer', 'customer', 'client', 'subscriber', 'sender', 'debtor', 'buyer'
 IS_PAID = {'payee', 'biller', 'merchant', 'partner', 'beneficiary', 'receiver', 'recipient', 'creditor', 'seller', 'company', 'shop', 'store'}
 
 
+@lru_cache(maxsize=16384)
 def _roles(path):
     return {re.sub(r'[^a-z]', '', local_name(str(p)).lower()) for p in path if not isinstance(p, int)} & set(OPPOSITES)
 
@@ -180,7 +181,7 @@ def party(path):
 
 def opposite(target_path, source_path):
     """True when the target belongs to one party and the source to the other, such as payer and payee, or customer and biller."""
-    mine, theirs = _roles(target_path), _roles(source_path)
+    mine, theirs = _roles(tuple(target_path)), _roles(tuple(source_path))
     if any(OPPOSITES[role] in theirs and role not in theirs for role in mine):
         return True
     one, two = party(tuple(target_path)), party(tuple(source_path))

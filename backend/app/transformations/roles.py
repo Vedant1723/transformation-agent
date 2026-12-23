@@ -66,6 +66,8 @@ def by_name(path):
         return 'reference', True
     if mine & {'account', 'number'} and mine & OWN and not mine & EVENT:
         return 'own account', True
+    if mine == {'message'}:
+        return '', False  # A text for somebody to read. What a message is known by is its number.
     if event and (ids or mine <= EVENT | AROUND_EVENT | SYSTEMS) and not mine & {'account', 'amount', 'type'} and not (event <= {'payment', 'operation'} and ids <= {'code'}):
         return 'reference', True  # A payment code is a product, or a number that the customer was given.
     if 'amount' in mine or mine <= {'total', 'value', 'sum'} and around & {'amount', 'payment', 'transaction', 'price'}:

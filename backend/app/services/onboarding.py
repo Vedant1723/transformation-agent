@@ -1,41 +1,76 @@
 """From a partner's samples and field rules to tested transformations, in one call."""
 import json
 import re
+import threading
+from contextlib import contextmanager
 from fastapi import HTTPException
 from lxml import etree
 from app.core import activity
 from app.core.observability import exception_event, traced
 from app.schemas.onboarding import OnboardRequest
 from app.schemas.transformations import TransformationChatRequest, TransformationTestRequest
-from app.services import presets, transformations, uploads
+from app.services import document_choices, presets, transformations, uploads
 from app.transformations import document_plan
 from app.transformations.document_parser import STATUS_NAMES, canonical, parse_document
 from app.transformations.payload_generator import generate_payload
 from app.transformations.workbench import leaves, normalize, path_name, xml_root
 
 MAX_TESTS = 8
+LARGE = 1_000_000  # Bytes. Reading such a document can take many seconds and much memory, so these take turns.
+BUSY = 'Several large documents are being read right now. Try again in a minute.'
+turns = threading.BoundedSemaphore(1)
+line = threading.BoundedSemaphore(5)  # Who waits keeps a thread of the server from others, so only a few may.
+
+
+@contextmanager
+def turn(size, patience=15):
+    """One large document at a time, so that the small ones, and everything else, stay quick meanwhile.
+    The page asks again after a 429, and the parts of its document are still here then."""
+    if size <= LARGE:
+        yield
+        return
+    if not line.acquire(blocking=False):
+        raise HTTPException(429, BUSY)
+    try:
+        mine = turns.acquire(timeout=patience)
+    finally:
+        line.release()
+    if not mine:
+        raise HTTPException(429, BUSY)
+    try:
+        yield
+    finally:
+        turns.release()
 
 
 def parsed(request, user, db):
-    """The document as operations. Whatever happens to it, nothing of the file is left behind."""
+    """The document as operations. Once it is read, whatever came of it, nothing of the file is left behind."""
+    waits = False
     try:
         data = uploads.received(request, user, db)
-        try:
-            return parse_document(re.split(r'[\\/]', request.filename)[-1], data)
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
-        except Exception as exc:
-            exception_event('app.services.onboarding.read_document', exc, handled=True)
-            raise HTTPException(422, 'This document could not be read. Save it again, or upload it in another format.') from exc
+        db.rollback()  # Reading takes a while. Nobody needs a connection of the database meanwhile, and there are only a few.
+        with turn(len(data)):
+            try:
+                return parse_document(re.split(r'[\\/]', request.filename)[-1], data)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            except Exception as exc:
+                exception_event('app.services.onboarding.read_document', exc, handled=True)
+                raise HTTPException(422, 'This document could not be read. Save it again, or upload it in another format.') from exc
+    except HTTPException as exc:
+        waits = exc.status_code == 429
+        raise
     finally:
-        uploads.discard(request, user, db)
+        if not waits:
+            uploads.discard(request, user, db)
 
 
 @traced('app.services.onboarding.read_document', level=10)
 def read_document(request, user, db):
     result = parsed(request, user, db)
-    available = presets.all_presets(user, db)
-    plan = document_plan.build(result, available)
+    available, learned = presets.all_presets(user, db), document_choices.learned(result['operations'], user, db)
+    db.rollback()
+    plan = document_plan.build(result, available, learned)
     attach_plan(result, plan)
     found = len(result['operations'])
     activity.step('document.read', f"Read the document: {found} API{'' if found == 1 else 's'} found, {len(plan['operations'])} planned, "
@@ -49,11 +84,15 @@ def attach_plan(result, plan):
     skipped = {op['name']: op for op in plan['skipped']}
     for item in result['operations']:
         mine = planned.pop(item['name'], None)
-        item['plan'] = {'category': mine['category'], 'evidence': mine['evidence'], 'authentication': mine['authentication'],
+        item['plan'] = {'category': mine['category'], 'evidence': mine['evidence'], 'basis': mine['basis'], 'authentication': mine['authentication'],
                         'encryption': mine['encryption'], 'request_plan': mine['request_plan'], 'response_plan': mine['response_plan']} if mine else None
         item['skipped'] = None if mine else skipped.pop(item['name'], None)
         item['review'] = [r for r in plan['review'] if r['operation'] == item['name']]
         item['preset'] = mine['preset'] if mine else None
+        if mine and not mine['preset']:
+            # Clear what it does, but none of our APIs does that, a reversal for example. That is nothing to ask the partner.
+            item['skipped'] = {'name': item['name'], 'category': 'OTHER', 'reason': 'None of our standard APIs does this.', 'evidence': mine['evidence'], 'suggestion': None}
+            item['review'] = [r for r in item['review'] if r['field'] or not r['question'].startswith('No standard API')]
         item.pop('text', None)
         # Samples travel to the browser and into test inputs: their passwords, tokens, keys and PINs do not.
         for side in ('request', 'response', 'errorResponse'):
@@ -166,8 +205,9 @@ def status_condition(success, failure, preset, controlled):
         return None, ''
     good = fields_of(success.payload, success.format)
     bad = fields_of(failure.payload, failure.format) if failure else {}
-    options = [(STATUS_NAMES.index(canonical(path.split('.')[-1])), path) for path in good
-               if canonical(path.split('.')[-1]) in STATUS_NAMES and good[path] not in (None, '')]
+    named = lambda path: 'responsecode' if success.format == 'ISO' and path == '39' else canonical(path.split('.')[-1])  # ISO 8583 has a number for it.
+    options = [(STATUS_NAMES.index(named(path)), path) for path in good if named(path) in STATUS_NAMES and good[path] not in (None, '')
+               and not any(part.isdigit() for part in path.split('.')[1:-1])]  # The code of an item of a list is not the result of the call.
     # A value that differs between the success and failure samples is the real indicator.
     differs = [o for o in options if o[1] in bad and bad[o[1]] != good[o[1]]]
     options = sorted(differs or options)
@@ -239,7 +279,9 @@ def run_tests(data, context, source, failure, preset, user, db):
 
 def planned(direction, side, preset, context):
     """What the document plan fixes for one side: mappings (unmapped fields stay empty), rules and conditions. Nothing is guessed."""
-    mappings = {**side['mappings'], **{name: '' for name in side['unmapped']}}
+    # What the partner does not send stays empty in our answer: a value of our own example would look like a real one.
+    controlled = {c['target'] for c in side.get('conditions') or []}
+    mappings = {**side['mappings'], **{name: '=' if direction == 'RESPONSE' and name not in controlled else '' for name in side['unmapped']}}
     changes = {'mappings': mappings, 'use_learned': False}
     if direction == 'REQUEST':
         rules = [{'field': r['field'], 'type': r['type'], **({'value': r['value']} if r['value'] is not None else {}),
@@ -265,7 +307,7 @@ def build(direction, ours, partner, preset, failure, request, user, db):
     if side:
         return finish_build(direction, planned(direction, side, preset, context), partner, failure, preset, request, user, db, [])
     first, notes = transformations.preview(context, user, db), []
-    changes = {}
+    changes, open_ones = {}, {}
     payload = context.source.payload
     if sent:
         if fmt == 'JSON':
@@ -285,13 +327,57 @@ def build(direction, ours, partner, preset, failure, request, user, db):
         condition, note = status_condition(partner, failure, preset, {c['target'] for c in first['conditions']})
         if condition:
             changes['conditions'] = [condition]
+        # What the partner does not send stays empty: a value of our own example would look like a real one.
+        decided = {c['target'] for c in [*first['conditions'], *([condition] if condition else [])]}
+        left = [r for r in first['mappings'] if not r['source_field'] and r['target_field'] not in decided]
+        changes['mappings'] = {**(context.mappings or {}), **{r['target_field']: '=' for r in left}}
+        open_ones = {r['target_field']: r['suggestions'] for r in left if r.get('suggestions')}
         if note:
             notes.append(note)
         # Declined payments usually leave out receipts, names and balances.
         inside_lists = {r['source_field'] for r in first['mappings'] if re.search(r'\.\d+(\.|$)', r['source_field'])}
         changes['validations'] = blank_when_missing(first['mappings'], inside_lists)
     context = context.model_copy(update={**changes, 'source': context.source.model_copy(update={'payload': payload})})
-    return finish_build(direction, context, partner, failure, preset, request, user, db, notes)
+    built = finish_build(direction, context, partner, failure, preset, request, user, db, notes)
+    for row in built['result']['mappings']:
+        if row['target_field'] in open_ones:
+            row.update(suggestions=open_ones[row['target_field']], check=True)  # Something fits, but not clearly enough to take it.
+    return built
+
+
+def fitting(payload, rules):
+    """Our example with values that the partner's documented limits allow, so that it shows a call that works."""
+    fields = fields_of(payload, 'JSON')
+    for rule in rules or []:
+        value, limit = fields.get(rule['field']), rule.get('value')
+        if not isinstance(value, str) or not value or limit in (None, ''):
+            continue
+        if rule['type'] == 'enum' and value not in str(limit).split(','):
+            value = str(limit).split(',')[0]
+        elif rule['type'] in ('max_length', 'length') and len(value) > int(limit):
+            value = value[-int(limit):]  # The end of a number is what tells it from others.
+        elif rule['type'] in ('min_length', 'length') and len(value) < int(limit):
+            value = (value * int(limit))[:int(limit)]
+        else:
+            continue
+        fields[rule['field']] = value
+        put(payload, rule['field'], value)
+    return payload
+
+
+def guarded(template, success, failure):
+    """The template of an answer whose failed form has a text or an empty list where the good one has an object: "data": "".
+
+    Reading body.data.name would then stop the template, and nobody would learn that the payment failed."""
+    if not failure or not isinstance(success.payload, dict) or not isinstance(failure.payload, dict):
+        return template
+    lines = []
+    for name, value in success.payload.items():
+        other, kind = failure.payload.get(name), 'hash' if isinstance(value, dict) else 'sequence' if isinstance(value, list) else ''
+        if kind and other is not None and not isinstance(other, type(value)) and re.fullmatch(r'[A-Za-z_]\w*', name) and re.search(rf'\bbody\.{name}\b', template):
+            lines.append(f'<#if (body.{name})?? && !body.{name}?is_{kind}><#assign body = body + {{"{name}": {"{}" if kind == "hash" else "[]"}}}></#if>\n')
+    start = re.search(r'<#assign body = [^\n]*>\n', template)
+    return template[:start.end()] + ''.join(lines) + template[start.end():] if lines and start else template
 
 
 def finish_build(direction, context, partner, failure, preset, request, user, db, notes):
@@ -303,10 +389,13 @@ def finish_build(direction, context, partner, failure, preset, request, user, db
         for target, source in context.mappings.items():
             if source and not source.startswith(('@', '=', 'header')):
                 put(payload, source, wanted.get(target))
+        payload = fitting(payload, [r if isinstance(r, dict) else r.model_dump() for r in context.validations or []])
         context = context.model_copy(update={'source': context.source.model_copy(update={'payload': payload})})
     payload = context.source.payload
     data = transformations.transformation_chat(context, user, db)['data']
     data['warnings'] += notes
+    if not sent and partner.format == 'JSON':
+        data['template'] = guarded(data['template'], partner, failure)
     tests, problem = run_tests(data, context, payload, failure, preset, user, db) if request.run_tests else ([], '')
     activity.step('onboard.tested', f"{direction.capitalize()} side: {sum(t['ok'] for t in tests)} of {len(tests)} tests behaved as expected" + (', then the renderer failed' if problem else ''),
                   error=activity.reason(problem) if problem else None)
@@ -328,11 +417,20 @@ def onboard(request: OnboardRequest, user, db):
         partner = getattr(request, side)
         if partner is None:
             continue
+        if isinstance(partner.payload, list):
+            problems[side] = 'It is a list without an object around it, and a template reads named fields. Write this side by hand, or ask the partner to put the list into an object.'
+            continue
         try:
             if partner.format == 'XML':
                 xml_root(partner.payload)
-            results[side] = build(direction, presets.copy_of(preset, side), partner, preset,
-                                  request.errorResponse if side == 'response' else None, request, user, db)
+            if not fields_of(partner.payload, partner.format):
+                problems[side] = 'The document names a list but not what is in it. Paste a sample to build this side.'
+                continue
+            failure = request.errorResponse if side == 'response' else None
+            other = failure is not None and (failure.format != partner.format or isinstance(failure.payload, list))
+            results[side] = build(direction, presets.copy_of(preset, side), partner, preset, None if other else failure, request, user, db)
+            if other:
+                results[side]['result']['warnings'].append('The failed example is written in another form than the good one, so the template was not tried with it.')
         except HTTPException as exc:
             problems[side] = str(exc.detail)
         except (ValueError, TypeError, KeyError, etree.XMLSyntaxError) as exc:

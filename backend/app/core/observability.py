@@ -62,7 +62,15 @@ class TextFormatter(logging.Formatter):
         return '\n'.join(lines)
 
 
+_configured = None  # (what was asked for, the level that it gave)
+
+
 def configure_logging():
+    # This runs with every step, and reading a large document takes hundreds of thousands of them.
+    global _configured
+    asked = os.environ.get('LOG_LEVEL'), os.environ.get('LOG_FORMAT')
+    if _configured == (asked, logger.level) and logger.handlers and not logger.propagate:
+        return
     level = os.getenv('LOG_LEVEL', 'INFO').upper()
     if level not in ('DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'):
         raise ValueError('LOG_LEVEL must be DEBUG, INFO, WARNING, ERROR or CRITICAL.')
@@ -77,6 +85,7 @@ def configure_logging():
     if logger.level != logging.getLevelNamesMapping()[level]:
         logger.setLevel(level)
     logger.propagate = False
+    _configured = asked, logger.level
 
 
 def event(name, level=logging.INFO, **fields):

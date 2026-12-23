@@ -209,6 +209,54 @@ def test_operations_are_classified_by_what_the_document_says_they_do(client):
     paid = read('Posts a bill payment to the customer account.')['operations'][0]
     assert paid['preset'] == 'ProcessTxn' and paid['plan']['category'] == 'PROCESS_TRANSACTION'
     assert paid['plan']['evidence'] == 'Posts a bill payment to the customer account.'
-    # The prompt: never by name, URL or method. With no description there is not enough information.
-    unknown = read('')['operations'][0]
-    assert unknown['preset'] is None and unknown['skipped']['category'] == 'UNCERTAIN'
+    # Without a description the fields can tell it, and then it says so. When they do not, there is not enough information.
+    told = read('')['operations'][0]
+    assert told['preset'] == 'ProcessTxn' and told['plan']['basis'] == ['fields'] and told['plan']['evidence'] in ('paidAmount', 'ccy', 'txnRef', 'acctNo')
+    text = '# X\n## Operacion\nRequest\n{"colour": "red", "size": 5}'
+    unknown = post(client, 'documents', {'filename': 'x.md', 'content': base64.b64encode(text.encode()).decode()})['operations'][0]
+    assert unknown['preset'] is None and unknown['skipped']['category'] == 'UNCERTAIN' and unknown['request']['payload'] == {'colour': 'red', 'size': 5}
+
+
+def answer(payload):
+    return {'format': 'JSON', 'payload': payload}
+
+
+def test_a_failed_answer_in_another_form_does_not_stop_the_template(client):
+    """Many partners send "data": "" or "data": [] when something went wrong. Reading data.name would then end in an error."""
+    good = {'code': '00', 'data': {'customerName': 'Asha Rao', 'amountDue': 120}}
+    for failed in ('', []):
+        built = post(client, 'onboard', {'preset': 'LookupDetails', 'response': answer(good), 'errorResponse': answer({'code': '14', 'data': failed}), 'run_tests': False})['response']
+        assert '<#if (body.data)?? && !body.data?is_hash><#assign body = body + {"data": {}}></#if>' in built['result']['template']
+    # Nothing is added where the failed answer has the same form.
+    built = post(client, 'onboard', {'preset': 'LookupDetails', 'response': answer(good), 'errorResponse': answer({'code': '14', 'data': {}}), 'run_tests': False})['response']
+    assert 'is_hash' not in built['result']['template']
+
+
+def test_what_the_partner_does_not_answer_stays_empty(client):
+    """Values of our own example would look as if the partner had sent them."""
+    built = post(client, 'onboard', {'preset': 'LookupDetails', 'response': answer({'code': '00', 'customerName': 'Asha Rao', 'balance': 5, 'dueNow': 7}), 'run_tests': False})['response']
+    rows = {row['target_field']: row for row in built['result']['mappings']}
+    assert (rows['customer.name']['source_field'], rows['customer.accountNumber']['source_field']) == ('customerName', '=')
+    assert '"accountNumber": ""' in built['result']['template'] and '1234567890' not in built['result']['template'] and '100.5' not in built['result']['template']
+
+
+def test_the_example_keeps_to_the_limits_of_the_partner(client):
+    """The input that is shown is one that works: a reference of ten characters where the partner takes ten."""
+    request = answer({'ref': 'A1', 'account': '7781', 'amount': 5})
+    request['fields'] = [{'name': 'ref', 'path': 'ref', 'required': True, 'max_length': 10, 'evidence': 'ref | String(10) | M | Our reference'}]
+    built = post(client, 'onboard', {'preset': 'ProcessTxn', 'request': request, 'run_tests': False})['request']
+    source = {row['target_field']: row['source_field'] for row in built['result']['mappings']}['ref']
+    node = built['source']
+    for part in source.split('.'):
+        node = node[part]
+    assert 0 < len(node) <= 10
+
+
+def test_a_list_alone_is_explained(client):
+    data = post(client, 'onboard', {'preset': 'LookupDetails', 'request': answer({'account': '7781'}), 'response': answer([{'code': 'DOM'}]), 'run_tests': False})
+    assert data['request'] and 'response' not in data and 'It is a list without an object around it' in data['problems']['response']
+
+
+def test_an_amount_with_commas_becomes_a_number():
+    from app.transformations.conversions import propose, write
+    assert propose(120.5, '37,600.00', ('amountDue',), ('balance',)) == ('plain', True) and write('plain', 'body.balance') == 'body.balance?replace(",", "")'

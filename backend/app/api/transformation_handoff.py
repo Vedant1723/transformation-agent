@@ -7,8 +7,8 @@ from app.database.session import get_db
 from app.models.user import UserModel
 from app.schemas.feedback import Feedback
 from app.schemas.transformations import TransformationChatRequest, TransformationTestRequest, TemplateToolsRequest, MappingDiscoveryRequest
-from app.schemas.onboarding import AppendRequest, ClassifyRequest, DocumentPart, DocumentRequest, FieldPresetRequest, OnboardRequest, PlanRequest, PresetRequest
-from app.services import contract_presets, onboarding, presets, transformations, uploads
+from app.schemas.onboarding import AppendRequest, ClassifyRequest, DocumentChoice, DocumentPart, DocumentRequest, FieldPresetRequest, OnboardRequest, PlanRequest, PresetRequest
+from app.services import contract_presets, document_choices, onboarding, presets, transformations, uploads
 from app.services.feedback import submit_feedback
 from app.transformations import local_model
 
@@ -77,6 +77,12 @@ def document_part(request: DocumentPart, user: UserModel = Depends(get_current_u
 @_log_traced('app.api.transformation_handoff.plan_document', level=10)
 def plan_document(request: PlanRequest, user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
     return onboarding.plan_document(request, user, db)
+
+
+@router.post('/documents/choice')
+@_log_traced('app.api.transformation_handoff.document_choice', level=10)
+def document_choice(request: DocumentChoice, user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
+    return document_choices.save(request, user, db)
 
 
 @router.get('/presets')

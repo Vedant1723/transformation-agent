@@ -6,6 +6,7 @@ guessed, secrets are replaced with "REDACTED", and the prompt's final check runs
 final check (`check`) also validates a plan written by a model from that prompt.
 """
 import copy
+import functools
 import json
 import re
 from pathlib import Path
@@ -13,60 +14,15 @@ from types import SimpleNamespace
 
 from lxml import etree
 
-from app.transformations import billing_terms
+from app.transformations import billing_terms, purpose
 from app.transformations.document_parser import canonical
+from app.transformations.languages import english
 from app.transformations.structure import ALIASES, local_name, opposite
 from app.transformations.workbench import leaves, normalize, path_name
 
 PROMPT = Path(__file__).with_name('prompts') / 'document_plan.md'
-CATEGORIES = ('LOOKUP', 'PROCESS_TRANSACTION')
+CATEGORIES = ('LOOKUP', 'PROCESS_TRANSACTION', 'CREATE_ACCOUNT')
 
-# What an operation does, in the document's own words. Names, URLs and methods are never read.
-# Each rule is an action and what it acts on: (weight, pattern). The first action in a sentence says what the operation does,
-# so "posts a payment and returns the payment status" is a payment and "returns the status of a payment" is a lookup.
-_FEW = r"(?:[\w'’-]+ ){0,4}?"
-_PAYMENT = r'(?:payments?|transactions?|purchases?|transfers?|collections?|orders?|sales?)\b(?! (?:status|history|details? of))'
-_READABLE = (r'(?:(?:payment|transaction|order) (?:status|history|details?|information|records?|list)|customers?|clients?|subscribers?|students?|taxpayers?|members?|accounts?|'
-             r'bills?|billers?|invoices?|receipts?|meters?|balances?|amounts?|fees?|arrears|debts?|outstanding|details?|information|info|names?|status|records?|history|'
-             r'statements?|products?|packages?|bundles?|tariffs?|prices?|references?|profiles?|declarations?|transactions?)\b')
-DOES = {
-    'LOOKUP': [
-        (3, r'\b(?:status of (?:a |an |the )?(?:\w+ ){0,2}(?:payment|transaction|request|order|transfer)s?|(?:quer(?:y|ies)|check(?:s|ing)?|get|gets|returns?|enquir\w*) (?:the )?(?:payment |transaction |txn |order )?status)\b'),
-        (2, r'\b(?:validat\w*|verif\w*|look(?:s|ing)?[ -]?ups?|enquir\w*|inquir\w*|retriev\w*|fetch\w*|check(?:s|ing)?|quer(?:y|ies|ying)|search(?:es|ing)?|finds?|finding|know(?:s|ing)?)\b'),
-        (2, r'\bconfirm(?:s|ing)? (?:that|whether|if|(?:the |a )?(?:\w+ )?(?:details?|names?|identity|existence|validity|account|customer))\b'),
-        (2, r'\b(?:gets?|getting|returns?|reads?|shows?|displays?|lists?|views?|gives?|provid\w*|obtain\w*|(?<!this )(?<!the )(?<!an )(?<!a )(?<!api )(?<!following )(?<!each )(?<!post )(?<!get )requests?|sees?|pulls?) ' + _FEW + _READABLE),
-        (2, r'\b(?:changes nothing|read[- ]only|does not change)\b'),
-    ],
-    'PROCESS_TRANSACTION': [
-        (3, r'\b(?:revers(?:e|es|ed|ing|al)\w*|refund\w*|void(?:s|ing)?|cancel\w* ' + _FEW + r'(?:payment|transaction)s?)\b'),
-        (3, r'\b(?:notif\w*|inform(?:s|ing)?|mark(?:s|ing)?|updat\w*|set(?:s|ting)?|chang\w*|report(?:s|ing)?)\b[^.;]{0,60}?\b(?:paid|settled|' + _PAYMENT + r'|(?:payment|transaction) status)'),
-        (2, r'\b(?:pays?|paying|buys?|buying|purchas\w*|debits?|debiting|credit(?:s|ing)? (?:the|a|an)|top(?:s|ping)?[ -]?ups?|recharg\w*|vend(?:s|ing)?|transfers?|transferring|'
-            r'settl\w*|disburs\w*|withdraw\w*|deposit\w*|remit\w*|redeem\w*)\b'),
-        (2, r'\b(?:post|process|confirm|record|initiat|start|complet|submit|submitt|mak|execut|perform|send|push|receiv|captur|register|sav|acknowledg|stor|insert|creat|trigger|request|'
-            r'forward|accept|finali[sz]|authori[sz]|approv)(?:s|es|e|ed|ing)? ' + _FEW + _PAYMENT),
-        (2, r'\b(?:post|process|record|register|sav|receiv|submit|captur|stor|report)(?:s|es|e|ing)? ' + _FEW + r'(?:fees?|bills?|invoices?|amounts?|money|funds|dues|premiums?|contributions?|tax(?:es)?) (?:paid|received|collected)\b'),
-        (2, r'\b(?:payment|transaction|purchase|transfer)s? (?:is|are|will be|gets?) (?:then )?(?:post|process|confirm|record|submitt|made|sent|sav|complet|execut|initiat)\w*'),
-    ],
-    'OTHER': [
-        (3, r'\b(?:creat|open|regist|onboard|add|enrol|enroll)(?:s|es|e|ers|er|ing)? (?:a |an |the )?(?:new )?(?:\w+ )?(?:account|customer|user|wallet|subscriber|merchant|agent|operator|partner|teller|cashier|beneficiary|employee|device|till|role|webhook|session)s?\b'),
-        (3, r'\b(?:log(?:s|ging)? ?in|sign(?:s|ing)? ?in|authenticat\w*)\b'),
-        (3, r'\b(?:generat|get|obtain|refresh|request|issu|renew|retriev|return|creat|receiv)(?:s|es|e|ing)? (?:an? |the |your |new |valid |expired ){0,2}'
-            r'(?:(?:access|bearer|auth\w*|security|session|jwt|api|oauth2?|refresh) ){0,2}tokens?\b(?! (?:for|of) (?:the |a )?(?:\w+ )?(?:meter|purchase|payment|units|electricity))'),
-        (2, r"\b(?:updat|delet|remov|chang|modif|edit|reset|activat|deactivat|suspend|block)\w* (?:[\w'’-]+ ){0,3}?(?:customer|profile|account|user|subscriber|agent|details?|password|pin)\b"),
-    ],
-}
-# Counted only when a sentence names no action: "Bill payment.", "Balance of the meter."
-MENTIONS = {'LOOKUP': r'\b(?:balance|amount due|outstanding amount|(?:customer|account|bill|invoice) details)\b', 'PROCESS_TRANSACTION': r'\bpayments?\b(?! (?:status|history|details))'}
-# When it is called, or which thing is meant; not what it does: "before paying", "so that the customer can pay", "bills to be paid".
-_IF = r"(?i)(?<!know )(?<!check )(?<!checks )(?<!confirm )(?<!confirms )(?<!verify )(?<!verifies )\b"
-CALLED_WHEN = re.compile(_IF + r"(?:after|once|when|whenever|while|if|in case)\b[^,.;]*")
-NOT_ITS_JOB = re.compile(
-    r"(?i)\b(?:before|prior to|ahead of|until|so that|so the)\b[^,.;]*|"
-    # "Notifies the utility that a bill has been paid" is about that payment, so this one stays.
-    # In "checks that the customer is registered" the clause is what it checks, so it stays as well.
-    r"(?<!check )(?<!checks )(?<!verify )(?<!verifies )(?<!confirm )(?<!confirms )(?<!ensure )(?<!ensures )(?<!validate )(?<!validates )"
-    r"\b(?:that|which|who) (?![\w ]{0,30}\bbeen (?:paid|settled|received|credited)\b)(?:(?:the |an? )?\w+ )?(?:was|were|has|have|had|is|are|will be|can|may|must|should|needs?|wants?|timed|failed)\b(?! (?:used|called|meant|for))[^,.;]*|"
-    r"\bto be (?:paid|settled|collected)\b|\b(?:has|have|wants?|needs?|amounts?) to pay\b[^,.;]*")
 # The sentence is about the operation itself: "This API ...", "The service allows ...", "It is used to ...", "Used for ...".
 CALL = r"(?:api|end-?point|(?:web ?)?service|method|operation|function|request|call|resource|interface|url|message)"
 ABOUT_IT = re.compile(r"(?i)\b(?:this|following|above|below)\s+(?:[\w-]+\s+){0,2}?" + CALL + r"s?\b|"
@@ -79,7 +35,8 @@ SECTION = (r'apis?|services?|end-?points?|operations?|methods?|functions?|calls?
 HOW = SECTION + (r'|types?|descriptions?|details|inputs?|outputs?|codes?|formats?|tables?|lists?|mandatory|optional|required|https?|rest|soap|post|get|put|patch|delete|url|uri|path|verb|names?|'
                  r'values?|keys?|versions?|protocols?|ports?|environments?|content|results?|status|data|the|of|for|and|is|are|as|with|follows|following|below|query|string')
 DETAILS = re.compile(r'(?i)\b(?:requests?(?! (?:method|url|uri|type|path))|responses?|inputs?|outputs?|param\w*|fields?|headers?|samples?|examples?|payloads?|body|errors?|failures?|codes?|results?|query)\b')
-STANDARD = {'LookupDetails': 'LOOKUP', 'TxnStatus': 'LOOKUP', 'AccountStatus': 'LOOKUP', 'ProcessTxn': 'PROCESS_TRANSACTION', 'CreateAccount': 'OTHER'}
+# Lines of a program say nothing about the API that they call.
+CODE = re.compile(r'''=>|\(\)|;\s*$|^\s*(?:const|let|var|import|from|def|class|return|await|async|public|private|function|try|catch|echo|print\w*|\$\w+)\b.*[=({;]|^\s*\$?\w+(?:\.\w+)*\s*=\s|\w\(['"]?\s*$|::''')
 SECRET = re.compile(r'(?i)^(?:pass(?:word|wd)?|pwd|secret|.*token|api[-_]?key|apikey|access[-_]?key|private[-_]?key|client[-_]?secret|'
                     r'signature|pin|mpin|otp|cvv2?|authorization|credentials?|x-api-key)$')
 AUTH = re.compile(r'(?i)\b(?:bearer|basic auth\w*|oauth\w*|api[- ]key|x-api-key|authori[sz]ation|access token|client[- ]credentials|hmac|signature|signed)\b')
@@ -95,12 +52,15 @@ def plain(text):
 
 def redact_text(text):
     """Secrets written in prose or examples: tokens after Bearer/Basic, key=value pairs, long opaque strings."""
+    # In a header or between quotes, whatever follows is one.
+    text = re.sub(r'(?i)(["\']|\bauthorization\W{1,6}(?:value\W{1,6})?)(bearer|basic)\s+(?!(?:tokens?|auth\w*|scheme|credentials?)\b)[A-Za-z0-9._~+/=-]{3,}', r'\1\2 REDACTED', str(text or ''))
     # What follows Bearer or Basic is a credential, unless it is one of the words people write about them.
     text = re.sub(r'(?i)\b(bearer|basic)\s+(?!(?:tokens?|auth\w*|scheme|credentials?|header|access|http|over|in|with|and|or|the|a|an)\b)'
-                  r'[A-Za-z0-9._~+/=-]{3,}', r'\1 REDACTED', str(text or ''))
+                  r'(?=(?-i:\S*(?:\d|[a-z][A-Z]|=|[A-Z]{2}[a-z]|\.\w))|[a-z]{16})[A-Za-z0-9._~+/=-]{3,}', r'\1 REDACTED', text)
     text = re.sub(r'(?i)\b(password|passwd|pwd|secret|token|api[-_ ]?key|apikey|client[-_ ]?secret|pin|mpin|otp)(["\']?\s*[:=]\s*["\']?)([^\s"\',;&}<]{3,})',
                   r'\1\2REDACTED', text)
-    return re.sub(r'(?<![A-Za-z0-9/+])[A-Za-z0-9+/_-]{32,}={0,2}(?![A-Za-z0-9/+])', 'REDACTED', text)
+    # Names of functions can be as long as a key, but only a key has digits in it.
+    return re.sub(r'[A-Za-z0-9+/_-]{32,}={0,2}', lambda m: 'REDACTED' if re.search(r'\d', m[0]) else m[0], text)
 
 
 def redact(value):
@@ -129,14 +89,17 @@ def redact(value):
     return walk(copy.deepcopy(value))
 
 
-HEADING = 200     # Characters: nothing longer is a heading.
-STATEMENT = 2000  # Characters of a sentence that are read to find what an operation does.
+HEADING = 200  # Characters: nothing longer is a heading.
 
 
 def bare(text, words=SECTION):
     """A heading without its number and without words that every section has: "4.3 Confirm Payment Request:" is "confirm payment"."""
     text = re.sub(r'(?i)^\s*(?:section |step )?\d+(?:\.\d+)*[.)]?\s+', '', str(text))
     return ' '.join(re.findall(r'\w+', re.sub(rf'(?i)\b(?:{words})\b', ' ', text).lower()))
+
+
+# "Checks whether the account of a member is": prose that a narrow column breaks.
+PROSE = re.compile(r"\W*[A-ZÀ-Ý]?[a-zà-ÿ'’]+(?: [a-zà-ÿ'’,-]+){2,}")
 
 
 def sentences(lines, name):
@@ -147,9 +110,9 @@ def sentences(lines, name):
     joined, length = [], 0
     for row in '\n'.join(str(l or '') for l in lines).splitlines():
         last = joined[-1][-1] if joined else ''
-        wraps = length >= 50 and ' | ' not in last and ' | ' not in row and not last.rstrip().endswith(('.', '!', '?', ':', '|', '}', ']')) \
-            and re.match(r'\s*[A-Za-z(]', row) and not re.match(r'\s*[A-Z][\w ]{0,40}:', row) \
-            and not (len(joined[-1]) == 1 and len(last) <= HEADING and bare(last) == title)
+        wraps = (length >= 50 or length >= 20 and re.match(r'\s*[a-zà-ÿ]', row) and PROSE.match(joined[-1][0])) and ' | ' not in last and ' | ' not in row and not last.rstrip().endswith(('.', '!', '?', ':', '|', '}', ']')) \
+            and re.match(r'\s*[A-Za-zÀ-ÿ(]', row) and not re.match(r'\s*[A-Z][\w ]{0,40}:', row) \
+            and not (len(joined[-1]) == 1 and len(last) <= HEADING and (bare(last) == title or re.match(r'\s*(?:GET|POST|PUT|PATCH|DELETE)\s+\S', last)))
         if wraps:
             joined[-1].append(row.strip())
             length += len(row)
@@ -160,8 +123,9 @@ def sentences(lines, name):
         for piece in re.split(r'(?<=[.!?])\s+', ' '.join(row.rstrip() for row in rows)):
             piece = piece.strip(' \t-•*–')
             # The prompt forbids judging by name, URL or method, so lines that only give those are not read.
-            if len(piece) < 8 or len(piece) <= HEADING and bare(piece) in ('', title) or ' | ' in piece or re.match(r'\s*[{}<\["]', piece) or re.search(r'[{}<>]', piece) \
-                    or re.search(r'(?i)https?://|^\s*curl\b|^\s*(?:(?:api|service|operation|http) )?(?:url|uri|endpoint|method|path|name)\s*(?:[:|=-]|/|$|(?:get|post|put|patch|delete)\b(?! \w+ \w+))', piece):
+            if len(piece) < 8 or len(piece) <= HEADING and bare(piece) in ('', title) or ' | ' in piece or CODE.search(piece) or re.match(r'\s*[{}<\["]', piece) or re.search(r'[{}<>]', piece) \
+                    or re.search(r'(?i)https?://|^\s*curl\b|^\s*(?:(?:api|service|operation|http) )?(?:url|uri|endpoint|method|path|name)\s*(?:[:|=-]|/|$|(?:get|post|put|patch|delete)\b(?! \w+ \w+))', piece) \
+                    or re.search(r'\b(?:GET|POST|PUT|PATCH|DELETE)\s+/', piece) or re.match(r'\s*(?:HTTP/\d|(?:[A-Z][a-z]+(?:-[A-Z]\w*)+|Host|Accept|Date|Authorization|Cookie|SOAPAction|x-[\w-]+)\s*:)', piece):
                 continue
             yield piece
 
@@ -169,8 +133,10 @@ def sentences(lines, name):
 def describes(lines, name):
     """Sentences that say what an operation does: labelled lines about security or headers say how to call it."""
     for piece in sentences(lines, name):
-        if re.match(r'(?i)\s*(?:authentication|authori[sz]ation|security|encryption|signing|headers?|notes?|important)\s*[:-]', piece):
+        if re.match(r'(?i)\W*(?:(?:authentication|authori[sz]ation|security|encryption|signing|headers?|notes?|important|warning|tips?|nb)\s*[:-]|(?:requires?|expects?|expected|needs?)\b)', piece):
             continue
+        if re.match(r'(?i)\W*(?:returns?|responds? with|answers? with|gives?|throws?|fails with)\s+(?:an? |the )?(?:http\s)?(?:status\s)?(?:code\s)?\W?[1-5]\d\d\b(?!\s*\d)', piece):
+            continue  # "Returns 409 if the account has payments" is about an error.
         yield piece
 
 
@@ -200,6 +166,7 @@ def described(lines, name):
             continue
         split = re.match(r'([^:|]{1,40}?)\s*(?::|\||\s[-–—])\s+(.*)$', text)
         head, tail = (split[1].strip(), split[2].strip()) if split else (text.rstrip(' :'), '')
+        written, head = head, english(head) if len(head) <= 60 else head
         if EXPLAINS.fullmatch(bare(head, 'the|of') if re.match(r'\d', head) else head) and not column:
             part = labelled
             if tail:
@@ -209,7 +176,7 @@ def described(lines, name):
         detail = label and bool(DETAILS.search(head))
         # "Parameter", "Type", "Description" on lines of their own are a table's column names.
         column = label and not tail and (detail or column or bool(re.fullmatch(r'(?i)types?|mandatory|optional|required|names?|values?|keys?', head)))
-        field = bool(tail) and re.fullmatch(r'[A-Za-z_][\w.\[\]]*', head) and not re.fullmatch(r'(?i)notes?|important|authentication|authori[sz]ation|security|encryption|signing', head)
+        field = bool(tail) and re.fullmatch(r'[A-Za-z_][\w.\[\]]*', written) and not re.fullmatch(r'(?i)notes?|important|authentication|authori[sz]ation|security|encryption|signing', head)
         if detail or field or re.match(r'[{}<\["]|(?i:curl)\b|\d{2,4}\s', text) or (' | ' in text and not label):
             part = opened = rest
         elif label or re.fullmatch(r'(?:GET|POST|PUT|PATCH|DELETE|HEAD)\s+\S+', text):
@@ -219,99 +186,93 @@ def described(lines, name):
     return labelled, lead, rest
 
 
-def action(sentence):
-    """({category: weight}, is it certain, does it open the sentence) for what a sentence says is done; {} when it names no action."""
-    its_job = NOT_ITS_JOB.sub(' ', sentence[:STATEMENT])
-    # "Called when the customer pays" names no action of its own, so when it is called is a hint. "Called before ..." is none.
-    for text, certain in ((CALLED_WHEN.sub(' ', its_job), True), (its_job, False)):
-        hits = [(match.start(), -weight, kind) for kind, rules in DOES.items() for weight, pattern in rules for match in re.finditer(pattern, text, re.I)]
-        if not hits:
-            continue
-        start = min(hits)[0]
-        # "Validates the account and posts the payment" does both, so it is not a lookup.
-        both = [hit for hit in hits if hit[2] == 'PROCESS_TRANSACTION' and hit[0] > start and re.search(r'(?i)(?:,|\b(?:and|then|also|or))\s*$', text[:hit[0]])]
-        if both and certain:
-            return {'PROCESS_TRANSACTION': -both[0][1]}, True, not text[:start].strip()
-        # The earliest action counts. When one phrase fits two categories, the more telling rule does.
-        weight = min(hit[1] for hit in hits if hit[0] == start)
-        kinds = {kind: -weight for at, value, kind in hits if at == start and value == weight}
-        return kinds, certain, not re.sub(r'(?i)^\W*(?:to|for|and|then|also|it)?\W*$', '', text[:start])
-    return {}, False, False
+def understand(item, learned=None):
+    """What an operation is for: {purpose, category, evidence, reason, basis, suggestion}.
 
-
-def classify(item):
-    """(category, evidence, reason). Judged on what the document says the operation does: its description decides."""
+    The description decides, and then the basis is "description". Only when it says nothing, the name, the fields and the address are
+    read together, and the operation is used when they agree; otherwise they are only a suggestion.
+    learned: what people said about operations like this one, as purpose.without_words() takes it.
+    """
+    result = lambda found, evidence, reason='', basis=('description',), suggestion=None: {
+        'purpose': found, 'category': purpose.CATEGORY.get(found, 'UNCERTAIN'), 'evidence': evidence, 'reason': reason, 'basis': list(basis), 'suggestion': suggestion}
+    # A second API with the same name was numbered here; the document writes the name without it.
+    item = {**item, 'name': re.sub(r'\s\(\d{1,3}\)$', '', str(item.get('name') or ''))}
+    # A callback is called by the partner, whatever happens in it.
+    if purpose.is_callback(item['name']):
+        return result(purpose.OTHER, None, 'The partner calls this one, we do not.', ('name',))
     labelled, lead, rest = described(item.get('text') or [], item['name'])
     for lines, about in ((labelled, False), (lead, False), (rest, True)):
-        said = [(sentence, *action(sentence), bool(ABOUT_IT.search(sentence[:STATEMENT]))) for sentence in describes(lines, item['name'])]
+        said = [(sentence, *purpose.says(sentence), bool(ABOUT_IT.search(english(sentence[:purpose.STATEMENT])))) for sentence in describes(lines, item['name'])]
         # Among the details, only a sentence about the operation itself can say what it does.
         said = [one for one in said if one[1] and (one[4] and one[2] or not about)]
         # The first sentence about the operation, before one about the bank or the customer, and a plain statement before a hint.
         said.sort(key=lambda one: (not one[2], not (one[3] or one[4])))
         if said:
-            sentence, kinds, *_ = said[0]
-            if len(kinds) > 1 or 'LOOKUP' in kinds and any('PROCESS_TRANSACTION' in other[1] and other[2] and other[4] for other in said):
-                return 'UNCERTAIN', None, 'The document describes this operation in ways that fit more than one category.'
-            kind = next(iter(kinds))
-            return kind, quote(sentence), 'It neither reads data nor handles a transaction.' if kind == 'OTHER' else ''
+            sentence, kinds, certain, opens, direct = said[0]
+            sorts = {purpose.CATEGORY[kind] for kind in kinds}
+            if not (opens or direct) and not labelled:
+                # "Uses the ID from Create Transfer" mentions another operation. A clear name says more than such a sentence.
+                named, points = purpose.by_name(purpose.name_words(item['name']))
+                if points >= 2 and named not in kinds and (purpose.CATEGORY[named] not in sorts or named == purpose.UNDO) and named != purpose.ASKED:
+                    continue
+            if not direct and not labelled:
+                # A remark such as "Check the audit table for duplicates" does not outweigh a name and fields that agree on something else.
+                named, points = purpose.by_name(purpose.name_words(item['name']))
+                if points >= 2 and named not in kinds and purpose.CATEGORY[named] not in sorts and purpose.by_fields(item.get('request'), item.get('response'))[:2] == (named, 2):
+                    continue
+            if len(sorts) > 1 or sorts == {'LOOKUP'} and any(purpose.PAY in other[1] and other[2] and other[4] for other in said):
+                return result(None, None, 'The document describes this operation in ways that fit more than one of our APIs.', suggestion=purpose.without_words(item, learned)[0])
+            found = purpose.allowed(purpose.settle(next(iter(kinds)) if len(kinds) == 1 else purpose.ASKED, item), item)
+            return result(found, quote(sentence), 'It does something else than our standard APIs.' if found == purpose.OTHER else '')
         if not about:
-            # "Bill payment." or "Balance of the agent" names no action, but says enough.
+            # "Bill payment." or "Balance of the agent" names no action, but says enough. A clear name of the API says more.
+            named, clear = purpose.by_name(purpose.name_words(item['name']))
             for sentence in describes(lines, item['name']):
-                found = [kind for kind, pattern in MENTIONS.items() if len(sentence.split()) <= 6 and re.search(pattern, sentence, re.I)]
-                if len(found) == 1:
-                    return found[0], quote(sentence), ''
-    return 'UNCERTAIN', None, 'The document does not say what this operation does.'
+                found, points = purpose.by_name(purpose.name_words(sentence)) if len(sentence.split()) <= 6 and not re.search(r'(?i)\w_\w|\b[1-5]\d\d\b|\b(?:please|contact|see|refer|below|above)\b', sentence) else (None, 0)
+                if found and points and (clear < 2 or purpose.CATEGORY[found] == purpose.CATEGORY[named]):
+                    return result(purpose.allowed(purpose.settle(found, item), item), quote(sentence), 'It does something else than our standard APIs.' if found == purpose.OTHER else '')
+    found, sure, why, telling = purpose.without_words(item, learned)
+    if found and sure:
+        return result(found, None, 'It does something else than our standard APIs.' if found == purpose.OTHER else '', why)
+    return result(None, None, 'The document does not say what this operation does.', why, found)
 
 
-def preset_category(preset):
-    if preset['id'] in STANDARD and not preset.get('custom'):
-        return STANDARD[preset['id']]
-    category, _, _ = classify({'name': '', 'text': [preset.get('name', '') + ' ' + (preset.get('keywords') or '').replace('|', ', ')]})
-    if category in CATEGORIES:
-        return category
+def classify(item):
+    """(category, evidence, reason) of what the document says an operation does."""
+    found = understand(item)
+    return ('UNCERTAIN', None, 'The document does not say what this operation does.') if found['basis'] != ['description'] else (found['category'], found['evidence'], found['reason'])
+
+
+def preset_purpose(preset):
+    """What a standard API is for: ours by their name, the ones that people added by their name, keywords and request."""
+    if preset['id'] in purpose.STANDARD:
+        return preset['id']
+    for text in [preset.get('name', '')] + (preset.get('keywords') or '').split('|'):
+        found, points = purpose.by_name(purpose.name_words(text))
+        if found and points:
+            return purpose.settle(found, {'name': text, 'request': None, 'response': None})
     from app.transformations import contracts
-    kind = contracts.classify(preset.get('request'))['kind']
-    return {'lookup': 'LOOKUP', 'payment': 'PROCESS_TRANSACTION'}.get(kind)
+    return {'lookup': purpose.LOOKUP, 'payment': purpose.PAY}.get(contracts.classify(preset.get('request'))['kind'])
 
 
-UNDOES = re.compile(r'(?i)\b(?:revers\w*|refund\w*|cancel\w*|void\w*|roll ?back)\b')
-
-
-# What a lookup is about: an earlier transaction, or a customer, an account or a bill.
-A_TRANSACTION = re.compile(r'(?i)\b(?:payments?|transactions?|txns?|transfers?|purchases?)\b')
-A_BILL = re.compile(r'(?i)\b(?:bills?|invoices?|customers?|clients?|consumers?|subscribers?|accounts?|meters?|smart ?cards?|students?|pupils?|taxpayers?|members?|payers?|polic(?:y|ies)|loans?|'
-                    r'fees?|dues|arrears|debts?|amounts?|outstanding|control numbers?|declarations?|assessments?|licen[cs]es?)\b')
-OF_A_TRANSACTION = re.compile(r'(?i)\b(?:details?|information|results?|outcome|state|records?) (?:of|about|for|on) (?:an? |the |any )?(?:\w+ ){0,2}(?:payment|transaction|transfer|purchase)s?\b|'
-                              r'\btransaction (?:details?|results?|history|records?)\b')
-
-
-def by_purpose(text, category, presets):
-    """The standard API for what a description is about, when it has none of their keywords."""
-    if category == 'PROCESS_TRANSACTION':
-        found = 'ProcessTxn'
-    else:
-        hits = [(hit.start(), name) for pattern, name in ((A_TRANSACTION, 'TxnStatus'), (A_BILL, 'LookupDetails')) if (hit := pattern.search(text))]
-        found = min(hits)[1] if hits else None
-    return found if found in presets else None
-
-
-def choose_preset(item, category, evidence, presets):
-    """The standard API with the same business purpose. None when nothing fits."""
+def choose_preset(item, found, presets, purposes=None):
+    """The standard API with the same purpose. One that people added for it comes before ours; None when nothing fits."""
     from app.services.presets import suggest
-    fitting = {key: p for key, p in presets.items() if preset_category(p) == category}
-    # Undoing a transaction is its own purpose: only a standard API made for that fits.
-    if evidence and UNDOES.search(evidence):
-        fitting = {key: p for key, p in fitting.items() if UNDOES.search(p.get('name', '') + ' ' + (p.get('keywords') or ''))}
-        return suggest(evidence, fitting) or suggest(item['name'], fitting)
-    if not fitting or not evidence:
+    if not found['purpose']:
         return None
-    # "Tariffs that can be bought by the customer" is about tariffs. When it is called counts only if nothing else says the purpose.
-    called = NOT_ITS_JOB.sub(' ', evidence)
-    job = CALLED_WHEN.sub(' ', called)
-    if category == 'LOOKUP' and 'TxnStatus' in fitting and OF_A_TRANSACTION.search(job):
-        return 'TxnStatus'
-    # The operation's own description says its purpose; its name is a hint only when the description agrees.
-    return suggest(job, fitting) or suggest(item['name'], fitting) or by_purpose(job, category, fitting) or suggest(called, fitting) or by_purpose(called, category, fitting)
+    purposes = purposes or {key: preset_purpose(p) for key, p in presets.items()}
+    category = purpose.CATEGORY[found['purpose']]
+    ours = found['purpose'] if found['purpose'] in presets else None
+    added = {key: p for key, p in presets.items() if key not in purpose.STANDARD
+             and (purposes[key] == found['purpose'] if found['purpose'] in (purpose.UNDO, purpose.OTHER) else purpose.CATEGORY.get(purposes[key]) == category and purposes[key] != purpose.UNDO)}
+    if added:
+        # When it is called says little: "tariffs that can be bought" is about tariffs.
+        job = purpose.NOT_ITS_JOB.sub(' ', english(found['evidence'] or '').lower())
+        fitting = {**added, **({ours: presets[ours]} if ours else {})}
+        chosen = suggest(job, fitting) or suggest(item['name'], fitting)
+        if chosen in added:
+            return chosen
+    return ours
 
 
 # ---------------------------------------------------------------- mapping
@@ -344,23 +305,35 @@ DUE = re.compile(r'(?i)\b(?:amount|total|balance|sum|fees?)\b(?![^.;,]{0,25}\b(?
                  r'\b(?:due|payable|outstanding|unpaid) (?:amount|balance|total|sum|fees?)\b')
 
 
-def concept_of(path, description=None):
+@functools.lru_cache(maxsize=16384)
+def _concept(path):
     found = billing_terms.concept(tuple(p for p in path if not isinstance(p, int)))
-    return found[0] if found else described_concept(description)
+    return found[0] if found else None
 
 
-def match(target, targets_described, pool, pool_described):
-    """The one source that is clearly the same field, or None. Never a guess."""
-    leaf = canonical(local_name(str(target[-1])))
-    allowed = {n: p for n, p in pool.items() if in_list(p) == in_list(target) and not opposite(target, p)}
-    same = [n for n, p in allowed.items() if canonical(local_name(str(p[-1]))) == leaf]
+@functools.lru_cache(maxsize=16384)
+def _leaf(path):
+    return canonical(local_name(str(path[-1])))
+
+
+def concept_of(path, description=None):
+    return _concept(tuple(path)) or described_concept(description)
+
+
+def match(target, targets_described, pool, pool_described, flag=False):
+    """The one source that is clearly the same field, or None. Never a guess. flag: the target is true or false, so its meaning says nothing: "transfer all" is no amount."""
+    leaf, listed = _leaf(tuple(target)), in_list(target)
+    allowed = {n: p for n, p in pool.items() if in_list(p) == listed and not opposite(target, p)}
+    same = [n for n, p in allowed.items() if _leaf(tuple(p)) == leaf]
     if len(same) == 1:
         return same[0]
     if len(same) > 1:
         return None
-    alias = [n for n, p in allowed.items() if canonical(local_name(str(p[-1]))) in ALIASES.get(leaf, ())]
+    alias = [n for n, p in allowed.items() if _leaf(tuple(p)) in ALIASES.get(leaf, ())]
     if len(alias) == 1:
         return alias[0]
+    if flag:
+        return None
     wanted = concept_of(target, targets_described.get(path_name(target)))
     if not wanted:
         return None
@@ -383,14 +356,24 @@ def plan_side(target_payload, target_fmt, source_payload, source_fmt, target_row
     targets, sources = fields(target_payload, target_fmt), fields(source_payload, source_fmt)
     described = lambda rows: {r['path']: r.get('description', '') for r in rows if r.get('path')}
     target_text, source_text = described(target_rows), described(source_rows)
-    mappings, unmapped, constants = {}, [], {}
+    mappings, unmapped, constants, rows = {}, [], {}, {}
+    flags = {path_name(path) for path, value in leaves(normalize(target_payload, target_fmt)) if isinstance(value, bool)} if target_fmt == 'JSON' and targets else set()
+    for row in target_rows:
+        rows.setdefault(row.get('path'), row)
     for name, path in targets.items():
-        row = next((r for r in target_rows if r.get('path') == name), None)
+        row = rows.get(name)
         fixed = FIXED.search(row.get('description', '')) if row else None
         if fixed:
             mappings[name], constants[name] = '=' + fixed[1], row
             continue
-        found = match(path, target_text, sources, source_text)
+        if target_fmt == 'ISO' and name in ('0', '3', '70') and re.fullmatch(r'\d{3,6}', str(target_payload.get(name) or '')):
+            # The message type and the processing code are what makes it this message, so they are always the ones in the document.
+            mappings[name] = f'={target_payload[name]}'
+            continue
+        if target_fmt == 'ISO' and name == '11':
+            unmapped.append(name)  # Six digits that the sender counts up. Our references are longer, so they never fit.
+            continue
+        found = match(path, target_text, sources, source_text, name in flags)
         if found:
             mappings[name] = found
         else:
@@ -442,8 +425,11 @@ def result_code(item, success, failure, preset, document_lines):
     # Its own text may describe success in words; another operation's text counts only where it names the same field.
     sample = lambda line: bool(re.search(r'"\s*:|^\s*["”“]', line))
     # Words beat a line of a sample: the operation's own, then the document's where they name the same field.
-    tiers = ([l for l in own if says(l, False) and not sample(l)], [l for l in document_lines if says(l, True) and not sample(l)],
-             [l for l in own if says(l, False)], [l for l in document_lines if says(l, True)])
+    mine = [l for l in own if says(l, False)]
+    # Most lines have neither the name nor the value, and that is quick to see.
+    held, called = str(branch['value']), name.lower()
+    others = [l for l in document_lines if held in l and called in l.lower() and says(l, True)]
+    tiers = ([l for l in mine if not sample(l)], [l for l in others if not sample(l)], mine, others)
     said = next((tier for tier in tiers if tier), None)
     if not said:
         return None
@@ -453,32 +439,57 @@ def result_code(item, success, failure, preset, document_lines):
 
 # ---------------------------------------------------------------- the plan
 
-def build(document, presets):
-    """The plan for a parsed document: {operations, skipped, review}."""
+def shown(item, basis, text):
+    """The quote for an operation without a description: its name, or the fields that tell what it is for, as the document writes them."""
+    document = plain(text)
+    fields_said = purpose.by_fields(item.get('request'), item.get('response'))[2]
+    name = re.sub(r'\s\(\d{1,3}\)$', '', item['name'])
+    for one in ([name] if 'name' in basis else []) + fields_said + [name, item.get('url') or '']:
+        if one and in_document(redact_text(one), document):
+            return plain(redact_text(one))
+    # Words that were made from the address: the address itself is in the document.
+    path = re.sub(r'^\w+://[^/]+', '', item.get('url') or '').split('?')[0]
+    return path if len(path) > 1 and in_document(path, document) else None
+
+
+def build(document, presets, learned=None):
+    """The plan for a parsed document: {operations, skipped, review}. learned(item) gives what people said about it: {preset, purpose, sure} or None."""
     text = redact_text(document.get('text') or '')
-    lines = [plain(line) for line in text.splitlines() if plain(line)]
+    lines = list(dict.fromkeys(line for line in map(plain, text.splitlines()) if line))
     plan = {'operations': [], 'skipped': [], 'review': []}
     review = lambda name, field, question, blocking=True: plan['review'].append({'operation': name, 'field': field, 'question': question, 'blocking': blocking})
     inside = {plain(line) for item in document['operations'] for t in item.get('text') or [] for line in redact_text(t).splitlines()}
     general = [s for s in sentences([line for line in text.splitlines() if plain(line) not in inside], '')]
-    every_call = lambda pattern: next((quote(s) for s in general if pattern.search(s)), None)
+    every_call = functools.cache(lambda pattern: next((quote(s) for s in general if pattern.search(s)), None))
+    purposes = {key: preset_purpose(p) for key, p in presets.items()}
     for item in document['operations']:
-        own = {**item, 'text': [redact_text(t) for t in item.get('text') or []]}
-        category, evidence, reason = classify(own)
-        if category not in CATEGORIES:
-            plan['skipped'].append({'name': item['name'], 'category': category, 'reason': reason})
+        own = {**item, 'text': [redact_text(t) for t in dict.fromkeys(item.get('text') or [])]}
+        said = learned(item) if learned else None
+        found = understand(own, None if not said or said['sure'] else (said['purpose'], 1 if said['purpose'] == purpose.OTHER else 2))
+        preset_id = choose_preset(item, found, presets, purposes)
+        if said and said['sure']:
+            # Somebody decided this one already.
+            none = said['preset'] == ''
+            found = {**found, 'purpose': said['purpose'], 'category': 'OTHER' if none else purpose.CATEGORY.get(said['purpose'], 'OTHER'), 'basis': ['learned'], 'suggestion': None,
+                     'reason': 'It was marked before as none of our standard APIs.' if none else ''}
+            preset_id = None if none else said['preset'] if said['preset'] in presets else choose_preset(item, found, presets, purposes)
+        if found['category'] not in CATEGORIES and not preset_id:
+            suggestion = found['suggestion'] if found['suggestion'] in presets else None
+            plan['skipped'].append({'name': item['name'], 'category': found['category'], 'reason': found['reason'], 'evidence': found['evidence'], 'suggestion': suggestion})
             continue
-        preset_id = choose_preset(item, category, evidence, presets)
+        category, evidence = found['category'], found['evidence'] or shown(own, found['basis'], text)
         request, response, error = item.get('request'), item.get('response'), item.get('errorResponse')
+        shown_as = {'request': request, 'response': response, 'error': error}
+        listed = [side for side, record in shown_as.items() if record and isinstance(record['payload'], list)]
+        request, response, error = (None if side in listed else record for side, record in shown_as.items())
         fmt = (request or response or {}).get('format', 'JSON')
-        samples = {'format': fmt, 'request': redact(request['payload']) if request else None,
-                   'response': redact(response['payload']) if response else None, 'error': redact(error['payload']) if error else None}
+        samples = {'format': fmt, **{side: redact(record['payload']) if record else None for side, record in shown_as.items()}}
         entry = {'name': item['name'], 'category': category, 'evidence': evidence,
                  'method': item.get('method') or None, 'url': redact_text(item.get('url')) or None,
                  'headers': [h['name'] for h in item.get('headers') or [] if h.get('name')],
                  'authentication': next((quote(s) for s in sentences(own['text'], item['name']) if AUTH.search(s)), None) or every_call(AUTH),
                  'encryption': next((quote(s) for s in sentences(own['text'], item['name']) if CRYPTO.search(s)), None) or every_call(CRYPTO),
-                 'preset': preset_id, 'samples': samples, 'request_plan': None, 'response_plan': None}
+                 'preset': preset_id, 'basis': found['basis'], 'samples': samples, 'request_plan': None, 'response_plan': None}
         for seen in item.get('pictures') or []:
             where = f' on page {seen["page"]}' if seen.get('page') else ''
             side = {'errorResponse': 'failure'}.get(seen['side'], seen['side'])
@@ -488,13 +499,17 @@ def build(document, presets):
                 fixed = ', '.join(f'{a} → {b}' for a, b in seen['corrected'])
                 unsure = ', '.join(seen['unconfirmed'][:8])
                 review(item['name'], None, f'The {side} sample{where} was read from a picture. Check that its field names and values are right.'
-                       + (f' Corrected from the field table: {fixed}.' if fixed else '') + (f' No field table confirms: {unsure}.' if unsure else ''),
+                       + (f' Corrected from the rest of the document: {fixed}.' if fixed else '') + (f' Nothing else in the document confirms: {unsure}.' if unsure else ''),
                        bool(seen['unconfirmed']))
         for side, sample in (('request', request), ('response', response)):
-            if not sample and not any(p['side'] == side and not p['read'] for p in item.get('pictures') or []):
+            if side in listed:
+                review(item['name'], None, f'The {side} is a list without an object around it. A template reads named fields, so this side has to be written by hand, or the partner puts the list into an object.')
+            elif not sample and side == 'request' and item.get('method') == 'GET':
+                continue  # Its address says all of it, and there is nothing to map.
+            elif not sample and not any(p['side'] == side and not p['read'] for p in item.get('pictures') or []):
                 review(item['name'], None, f'The document has no {side} sample for this operation. Add one so the {side} can be mapped.')
         if preset_id is None:
-            review(item['name'], None, f'No standard API has the same purpose as this operation: “{evidence.rstrip(".")}”. Add one under Standard APIs, or say which one to use.')
+            review(item['name'], None, f'No standard API has the same purpose as this operation: “{(evidence or item["name"]).rstrip(".")}”. Add one under Standard APIs, or say which one to use.')
             plan['operations'].append(entry)
             continue
         preset = presets[preset_id]
@@ -540,14 +555,14 @@ def build(document, presets):
 # ---------------------------------------------------------------- the final check
 
 SHAPE = {
-    'operation': ('name', 'category', 'evidence', 'method', 'url', 'headers', 'authentication', 'encryption', 'preset', 'samples', 'request_plan', 'response_plan'),
+    'operation': ('name', 'category', 'evidence', 'method', 'url', 'headers', 'authentication', 'encryption', 'preset', 'basis', 'samples', 'request_plan', 'response_plan'),
     'samples': ('format', 'request', 'response', 'error'),
     'request_plan': ('mappings', 'unmapped', 'optional', 'rules'),
     'response_plan': ('mappings', 'unmapped', 'conditions'),
     'rule': ('field', 'type', 'value', 'evidence'),
     'condition': ('target', 'branches', 'else', 'evidence'),
     'branch': ('field', 'operator', 'value', 'then'),
-    'skipped': ('name', 'category', 'reason'),
+    'skipped': ('name', 'category', 'reason', 'evidence', 'suggestion'),
     'review': ('operation', 'field', 'question', 'blocking'),
 }
 RULE_TYPES = {'required', 'length', 'min_length', 'max_length', 'min', 'max', 'regex', 'enum'}
@@ -571,11 +586,12 @@ def check(plan, document_text, presets):
         op = only(raw, SHAPE['operation'])
         if not op or not op.get('name'):
             continue
-        if op.get('category') not in CATEGORIES or not in_document(op.get('evidence'), document):
+        known = op.get('category') in CATEGORIES or op.get('category') == 'OTHER' and op.get('preset') in presets
+        if not known or not in_document(op.get('evidence'), document):
             notes.append(f'{op["name"]}: removed, because its evidence is not a quote from the document.')
             clean['skipped'].append({'name': op['name'], 'category': 'UNCERTAIN', 'reason': 'No quote from the document shows what it does.'})
             continue
-        op['evidence'] = plain(op['evidence'])
+        op['evidence'], op['basis'] = plain(op['evidence']), [str(b) for b in op.get('basis') or ['description']]
         op['headers'] = [str(h) for h in op.get('headers') or []]
         for key in ('authentication', 'encryption'):
             if op.get(key) and not in_document(op[key], document):

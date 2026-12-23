@@ -8,6 +8,7 @@ All paths are under `/transformation-agent/api/v2/transformations`. No new prope
 | `GET /presets`, `POST /presets` | The organisation's standard API formats (list; save or delete) |
 | `POST /documents/parts` | One part of a large document. See [Large documents](#large-documents) |
 | `POST /documents/plan` | The document's mapping plan in the planning prompt's format; with `plan`, runs the prompt's final check on a plan written elsewhere; with `include_prompt`, returns the filled-in prompt |
+| `POST /documents/choice` | What a person says an operation is: one of the standard APIs, or `null` for none. See [Learning from choices](#learning-from-choices) |
 | `POST /onboard` | Build and test the request and response transformations for one operation; with `plan`, follow that operation's plan |
 | `GET /model` | Now also returns `data.field_model`: what has been learned and how well it works |
 | `POST /contracts/classify` | Which contract up to 100 payloads are: `lookup`, `payment` (process transaction) or `other` |
@@ -16,9 +17,19 @@ All paths are under `/transformation-agent/api/v2/transformations`. No new prope
 
 ## Documents
 
-Send `{"filename": "partner.pdf", "content": "<base64>"}`, at most 10 MB before encoding. Supported: PDF with text, `.docx`, `.xlsx`,
-Postman collections, OpenAPI/Swagger (JSON or YAML), Markdown and text. Scanned PDFs, `.doc`, `.xls` and password-protected files are
-refused with an explanation.
+Send `{"filename": "partner.pdf", "content": "<base64>"}`, at most 10 MB before encoding. What is in the file counts, not its name.
+
+| Kind | Read |
+|---|---|
+| Documents | PDF, Word (`.docx`, `.docm`, `.doc`), RTF, OpenDocument, PowerPoint, web pages, Markdown, plain text |
+| Tables | Excel (`.xlsx`, `.xlsm`, `.xls`), `.ods`, CSV: one sheet for each API, one table for all of them, or several tables in a sheet |
+| Contracts for programs | OpenAPI and Swagger, WSDL and XSD, Postman, Insomnia, HAR, `.http`, RAML, API Blueprint, SoapUI |
+| Around them | E-mails with their attachments, and ZIP archives with up to 40 documents |
+| Pictures | Scanned PDFs, PNG, JPEG and TIFF, when the server has OCR |
+
+English, French, Portuguese and Swahili are understood. Messages of numbered fields (ISO 8583) are read from their tables and dumps.
+Password-protected files are refused with an explanation. Of a PDF, the first 400 pages are read, or as many as 35 seconds allow; of any other
+document about 2,500 pages; of a sheet 20,000 rows; and at most 400 APIs. When something was cut, `warnings` says so.
 
 Reading is done by fixed rules inside this service. The file is not kept and is not sent anywhere. Only damage that documents commonly
 cause is repaired (wrapped lines, curly quotes, comments, extra commas, `...` placeholders), and every repair is listed in `warnings`.
@@ -36,8 +47,33 @@ The built-in formats are made-up examples. Save the real ones once, in the UI or
  "status": {"field": "status", "success": "SUCCESS", "failure": "FAILED"}}
 ```
 
-Omit `id` to add another API. `{"action": "delete", "id": "ProcessTxn"}` returns to the example. `keywords` and, failing that, the
-partner's field names decide which API is suggested for an operation.
+Omit `id` to add another API. `{"action": "delete", "id": "ProcessTxn"}` returns to the example.
+
+## Which of our APIs an operation is
+
+`backend/app/transformations/purpose.py` decides it by what the operation does:
+
+| Ours | The partner's operation |
+|---|---|
+| `LookupDetails` | reads any information from the partner's data: a customer, a bill, a balance, what can be bought |
+| `ProcessTxn` | processes a transaction, or tells the partner that one was made |
+| `CreateAccount` | creates the account of a customer |
+| `TxnStatus` | asks about an earlier transaction |
+| `AccountStatus` | asks whether an account is active, blocked or closed |
+
+- **The description decides.** The first thing that it says is done counts: "validates the account and posts the payment" is a payment.
+- **Without a description,** its name, its fields and its address are read together. Two of them have to agree, or one has to leave no doubt. `plan.basis`
+  says what was used, and the page asks to check it.
+- **Limits:** a DELETE and a refund are none of ours, a login is no lookup, and a GET pays only when it sends an amount.
+- **Everything else is not forced into one of ours.** It comes back in `skipped` with the reason, the partner's own request and response, and
+  `suggestion` when one of ours looks likely. The page shows those samples and offers a new template with them.
+
+### Learning from choices
+
+When a person picks another API, or none, `POST /documents/choice` with `{"name", "url", "request", "response", "preset"}` remembers it. The same
+operation is then read that way by itself, in the next version of the document or in the one of another country: a person's own choice first, then
+what most people chose. An operation that only has the same name elsewhere gets it as a hint. Rows of type `DOCUMENT_API` in `knowledge_items` hold
+names and hashes, never sample values, and need no migration.
 
 ## Onboarding
 
@@ -47,13 +83,17 @@ Send `preset`, and `request`, `response` and `errorResponse` as `/documents` ret
 2. adds checks from the partner's field table (mandatory, length, allowed values, range) on our mapped request fields;
 3. makes missing optional fields blank instead of failing, which matters for declined payments;
 4. maps the partner's result code to our status values;
+   what the partner does not send stays empty in our answer, and never shows a value of our example;
 5. renders the sample, each mandatory field left empty, the partner's failure response, and empty and longer lists.
 
 `result` has the same shape as `/generate`. Each entry in `tests` has `expected` (`render` or `reject`) and `ok`. When the renderer cannot be
 reached, the transformations are still returned and `test_problem` says why.
 
-**`unmapped_fields` must be resolved before use.** Until then the template sends the document's sample value for every customer. Connect the
-field, or map it to `=VALUE`.
+**`unmapped_fields` of a request must be resolved before use.** Until then the template sends the document's sample value for every customer. Connect
+the field, or map it to `=VALUE`.
+
+A failed answer in another form, such as `"data": ""` where a good one has an object, does not stop the template. An answer that is a list without an
+object around it cannot be built, and `problems` says so.
 
 Limits on optional fields are not turned into checks, because a check also rejects a missing value.
 
@@ -99,12 +139,9 @@ receiver, debit and credit.
 rules by fixed code, so no outside model is needed. `POST /documents` returns the plan with each operation (`plan`, `skipped`, `review`),
 and `POST /onboard` with `plan` follows it.
 
-- **Classification** uses the operation's description: never its name, URL or method, and never its field lists, codes or samples, which
-  mention payments and lookups in every kind of API. LOOKUP reads or validates (a status check is a lookup). PROCESS_TRANSACTION pays,
-  posts, confirms, reverses or records; an operation that validates and also pays is one. OTHER and UNCERTAIN are listed in `skipped`
-  with a reason; an operation the document never describes is UNCERTAIN. In the UI a person can still choose a standard API for it.
-- **Standard API:** the one with the same purpose, by its keywords or by what the description is about: a customer, account or bill, or an
-  earlier transaction. When none has the same purpose, the plan asks.
+- **Classification** and the standard API: see [Which of our APIs an operation is](#which-of-our-apis-an-operation-is). LOOKUP reads or validates (a status
+  check is a lookup), PROCESS_TRANSACTION pays, posts, confirms, reverses or records, CREATE_ACCOUNT creates the account of a customer. OTHER and
+  UNCERTAIN are listed in `skipped` with a reason. In the UI a person can still choose a standard API for them.
 - **Evidence:** each operation, rule and result code carries an exact quote from the document. A result code with no quote gives no
   condition, and our status is then a question.
 - **Never guessed:** a field is mapped only when the name is the same, a known alias, or the same billing meaning, from the field's
@@ -152,6 +189,8 @@ sent in parts, and the UI does this by itself:
 - **Any instance can take any part.** Parts wait in the shared database (`knowledge_items`, type `UPLOAD_PART`), without a migration.
 - **They are not kept.** They are deleted once the document has been read, even when it could not be read. An upload that was never finished
   is deleted after 30 minutes, also when nobody uploads anything else.
+- **Large documents take turns.** One of more than 1 MB is read at a time by each instance, so everything else stays quick. Others wait for 15 seconds and
+  then get a 429 with their parts kept; the page asks again by itself.
 - **Uploads are kept apart by their random ID,** not by person: behind the ingress every request has the same service identity.
 - **The limit is 10 MB,** however the document is sent, and also after unzipping. `"encoding": "gzip"` on `POST /documents` says that the
   document, or its joined parts, is gzipped.
@@ -161,4 +200,12 @@ sent in parts, and the UI does this by itself:
 
 `GET /transformation-agent/ready` returns `data.api_level` (`backend/app/version.py`). The UI compares it with the level it needs and says so
 when the deployed backend is older. Level 1: documents in parts. Level 2: learning from live templates. Level 3: templates as a table, one search,
-what is worth a look, and the same change in other countries. A backend without `api_level` is older than all of them. An older UI keeps working with a newer backend.
+what is worth a look, and the same change in other countries. Level 4: the control room, and putting a record back to how it was. Level 5: groups and lists in
+templates. Level 6: replicating several templates. Level 7: how an API of a document was recognised, and choices that are remembered. A backend without `api_level` is older than all of them. An older UI keeps working with a newer backend.
+
+## Tests
+
+`backend/tests/partner_contracts.py` writes made-up partners down in more than twenty forms, and `test_partner_contracts.py` expects the same APIs, fields and
+standard APIs from every one of them. When a real document is read wrongly, add its way of writing there first, with made-up names.
+`test_document_purpose.py` has the sentences and names that decide which API an operation is, and `test_document_reading.py` damaged samples, field
+lists, scans and very large files.

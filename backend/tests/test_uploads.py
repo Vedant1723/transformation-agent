@@ -2,11 +2,13 @@
 import base64
 import gzip
 import json
+import threading
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import event
 from sqlalchemy.exc import OperationalError
@@ -221,3 +223,53 @@ def test_a_document_never_reaches_the_log(client, monkeypatch, mode):
     assert ('secret.txt' in log) == (mode == 'full') and 'unknown path' not in log
     # ...and shows nothing of the file.
     assert b64(secret)[:40] not in log and 'CONFIDENTIAL' not in log
+
+
+def test_large_documents_take_turns_and_a_waiting_one_keeps_its_parts(client, db, monkeypatch):
+    """The page asks again after a 429, so what it sent must still be here. Small documents never wait."""
+    monkeypatch.setattr(onboarding, 'LARGE', 100)
+    turn = onboarding.turn
+    monkeypatch.setattr(onboarding, 'turn', lambda size: turn(size, patience=0.01))
+    upload = send(client, cut(PDF))
+    whole = {'upload': upload, 'parts': 3, 'size': len(PDF)}
+    with turn(1000):
+        answer = read(client, **whole)
+        assert (answer.status_code, len(kept(db))) == (429, 3) and 'Try again in a minute' in answer.text
+        assert read(client, 'a.txt', content=b64(b'Pay')).status_code == 422  # Read, and there is nothing in it.
+    assert names(read(client, **whole)) == APIS and kept(db) == []
+
+
+def test_only_a_few_wait_in_line(monkeypatch):
+    large = 10_000_000
+    with onboarding.turn(large), onboarding.turn(1000):
+        monkeypatch.setattr(onboarding, 'line', threading.BoundedSemaphore(1))
+        onboarding.line.acquire()
+        with pytest.raises(HTTPException) as refused, onboarding.turn(large):
+            pass
+        assert refused.value.status_code == 429  # At once, without waiting.
+        onboarding.line.release()
+    with onboarding.turn(large):
+        pass
+
+
+@pytest.mark.parametrize('problem', [ValueError('This file is damaged.'), RuntimeError('Something else')])
+def test_the_next_one_gets_its_turn_when_a_document_cannot_be_read(client, monkeypatch, problem):
+    def fail(*_):
+        raise problem
+    monkeypatch.setattr(onboarding, 'LARGE', 100)
+    monkeypatch.setattr(onboarding, 'parse_document', fail)
+    assert read(client, content=b64(PDF)).status_code == 422
+    monkeypatch.undo()
+    monkeypatch.setattr(onboarding, 'LARGE', 100)
+    assert names(read(client, content=b64(PDF))) == APIS
+
+
+def test_no_connection_of_the_database_waits_while_a_document_is_read(client, db, monkeypatch):
+    """There are 15 of them. With 15 people uploading, everybody else would wait for theirs to be read."""
+    open_ones = []
+    parse, build = onboarding.parse_document, onboarding.document_plan.build
+    monkeypatch.setattr(onboarding, 'parse_document', lambda *a: (open_ones.append(db.in_transaction()), parse(*a))[1])
+    monkeypatch.setattr(onboarding.document_plan, 'build', lambda *a: (open_ones.append(db.in_transaction()), build(*a))[1])
+    upload = send(client, cut(PDF))
+    assert names(read(client, upload=upload, parts=3, size=len(PDF))) == APIS
+    assert open_ones == [False, False]

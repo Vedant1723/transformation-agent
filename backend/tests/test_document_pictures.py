@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 
 from app.services.presets import built_in
-from app.transformations import document_plan
-from app.transformations.document_parser import confirm_names, ocr_repair, parse_document
+from app.transformations import document_names, document_plan
+from app.transformations.document_parser import ocr_repair, parse_document
 
 DOCS = Path(__file__).resolve().parents[2] / 'sample-data' / 'partner-documents'
 NOISE = ('jane@kilima', 'J. Mwangi', 'Table of Contents', 'Glossary', 'liability', 'Figure 1', 'Sign-off', 'KILIMA POWER', 'YWlydGVsOnMzY3JldC1wYXNz', 'sells prepaid')
@@ -58,6 +58,11 @@ def test_with_ocr_samples_are_read_and_names_checked(name, monkeypatch):
     assert plan['operations'][0]['response_plan']['conditions'][0]['evidence'] == '00 | Success'
     # The logo and the diagram held no sample, so nothing of them is used.
     assert 'Airtel Money' not in json.dumps(document) and 'KILIMA POWER' not in json.dumps(document)
+
+
+def confirm_names(payload, documented, written=()):
+    record = {'format': 'XML' if isinstance(payload, str) else 'JSON', 'payload': payload}
+    return document_names.confirm(record, documented, document_names.Names(set(written), document_names._keys(record)))
 
 
 def test_ocr_quote_damage_is_repaired_and_names_confirmed():

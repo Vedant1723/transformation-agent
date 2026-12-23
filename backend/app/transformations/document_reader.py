@@ -1,27 +1,44 @@
-"""Read partner documents into ordered text and tables. Nothing is stored or sent anywhere."""
+"""Read partner documents into ordered text and tables. Nothing is stored or sent anywhere.
+
+Word, Excel, PowerPoint, PDF, OpenDocument, RTF, web pages, mail, archives, text and spreadsheets as text are read here with what
+they show on the page. The contracts that programs read (OpenAPI, Postman, WSDL ...) are in document_specs.py.
+"""
 import io
 import re
+import time
 import zipfile
 from collections import Counter
 from dataclasses import dataclass, field
+
 from lxml import etree
 
 from app.transformations import ocr
 
 MAX_BYTES = 10_000_000
 MAX_UNPACKED = 60_000_000
-MAX_PAGES = 150
+MAX_PAGES = 400           # Of a PDF: about 20 pages are read in a second.
+MAX_SECONDS = 35          # For a PDF. A gateway in front of the server waits 60 seconds for an answer.
+MAX_FILES = 40            # Documents that are read from one archive or mail.
+MAX_CELL = 20_000         # Characters of one cell.
 WORD = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
 SHEET = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 RELATION = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
+DRAWING = '{http://schemas.openxmlformats.org/drawingml/2006/main}'
+SLIDE = '{http://schemas.openxmlformats.org/presentationml/2006/main}'
+FALLBACK = '{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback'
+SUPPORTED = 'Upload a PDF, Word, Excel, PowerPoint, OpenDocument, web page, mail, ZIP, Postman, OpenAPI, WSDL or text file.'
 
 
 @dataclass
 class Block:
-    kind: str                     # heading, text, table or image (text is then what OCR read, if anything)
+    kind: str                     # heading, text, code, table, image (text is then what OCR read, if anything) or note (for the person who uploads)
     text: str = ''
     rows: list = field(default_factory=list)
     page: int | None = None
+    level: int | None = None      # of a heading, when the document has levels: 1 is the highest
+    strong: bool = False          # printed in bold as a whole
+    gap: bool = False             # an empty line comes before it
+    scanned: bool = False         # read by OCR from a scanned page
 
 
 def xml(data):
@@ -43,23 +60,51 @@ def part(package, name):
         return xml(package.read(name))
     except KeyError as exc:
         raise ValueError('This Office file is missing its main content. Save it again and retry.') from exc
+    except (RuntimeError, zipfile.BadZipFile) as exc:
+        raise ValueError('This file is damaged or password protected. Save it again without a password.') from exc
 
 
-DRAWING = '{http://schemas.openxmlformats.org/drawingml/2006/main}blip'
+# ---------------------------------------------------------------- Word
+
+def word_styles(package):
+    """{style id: (heading level or None, is it a table of contents)}: the names inside are English in every language of Word."""
+    try:
+        root = part(package, 'word/styles.xml')
+    except (ValueError, etree.XMLSyntaxError):
+        return {}
+    own, parents = {}, {}
+    for style in root.iter(WORD + 'style'):
+        key, named = style.get(WORD + 'styleId'), style.find(WORD + 'name')
+        name = (named.get(WORD + 'val') if named is not None else '') or ''
+        based, outline = style.find(WORD + 'basedOn'), style.find(f'{WORD}pPr/{WORD}outlineLvl')
+        parents[key] = based.get(WORD + 'val') if based is not None else None
+        heading = re.match(r'(?i)heading (\d)', name)
+        level = int(heading[1]) if heading else 0 if re.fullmatch(r'(?i)(?:sub)?title', name) else None
+        if level is None and outline is not None and (outline.get(WORD + 'val') or '9').isdigit() and int(outline.get(WORD + 'val')) < 9:
+            level = int(outline.get(WORD + 'val')) + 1
+        own[key] = (level, bool(re.match(r'(?i)toc\b|table of (?:contents|figures)', name)))
+    def resolve(key, depth=0):
+        level, contents = own.get(key, (None, False))
+        if (level is None and not contents) and parents.get(key) and depth < 8:
+            return resolve(parents[key], depth + 1)
+        return level, contents
+    return {key: resolve(key) for key in own}
 
 
 def read_docx(data):
     package = archive(data)
     body = part(package, 'word/document.xml').find(WORD + 'body')
+    if body is None:
+        raise ValueError('This Office file is missing its main content. Save it again and retry.')
     try:
         links = {r.get('Id'): r.get('Target') for r in part(package, 'word/_rels/document.xml.rels')}
     except (KeyError, ValueError, etree.XMLSyntaxError):
         links = {}
-    pictures = ocr.Allowance()
+    styles, pictures = word_styles(package), ocr.Allowance()
 
     def picture(node):
         """The text OCR reads in a picture of the paragraph, or '' when there is none or it cannot be read."""
-        found = node.find('.//' + DRAWING)
+        found = node.find('.//' + DRAWING + 'blip')
         if found is None:
             return None
         target = links.get(found.get(RELATION + 'embed'), '')
@@ -71,37 +116,174 @@ def read_docx(data):
         except KeyError:
             return ''
         return ocr.read(package.read(name)) if info.file_size <= 8_000_000 else ''
+
     def words(node):
+        """The text of a paragraph or cell. Text boxes count once: Word writes them twice, for old and new readers."""
         out = []
-        for item in node.iter(WORD + 't', WORD + 'br', WORD + 'cr', WORD + 'tab', WORD + 'p'):
-            if item.tag == WORD + 't':
-                out.append(item.text or '')
-            elif item.tag == WORD + 'tab':
-                out.append('\t')
-            elif item.tag != WORD + 'p' or (item is not node and out):
-                out.append('\n')
+        def walk(item):
+            for child in item:
+                tag = child.tag
+                if tag == WORD + 't':
+                    out.append(child.text or '')
+                elif tag == WORD + 'tab':
+                    out.append('\t')
+                elif tag in (WORD + 'br', WORD + 'cr'):
+                    out.append('\n')
+                elif tag == WORD + 'noBreakHyphen':
+                    out.append('-')
+                elif tag in (FALLBACK, WORD + 'pPr', WORD + 'rPr', WORD + 'del'):
+                    continue
+                else:
+                    if tag == WORD + 'p' and out and not out[-1].endswith('\n'):
+                        out.append('\n')
+                    walk(child)
+        walk(node)
         return ''.join(out)
-    blocks = []
+
+    def bold(node):
+        runs = [run for run in node.iter(WORD + 'r') if any((t.text or '').strip() for t in run.iter(WORD + 't'))]
+        def on(run):
+            mark = run.find(f'{WORD}rPr/{WORD}b')
+            return mark is not None and mark.get(WORD + 'val') not in ('0', 'false')
+        return bool(runs) and all(on(run) for run in runs)
+
+    def cells(row):
+        found = []
+        for cell in row.iter(WORD + 'tc'):
+            if next(a for a in cell.iterancestors(WORD + 'tr')) is not row:
+                continue
+            span = cell.find(f'{WORD}tcPr/{WORD}gridSpan')
+            wide = int(span.get(WORD + 'val')) if span is not None and (span.get(WORD + 'val') or '').isdigit() else 1
+            found += [words(cell).strip()[:MAX_CELL]] + [''] * min(wide - 1, 30)
+        return found
+
+    blocks, gap = [], False
+    def table(node):
+        """A table; a table inside one of its cells follows on its own, after the text of the cell's row."""
+        rows = []
+        def flush():
+            if rows:
+                blocks.append(Block('table', rows=list(rows)))
+                rows.clear()
+        for row in node.iter(WORD + 'tr'):
+            if next(a for a in row.iterancestors(WORD + 'tbl')) is not node:
+                continue
+            inner = [t for t in row.iter(WORD + 'tbl') if next(a for a in t.iterancestors(WORD + 'tbl')) is node]
+            if not inner:
+                rows.append(cells(row))
+                continue
+            flush()
+            for cell in row.findall(WORD + 'tc'):
+                walk(cell)
+        flush()
+
     def walk(parent):
+        nonlocal gap
         for node in parent:
             if node.tag == WORD + 'p':
-                style = node.find(f'{WORD}pPr/{WORD}pStyle')
+                style, outline = node.find(f'{WORD}pPr/{WORD}pStyle'), node.find(f'{WORD}pPr/{WORD}outlineLvl')
                 name = (style.get(WORD + 'val') or '') if style is not None else ''
+                level, contents = styles.get(name, (None, False))
+                if level is None and re.match(r'(?i)heading|title', name):
+                    level = int((re.search(r'\d', name) or ['1'])[0]) if 'eading' in name else 0
+                if level is None and outline is not None and (outline.get(WORD + 'val') or '').isdigit() and int(outline.get(WORD + 'val')) < 9:
+                    level = int(outline.get(WORD + 'val')) + 1
                 text = words(node)
-                if text.strip():
-                    blocks.append(Block('heading' if re.match(r'(?i)heading|title', name) else 'text', text))
+                if text.strip() and not contents:
+                    # A "heading" with a whole sample or paragraph in it is a style that was applied by mistake.
+                    heading = level is not None and len(text) < 200 and not re.search(r'[{<]', text)
+                    blocks.append(Block('heading' if heading else 'text', text, level=level if heading else None, strong=not heading and len(text) < 200 and bold(node), gap=gap))
+                gap = not text.strip()
                 seen = picture(node)
                 if seen is not None:
                     blocks.append(Block('image', seen))
             elif node.tag == WORD + 'tbl':
-                blocks.append(Block('table', rows=[[words(cell).strip() for cell in row.findall(WORD + 'tc')]
-                                                   for row in node.findall(WORD + 'tr')]))
+                table(node)
+                gap = False
             elif node.tag == WORD + 'sdt':
                 content = node.find(WORD + 'sdtContent')
                 if content is not None:
                     walk(content)
+            elif node.tag in (WORD + 'ins', WORD + 'smartTag', WORD + 'customXml'):
+                walk(node)
     walk(body)
     return blocks
+
+
+# ---------------------------------------------------------------- Excel
+
+def column(letters):
+    index = 0
+    for letter in letters:
+        index = index * 26 + ord(letter) - 64
+    return index
+
+
+def opens_table(rows, at):
+    """Whether a row is the header of a table of its own: it names what fields or APIs have, or fields that are numbered."""
+    from app.transformations import document_iso
+    from app.transformations.document_sections import CARD, columns, label_kind
+    header = columns(rows[at])
+    if len(header) >= 2 and 'name' in header or len({label_kind(c) for c in rows[at] if c} & CARD) >= 2:
+        return True
+    found = document_iso.numbered(rows[at:at + 40])
+    return found is not None and found[0] == 0
+
+
+def grid(name, rows):
+    """A sheet as blocks. rows: (number, cells). A gap in the numbers ends a table, and runs of one column are notes or samples."""
+    blocks, table, last = [Block('heading', name or 'Sheet', level=1)], [], 0
+
+    def write(part):
+        if not part:
+            return
+        if max(len([c for c in r if c]) for r in part) >= 2:
+            blocks.append(Block('table', rows=part))
+        else:
+            for row in part:
+                text = next((c for c in row if c), '')
+                blocks.append(Block('text', text, gap=not re.match(r'\s*[{}\[\]"<]', text)))  # Every row of a sheet stands on its own.
+
+    def flush():
+        part, start, at = list(table), 0, 0
+        table.clear()
+        alone = [sum(bool(c) for c in row) == 1 for row in part]
+        while at < len(part):
+            end = at
+            while end < len(part) and alone[end]:
+                end += 1
+            if end > at:
+                # "Bill Payment", what it does, and then its table: titles and samples between two tables of one sheet.
+                sampled = any(re.match(r'\s*[{<\[]', c) for row in part[at:end] for c in row if c)
+                if (at or end > 1) and end < len(part) and opens_table(part, end) or sampled or end == len(part) and end - at > 1:
+                    write(part[start:at])
+                    write(part[at:end])
+                    start = end
+            at = end + 1 if end == at else end
+        write(part[start:])
+    for number, cells in rows:
+        if number > last + 1:
+            flush()
+        last = number
+        if any(cells):
+            table.append(cells)
+        else:
+            flush()
+    flush()
+    return blocks
+
+
+MAX_ROWS = 20_000  # Of one sheet.
+
+
+def sheet_rows(package, name):
+    """The rows of a sheet, one after the other: a large one as a whole takes most of the memory of a server."""
+    with package.open(name) as file:
+        for _, row in etree.iterparse(file, tag=SHEET + 'row', resolve_entities=False, no_network=True, load_dtd=False):
+            yield row
+            row.clear()
+            while row.getprevious() is not None:
+                del row.getparent()[0]
 
 
 def read_xlsx(data):
@@ -109,175 +291,570 @@ def read_xlsx(data):
     names = set(package.namelist())
     shared = []
     if 'xl/sharedStrings.xml' in names:
-        shared = [''.join(t.text or '' for t in item.iter(SHEET + 't')) for item in part(package, 'xl/sharedStrings.xml')]
+        shared = [''.join(t.text or '' for t in item.iter(SHEET + 't') if t.getparent().tag != SHEET + 'rPh') for item in part(package, 'xl/sharedStrings.xml')]
     targets = {r.get('Id'): r.get('Target') for r in part(package, 'xl/_rels/workbook.xml.rels')}
     blocks = []
     for sheet in part(package, 'xl/workbook.xml').iter(SHEET + 'sheet'):
         target = targets.get(sheet.get(RELATION + 'id'), '')
         path = target.lstrip('/') if target.startswith('/') else 'xl/' + target
+        if path not in names or sheet.get('state') == 'veryHidden':
+            continue
+        def rows():
+            last = 0
+            for number, row in enumerate(sheet_rows(package, path)):
+                if number >= MAX_ROWS:
+                    return  # A list of data. No API is described in that many rows.
+                last = int(row.get('r') or last + 1)
+                cells = []
+                for cell in row.findall(SHEET + 'c'):
+                    letters = re.match(r'[A-Z]+', cell.get('r') or '')
+                    index = column(letters[0]) if letters else 0
+                    if index > 60:
+                        break
+                    while index and len(cells) < index - 1:
+                        cells.append('')
+                    value = cell.find(SHEET + 'v')
+                    if cell.get('t') == 'inlineStr':
+                        text = ''.join(t.text or '' for t in cell.iter(SHEET + 't'))
+                    else:
+                        text = (value.text or '') if value is not None else ''
+                        if cell.get('t') == 's' and text.isdigit() and int(text) < len(shared):
+                            text = shared[int(text)]
+                        elif cell.get('t') == 'b':
+                            text = 'true' if text == '1' else 'false'
+                    cells.append(text.strip()[:MAX_CELL])
+                yield last, cells
+        blocks += grid(sheet.get('name'), rows())
+    return blocks
+
+
+# ---------------------------------------------------------------- PowerPoint
+
+def read_pptx(data):
+    package = archive(data)
+    names = set(package.namelist())
+    targets = {r.get('Id'): r.get('Target') for r in part(package, 'ppt/_rels/presentation.xml.rels')}
+    order = [targets.get(s.get(RELATION + 'id'), '') for s in part(package, 'ppt/presentation.xml').iter(SLIDE + 'sldId')]
+    def words(node):
+        return '\n'.join(''.join('\n' if t.tag == DRAWING + 'br' else t.text or '' for t in line.iter(DRAWING + 't', DRAWING + 'br')) for line in node.iter(DRAWING + 'p'))
+    blocks = []
+    for number, target in enumerate(order, 1):
+        path = 'ppt/' + target.lstrip('/').removeprefix('ppt/')
         if path not in names:
             continue
-        blocks.append(Block('heading', sheet.get('name') or 'Sheet'))
-        table = []
-        def flush():
-            # One-column runs are notes or payloads, not tables.
-            for row in table if table and max(len([c for c in r if c]) for r in table) < 2 else ():
-                blocks.append(Block('text', next((c for c in row if c), '')))
-            if table and max(len([c for c in r if c]) for r in table) >= 2:
-                blocks.append(Block('table', rows=list(table)))
-            table.clear()
-        last = 0
-        for row in part(package, path).iter(SHEET + 'row'):
-            number = int(row.get('r') or last + 1)
-            # Excel leaves blank rows out of the file, so a gap in the numbers ends a table.
-            if number > last + 1:
-                flush()
-            last = number
-            cells = []
-            for cell in row.findall(SHEET + 'c'):
-                letters = re.match(r'[A-Z]+', cell.get('r') or '')
-                index = 0
-                for letter in letters[0] if letters else '':
-                    index = index * 26 + ord(letter) - 64
-                while index and len(cells) < min(index, 60) - 1:
-                    cells.append('')
-                value = cell.find(SHEET + 'v')
-                if cell.get('t') == 'inlineStr':
-                    text = ''.join(t.text or '' for t in cell.iter(SHEET + 't'))
+        shapes = []
+        for shape in part(package, path).iter(SLIDE + 'sp', SLIDE + 'graphicFrame'):
+            place = next(iter(shape.iter(DRAWING + 'off')), None)
+            at = (int(place.get('y') or 0), int(place.get('x') or 0)) if place is not None else (0, 0)
+            kind = next((h.get('type') for h in shape.iter(SLIDE + 'ph')), None)
+            if kind in ('ftr', 'dt', 'sldNum'):
+                continue
+            shapes.append((not (kind or '').lower().endswith('title'), at, len(shapes), shape))
+        for plain, _, _, shape in sorted(shapes, key=lambda s: s[:3]):
+            table = next(iter(shape.iter(DRAWING + 'tbl')), None)
+            if table is not None:
+                blocks.append(Block('table', rows=[[words(cell).strip()[:MAX_CELL] for cell in row.iter(DRAWING + 'tc')] for row in table.iter(DRAWING + 'tr')], page=number))
+                continue
+            text = words(shape)
+            if text.strip():
+                if not plain:
+                    blocks.append(Block('heading', re.sub(r'\s+', ' ', text).strip(), page=number, level=1))
                 else:
-                    text = (value.text or '') if value is not None else ''
-                    if cell.get('t') == 's' and text.isdigit() and int(text) < len(shared):
-                        text = shared[int(text)]
-                cells.append(text.strip())
-            if any(cells):
-                table.append(cells)
-            else:
-                flush()
-        flush()
+                    blocks += [Block('text', line, page=number, gap=i == 0) for i, line in enumerate(text.splitlines()) if line.strip()]
     return blocks
+
+
+# ---------------------------------------------------------------- PDF
+
+def open_sample(text):
+    """Whether a sample goes on after this text: its braces or its first tag are still open."""
+    if text.count('{') > text.count('}'):
+        return True
+    first = re.search(r'<([A-Za-z_][\w:.-]*)[\s>]', text)
+    return bool(first) and f'</{first[1]}>' not in text
+
+
+def gutter(rows, width):
+    """The x between two columns of text, or None. rows: for each line of the page its pieces as (text, from, to).
+
+    A table without lines has gaps too, but there the cells of a row stand on one line; two columns run on their own. A right column
+    that holds samples is no table, however its lines stand."""
+    if len(rows) < 5:
+        return None
+    best = None
+    for x in range(int(width * .3), int(width * .7), 5):
+        left = right = both = crossed = samples = 0
+        for pieces in rows:
+            if any(a < x - 4 and b > x + 4 for _, a, b in pieces):
+                crossed += 1
+                continue
+            on_left, on_right = any(b <= x + 4 for *_, b in pieces), [text for text, a, _ in pieces if a >= x - 4]
+            left += on_left
+            right += bool(on_right)
+            both += on_left and bool(on_right)
+            samples += bool(on_right) and on_right[0][0] in '{}[]<"'
+        apart = len(rows) >= 12 and right >= 6 and left >= 4 and both < .7 * min(left, right) or left >= 2 and right >= 4 and samples >= .6 * right
+        if apart and crossed <= .12 * len(rows) and (best is None or crossed < best[0]):
+            best = (crossed, x)
+    if not best:
+        return None
+    # The right column starts where most of its lines start.
+    starts = Counter(round(a) for pieces in rows for _, a, _ in pieces if a >= best[1] - 4)
+    start = min((x for x, n in starts.items() if n > 1), default=best[1])
+    return start - 2 if start < width * .75 else best[1]
+
+
+def pieces_of(chars, size, gap=.95):
+    """[(text, from, to)] of one printed line, split where the gap is wider than a space can be."""
+    found = []
+    for char in chars:
+        if found and char['x0'] - found[-1][2] <= size * gap:
+            last = found[-1]
+            space = ' ' if char['x0'] - last[2] > size * .18 and not last[0].endswith(' ') and char['text'] != ' ' else ''
+            found[-1] = (last[0] + space + char['text'], last[1], max(char['x1'], last[2]))
+        elif char['text'].strip():
+            found.append((char['text'], char['x0'], char['x1']))
+    return [(re.sub(r'\s+', ' ', text).strip(), a, b) for text, a, b in found]
+
+
+def words_of(chars, size):
+    """[(word, from, to)] of one printed line."""
+    found, open_ = [], False
+    for char in chars:
+        if not char['text'].strip():
+            open_ = False
+        elif open_ and char['x0'] - found[-1][2] <= size * .18:
+            found[-1] = (found[-1][0] + char['text'], found[-1][1], char['x1'])
+        else:
+            found.append((char['text'], char['x0'], char['x1']))
+            open_ = True
+    return found
+
+
+def loose_rows(lines, at, starts, rows, last, size):
+    """Adds the printed lines from `at` on to rows as long as they keep to the columns. Gives back where they end."""
+    begun = len(rows)
+    while at < len(lines):
+        here, said, its_size, bold, _, _, cells, words = lines[at]
+        if last is not None and here - last > size * 3.2 or its_size > size * 1.12 or bold and len(cells) == 1 or re.match(r'\s*[{}<\[]', said) or not words:
+            break
+        row = [''] * len(starts)
+        for value, a, b in words:
+            place = max((i for i, start in enumerate(starts) if start <= a + 3), default=0)
+            if place + 1 < len(starts) and b > starts[place + 1] + 4:
+                row = None  # A sentence that runs over the columns.
+                break
+            row[place] = f'{row[place]} {value}'.strip()
+        if row is None or not any(row):
+            break
+        if not row[0] and len(rows) > max(begun - 1, 0) and rows and (len(rows) > 1 or not begun):
+            rows[-1] = [f'{a} {b}'.strip() for a, b in zip(rows[-1], row)]
+        elif row[0] and not any(row[1:]) and len(rows) > 1 and here - (last or here) < size * 1.6 and re.fullmatch(r'[\w.\[\]-]+', row[0]):
+            rows[-1][0] += row[0]  # A long name that the column breaks.
+        elif row[0] and not any(row[1:]) and len(starts) > 2:
+            break
+        else:
+            rows.append(row)
+        last, at = here, at + 1
+    return at
+
+
+PAGE_NUMBER = re.compile(r'(?i)[\s|•·–—-]*(?:page\s*)?(\d+)(?:\s*(?:of|/|de|sur)\s*\d+)?[\s|•·–—-]*')
+
+
+def loose_tables(lines, height, carry=None):
+    """Tables that are printed without lines: a header that names fields, and rows that keep to its columns.
+
+    lines: [(top, text, size, bold, mono, reach, pieces, words)] in reading order.
+    carry: the (starts, size, only the header was printed) of a table that the page before ended in.
+    Gives back ([(line or table, value)], the carry for the next page, whether the rows of the carry go on here)."""
+    from app.transformations.document_sections import columns
+    out, at, goes_on, left = [], 0, False, None
+    ended = lambda end: all(line[0] > height * .91 or line[0] > height * .85 and PAGE_NUMBER.fullmatch(line[1]) for line in lines[end:])
+    if carry:
+        first = next((i for i, line in enumerate(lines) if line[0] >= height * .08), len(lines))
+        for begin in dict.fromkeys((0, first)):
+            if begin < len(lines) and len(columns([p[0] for p in lines[begin][6]])) >= 2:
+                break  # The header is printed again.
+            rows = []
+            end = loose_rows(lines, begin, carry[0], rows, None, carry[1])
+            # One line can keep to the columns by chance, so it has to look like a field.
+            if rows and (not rows[0][0] or re.fullmatch(r'[\w.@$\[\]:/-]+', rows[0][0]) and any(rows[0][1:])):
+                out = [('line', line) for line in lines[:begin]] + [('table', (lines[begin][0], rows))]
+                at, goes_on = end, True
+                left = (carry[0], carry[1], False) if ended(end) else None
+                break
+    while at < len(lines):
+        top, _, size, _, mono, _, pieces, _ = lines[at]
+        header = columns([p[0] for p in pieces]) if 2 <= len(pieces) <= 9 and not mono else {}
+        if len(header) < 2 or 'name' not in header:
+            out.append(('line', lines[at]))
+            at += 1
+            continue
+        starts, rows = [p[1] for p in pieces], [[p[0] for p in pieces]]
+        end = loose_rows(lines, at + 1, starts, rows, top, size)
+        left = (starts, size, len(rows) == 1) if ended(end) else None
+        if len(rows) > 1:
+            out.append(('table', (top, rows)))
+            at = end
+        else:
+            out.append(('line', lines[at]))
+            at += 1
+    return out, left, goes_on
+
+
+def mended(blocks):
+    """Scanned lines with what OCR breaks in samples put right. A sample can go on over the page, so all lines are looked at together."""
+    from app.transformations.document_payloads import ocr_repair, reopen
+    out, at = [], 0
+    while at < len(blocks):
+        end = at
+        while end < len(blocks) and blocks[end].kind == 'text' and blocks[end].scanned:
+            end += 1
+        if end == at:
+            out.append(blocks[at])
+            at += 1
+            continue
+        lines = reopen(ocr_repair('\n'.join(b.text.replace('\n', ' ') for b in blocks[at:end]), alone=False).split('\n'))
+        for line, number in lines:
+            if line.strip():
+                origin = blocks[at + min(number, end - at - 1)]
+                out.append(Block('text', line, page=origin.page, scanned=True, gap=origin.gap))
+        at = end
+    return out
 
 
 def read_pdf(data):
     import pdfplumber
     from pdfplumber.utils.exceptions import PdfminerException
+
+    from app.transformations.document_payloads import ocr_repair
+    from app.transformations.document_sections import label_kind
     try:
         document = pdfplumber.open(io.BytesIO(data))
     except (PdfminerException, ValueError, KeyError, TypeError) as exc:
         raise ValueError('This PDF is damaged or password protected. Save it again without a password.') from exc
-    pages, pictures = [], ocr.Allowance()
+    pages, pictures, scanned, unread, carry, cut = [], ocr.Allowance(), 0, 0, None, ''
+
+    def lines_of(area):
+        found = []
+        for line in area.extract_text_lines(return_chars=True):
+            chars = line['chars']
+            size = sorted(c['size'] for c in chars)[len(chars) // 2]
+            bold = sum('bold' in c['fontname'].lower() for c in chars) > len(chars) / 2
+            mono = bool(re.search(r'(?i)courier|mono|consol|menlo', chars[0]['fontname']))
+            pieces, text = pieces_of(chars, size), line['text']
+            close = pieces_of(chars, size, .5) if len(chars) < 160 else pieces
+            if len(pieces) == 2 and not mono and label_kind(pieces[0][0]) and not re.search(r'[:=]\s*$', pieces[0][0]):
+                text = f'{pieces[0][0]}: {pieces[1][0]}'  # "Method          POST"
+            found.append((line['top'], text, round(size, 1), bold, mono, line['x1'] / width, close, words_of(chars, size)))
+        return found
+
+    def with_tables(lines):
+        """[(top, line or table, value)] of a page; a table without lines may go on from the page before."""
+        nonlocal carry
+        before = carry
+        found, carry, goes_on = loose_tables(lines, height, before)
+        if goes_on and before[2] and pages:
+            # Only the header stood on the page before.
+            items = pages[-1][2]
+            at = next((i for i in range(len(items) - 1, -1, -1) if items[i][1] == 'line' and len(items[i][2][5]) == len(before[0]) and abs(items[i][2][5][0][1] - before[0][0]) < .1), None)
+            if at is not None:
+                items[at] = (items[at][0], 'table', [[piece[0] for piece in items[at][2][5]]])
+        return [(value[0], 'line', value[1:]) if kind == 'line' else (value[0], 'table', value[1]) for kind, value in found]
     with document:
-        if len(document.pages) > MAX_PAGES:
-            raise ValueError(f'This PDF has more than {MAX_PAGES} pages. Upload only the API sections.')
+        until = time.monotonic() + MAX_SECONDS
         for number, page in enumerate(document.pages, 1):
-            tables = page.find_tables()
+            if number > MAX_PAGES or number > 1 and time.monotonic() > until:
+                cut = f'Only the first {number - 1} of {len(document.pages)} pages were read. Upload the pages that describe the other APIs on their own.'
+                break
+            width, height = page.width, page.height
+            # Drawings with thousands of lines are no tables, and looking for one in them takes minutes.
+            tables = page.find_tables() if len(page.edges) < 6000 else []
+
             def outside(item):
                 x, y = (item['x0'] + item['x1']) / 2, (item['top'] + item['bottom']) / 2
                 return not any(t.bbox[0] <= x <= t.bbox[2] and t.bbox[1] <= y <= t.bbox[3] for t in tables)
-            items = []
-            for line in page.filter(lambda o: o['object_type'] != 'char' or outside(o)).extract_text_lines(return_chars=True):
-                chars = line['chars']
-                size = sorted(c['size'] for c in chars)[len(chars) // 2]
-                bold = sum('bold' in c['fontname'].lower() for c in chars) > len(chars) / 2
-                mono = bool(re.search(r'(?i)courier|mono|consol|menlo', chars[0]['fontname']))
-                items.append((line['top'], 'line', (line['text'], round(size, 1), bold, mono)))
+            rest = page.filter(lambda o: o['object_type'] != 'char' or outside(o)) if tables else page
+            rows = {}
+            for char in rest.chars:
+                if char['text'].strip():
+                    rows.setdefault(round(char['bottom'] / 4), []).append(char)
+            spans = []
+            for row in rows.values():
+                row.sort(key=lambda c: c['x0'])
+                spans.append([one for one in pieces_of(row, row[0]['size']) if one[0]])
+            middle = gutter(spans, width) if not tables else None
+            if middle:
+                # Two columns: what stands on the right belongs to the heading on the left at the same height.
+                left, right = (lines_of(rest.filter(lambda o, side=side: o['object_type'] != 'char' or (o['x0'] + o['x1'] < 2 * middle) == side)) for side in (True, False))
+                size = sorted(l[2] for l in left)[len(left) // 2]
+                samples = sum(bool(l[4] or re.match(r'\s*[{}<\[\]"]', l[1])) for l in right) >= .4 * len(right)
+                tops = [l[0] for l in left if l[2] > size * 1.08 or l[3] and len(l[1]) < 90] if samples else []
+                lines = []
+                for low, high in zip([-1] + tops, tops + [height + 1]):
+                    lines += [l for l in left if low - 4 <= l[0] < high - 4] + [l for l in right if low - 4 <= l[0] < high - 4]
+                pages.append((number, height, [(height / 2 if kind == 'table' else top, kind, value) for top, kind, value in with_tables(lines)]))
+                page.close()
+                continue
+            items = with_tables(lines_of(rest))
             for table in tables:
                 items.append((table.bbox[1], 'table', [[cell or '' for cell in row] for row in table.extract()]))
+            printed = sum(len(value[0]) for _, kind, value in items if kind == 'line') + sum(len(c) for _, kind, value in items if kind == 'table' for row in value for c in row)
             for picture in page.images:
                 # Pictures inside a table are part of the table; tiny ones are icons.
-                box = (max(picture['x0'], 0), max(picture['top'], 0), min(picture['x1'], page.width), min(picture['bottom'], page.height))
+                box = (max(picture['x0'], 0), max(picture['top'], 0), min(picture['x1'], width), min(picture['bottom'], height))
                 if box[2] - box[0] < 40 or box[3] - box[1] < 15 or not outside({'x0': box[0], 'x1': box[2], 'top': box[1], 'bottom': box[3]}):
                     continue
-                items.append((box[1], 'image', (page, box)))
-            pages.append((number, page.height, sorted(items, key=lambda item: item[0])))
-            # Pictures are read now, while the page is open; only as many as OCR will look at.
-            for index, (top, kind, value) in enumerate(items):
-                if kind == 'image':
-                    text = ''
+                if printed < 40 and (box[2] - box[0]) * (box[3] - box[1]) > .5 * width * height:
+                    # The page is a scan.
+                    scanned += 1
+                    found = []
                     if pictures.another():
-                        page_of, box = value
                         png = io.BytesIO()
-                        page_of.crop(box).to_image(resolution=200).original.save(png, 'PNG')
-                        text = ocr.read(png.getvalue())
-                    items[index] = (top, 'image', text)
-            pages[-1] = (number, page.height, sorted(items, key=lambda item: item[0]))
+                        page.to_image(resolution=220).original.convert('L').save(png, 'PNG')
+                        found = ocr.page(png.getvalue())
+                    unread += not found
+                    items = [(index, 'scan', one) for index, one in enumerate(found)]
+                    break
+                text = ''
+                if pictures.another():
+                    # Pictures are read now, while the page is open; only as many as OCR will look at.
+                    png = io.BytesIO()
+                    page.crop(box).to_image(resolution=200).original.save(png, 'PNG')
+                    text = ocr.read(png.getvalue())
+                items.append((box[1], 'image', text))
+            pages.append((number, height, sorted(items, key=lambda item: item[0])))
             page.close()
     # Samples are often printed smaller than the prose, so they must not define the body size.
     sizes = Counter(value[1] for _, _, items in pages for _, kind, value in items if kind == 'line' and not value[3] for _ in value[0]) or \
         Counter(value[1] for _, _, items in pages for _, kind, value in items if kind == 'line' for _ in value[0])
-    if not sizes and not any(kind == 'table' for _, _, items in pages for _, kind, _ in items):
-        raise ValueError('This PDF has no readable text, so it is probably scanned. Upload the original Word, Excel or text PDF.')
+    if not sizes and not any(kind in ('table', 'scan') for _, _, items in pages for _, kind, _ in items):
+        raise ValueError('This PDF is scanned, and its pages could not be read. Upload the original Word, Excel or text PDF.' if scanned and ocr.available() else
+                         'This PDF has no readable text, so it is probably scanned. Upload the original Word, Excel or text PDF.')
     body = sizes.most_common(1)[0][0] if sizes else 10
+
     def edge(top, height):
         return top < height * .08 or top > height * .91
     # Running headers and footers would otherwise land in the middle of a payload.
-    repeated = Counter(re.sub(r'\d+', '#', value[0]) for _, height, items in pages
+    # The lines of a sample can stand there too, so only prose at the same height on several pages counts.
+    running = lambda text, top, mono: None if mono or re.match(r'\s*[{}\[\]"<]|\s*[\w.]+"\s*:', text) or label_kind(text) in ('request', 'response', 'error') else (re.sub(r'\d+', '#', text), round(top / 6))
+    repeated = Counter(running(value[0], top, value[3]) for _, height, items in pages
                        for top, kind, value in items if kind == 'line' and edge(top, height))
-    blocks = []
+
+    def is_heading(value):
+        text, size, bold, mono = value[:4]
+        return not mono and len(text) < 90 and not re.search(r'[{}<>"]|://|[.;,]\s*$', text) and (size > body * 1.08 or (bold and not re.search(r'[:;,]', text)))
+    # The larger the print, the higher the heading.
+    ranks = sorted({value[1] for _, _, items in pages for _, kind, value in items if kind == 'line' and is_heading(value) and value[1] > body * 1.08}, reverse=True)
+    blocks, above, below = [], None, 0
     for number, height, items in pages:
         for top, kind, value in items:
-            if kind == 'table':
+            if kind != 'line':
+                above = None
+            if kind == 'scan' and value[0] == 'line':
+                blocks.append(Block('text', value[1], page=number, scanned=True, gap=value[2]))
+                continue
+            if kind in ('table', 'scan'):
+                value = value if kind == 'table' else value[1]
                 previous = blocks[-1] if blocks else None
                 # A table that continues on the next page repeats no header row.
                 if previous and previous.kind == 'table' and previous.page == number - 1 and previous.rows and value and \
                         len(previous.rows[0]) == len(value[0]):
-                    previous.rows.extend(value[1:] if value[0] == previous.rows[0] else value)
+                    rows = value[1:] if value[0] == previous.rows[0] else value
+                    last = previous.rows[-1]
+                    if rows and (len(last) > 1 and not rows[0][0].strip() and any(c.strip() for c in rows[0]) and last[0].strip() or len(last) == 1 and open_sample(last[0])):
+                        # The page ended in the middle of a row, so its cells go on.
+                        previous.rows[-1] = [f'{a}\n{b}' if a.strip() and b.strip() else a or b for a, b in zip(last, rows[0])]
+                        rows = rows[1:]
+                    previous.rows.extend(rows)
                     previous.page = number
                 else:
-                    blocks.append(Block('table', rows=value, page=number))
+                    blocks.append(Block('table', rows=value, page=number, scanned=kind == 'scan'))
                 continue
             if kind == 'image':
                 blocks.append(Block('image', value, page=number))
                 continue
-            text, size, bold, mono = value
-            if edge(top, height) and (repeated[re.sub(r'\d+', '#', text)] > 1 or re.fullmatch(r'(?i)(page\s*)?\d+(\s*(of|/)\s*\d+)?', text.strip())):
+            text, size, bold, mono, reach = value[:5]
+            printed = PAGE_NUMBER.fullmatch(text)
+            if edge(top, height) and (printed or running(text, top, mono) and repeated[running(text, top, mono)] > 1) or printed and top > height * .85 and not mono and abs(int(printed[1]) - number) <= 1:
                 continue
-            heading = not mono and len(text) < 90 and not re.search(r'[{}<>"]|://|[.;,]\s*$', text) and (
-                size > body * 1.08 or (bold and not re.search(r'[:;,]', text)))
-            blocks.append(Block('heading' if heading else 'text', text, page=number))
+            heading = is_heading(value)
+            if heading and above and above[:3] == (number, size, bold) and 0 < top - above[3] < size * 1.7 and (above[4] > .75 or size > body * 1.3 and re.match(r'[a-zà-ÿ]', text)) and not re.match(r'\s*\d+(?:\.\d+)*[.)]?\s', text):
+                # A long heading goes on in the next line.
+                blocks[-1].text += ('' if re.search(r'/\S*$', blocks[-1].text) and ' ' in text.strip() and not re.match(r'[A-Z]', text) else ' ') + text
+                above = (number, size, bold, top, reach)
+                continue
+            last = blocks[-1] if blocks else None
+            if heading and last is not None and last.kind == 'text' and last.page == number and 0 < top - below < size * 1.7 and re.match(r'(?:GET|POST|PUT|PATCH|DELETE)\s+/\S+\s+\w', last.text) and not re.match(r'(?:GET|POST|PUT|PATCH|DELETE)\b', text):
+                # The name of an API goes on below its address: "GET /accounts/{id} Get Account" and "Details".
+                last.kind, last.text, last.level = 'heading', f'{last.text} {text}', (ranks.index(size) if size in ranks else len(ranks)) + 1
+                above, below = (number, size, bold, top, reach), top
+                continue
+            above, below = (number, size, bold, top, reach) if heading else None, top
+            level = (ranks.index(size) if size in ranks else len(ranks)) + 1 if heading else None
+            blocks.append(Block('heading' if heading else 'text', text, page=number, level=level))
+    if scanned:
+        blocks = mended(blocks)
+    if cut:
+        blocks.append(Block('note', cut))
+    if unread:
+        blocks.append(Block('note', f'{unread} scanned page{"s" if unread > 1 else ""} could not be read' + ('' if ocr.available() else ', because this server has no OCR') + '. Upload the original document if an API is missing.'))
     return blocks
 
 
-def read_text(data):
-    for encoding in ('utf-8-sig', 'utf-16' if data[:2] in (b'\xff\xfe', b'\xfe\xff') else 'cp1252'):
+# ---------------------------------------------------------------- which kind of file it is
+
+IMAGES = (b'\x89PNG', b'\xff\xd8\xff', b'GIF8', b'BM', b'II*\x00', b'MM\x00*')
+READABLE = re.compile(r'(?i)\.(?:pdf|docx?|docm|dotx|xlsx?|xlsm|pptx?|odt|ods|odp|rtf|html?|mht(?:ml)?|eml|msg|csv|tsv|txt|text|log|md|markdown|json|ya?ml|xml|wsdl|xsd|har|http|rest|apib|raml|zip|postman_collection|postman_environment)$')
+MAIL = re.compile(r'(?:[A-Za-z][A-Za-z-]*:[^\n]*\n(?:[ \t][^\n]*\n)*){2,}')
+
+
+def text_kind(name, text):
+    """What a text file holds: a contract that programs read, a web page, a mail, a table or a document that people read."""
+    extension = name.rsplit('.', 1)[-1].lower() if '.' in name else ''
+    start = text[:6000].lstrip('\ufeff \t\n')
+    if start.startswith('{\\rtf'):
+        return 'rtf'
+    if start[:1] in ('{', '['):
+        return 'json'
+    if start.startswith('<'):
+        start = re.sub(r'(?s)<\?.*?\?>|<!--.*?(?:-->|$)', '', text[:60_000]).lstrip('\ufeff \t\n')[:6000]
+        if re.match(r'(?i)<(?:!doctype\s+html|html|head|body|div|table|h[1-6]|p)\b', start) or extension in ('html', 'htm'):
+            return 'html'
+        root = re.search(r'<([A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*)[\s>/]', start)
+        if root and root[2] in ('definitions', 'soapui-project', 'schema'):
+            return {'definitions': 'wsdl', 'schema': 'wsdl'}.get(root[2], 'soapui')
+        return 'text'
+    if start.startswith('#%RAML'):
+        return 'raml'
+    if re.match(r'(?:openapi|swagger)\s*:', start) or extension in ('yaml', 'yml') or re.search(r'(?m)^(?:openapi|swagger):\s*[\'"]?\d', text[:3000]):
+        return 'yaml'
+    if extension == 'apib' or re.match(r'FORMAT:\s*1A', start):
+        return 'apib'
+    if extension in ('eml', 'mht', 'mhtml') or MAIL.match(start) and re.search(r'(?im)^(?:mime-version|content-type|received|message-id):', start):
+        return 'mail'
+    if extension in ('csv', 'tsv'):
+        return 'csv'
+    return 'text'
+
+
+def mail_files(data):
+    """[(file name, bytes)] of a mail or a web page saved as one file: its text first, then what is attached."""
+    import email
+    from email import policy
+    message = email.message_from_bytes(data, policy=policy.default)
+    files, plain, page = [], [], []
+    for piece in message.walk():
+        if piece.is_multipart():
+            continue
         try:
-            text = data.decode(encoding)
-            break
-        except UnicodeDecodeError:
+            held = piece.get_payload(decode=True) or b''
+        except (LookupError, ValueError):
             continue
-    else:
-        raise ValueError('This text file uses an unsupported encoding. Save it as UTF-8.')
-    blocks = []
-    for line in text.splitlines():
-        if line.strip().startswith('```'):
-            continue
-        match = re.match(r'\s{0,3}#{1,6}\s+(.+)', line)
-        cells = re.fullmatch(r'\s*\|(.+)\|\s*', line)
-        if cells:
-            row = [cell.strip().strip('`*') for cell in cells[1].split('|')]
-            if all(re.fullmatch(r':?-{2,}:?', cell) for cell in row):
-                continue
-            if blocks and blocks[-1].kind == 'table':
-                blocks[-1].rows.append(row)
-            else:
-                blocks.append(Block('table', rows=[row]))
-        elif line.strip():
-            blocks.append(Block('heading', match[1]) if match else Block('text', line))
-    return blocks
+        name = piece.get_filename()
+        if name and (piece.get_content_disposition() == 'attachment' or READABLE.search(name)):
+            files.append((name, held))
+        elif piece.get_content_type() in ('text/plain', 'text/html'):
+            charset = piece.get_content_charset() or 'utf-8'
+            try:
+                text = held.decode(charset, 'replace')
+            except LookupError:
+                text = held.decode('utf-8', 'replace')
+            (page if piece.get_content_type() == 'text/html' else plain).append(text)
+    # A mail holds the same text twice, as a web page and as plain text. The page keeps headings and tables.
+    body = [('mail.html', p.encode()) for p in page] if page else [('mail.txt', p.encode()) for p in plain]
+    return body + files
 
 
-def read(filename, data):
-    """Return (kind, blocks or raw text) for a supported document."""
+def read(filename, data, depth=0):
+    """[(name, kind, content)] of the documents in a file: one, or several for an archive or a mail.
+
+    content is a list of blocks, or the text of a contract that programs read (json, yaml, raml, wsdl, soapui, apib)."""
+    from app.transformations import document_old, document_text
     if not data:
         raise ValueError('This file is empty.')
     if len(data) > MAX_BYTES:
         raise ValueError('Upload a document of at most 10 MB.')
-    extension = filename.rsplit('.', 1)[-1].lower() if '.' in filename else ''
-    if data[:5] == b'%PDF-':
-        return 'pdf', read_pdf(data)
-    if data[:4] == b'PK\x03\x04' and extension in ('docx', 'xlsx', 'xlsm', 'docm'):
-        return ('docx', read_docx(data)) if extension.startswith('doc') else ('xlsx', read_xlsx(data))
+    one = lambda kind, content: [(filename, kind, content)]
+    if b'%PDF-' in data[:1024]:
+        return one('pdf', read_pdf(data))
+    if data[:4] == b'PK\x03\x04':
+        package = archive(data)
+        names = set(package.namelist())
+        if 'word/document.xml' in names:
+            return one('docx', read_docx(data))
+        if 'xl/workbook.xml' in names:
+            return one('xlsx', read_xlsx(data))
+        if 'ppt/presentation.xml' in names:
+            return one('pptx', read_pptx(data))
+        if 'content.xml' in names and 'mimetype' in names:
+            return one('odt', document_text.read_odf(data))
+        if 'xl/workbook.bin' in names:
+            raise ValueError('This is a binary Excel file. Save it as .xlsx and upload that.')
+        if any(n.startswith('Index/') and n.endswith('.iwa') for n in names) or 'Index.zip' in names:
+            raise ValueError('This is a Pages, Numbers or Keynote file. Export it as Word, Excel or PDF and upload that.')
+        if re.search(r'(?i)\.(?:docx|docm|xlsx|xlsm|pptx)$', filename):
+            raise ValueError('This Office file is missing its main content. Save it again and retry.')
+        if any(item.flag_bits & 1 for item in package.infolist()):
+            raise ValueError('This archive is password protected. Unpack it and upload the documents.')
+        held = [(re.split(r'[\\/]', item.filename)[-1], package, item) for item in package.infolist()
+                if not item.is_dir() and READABLE.search(item.filename) and not re.search(r'(?:^|/)(?:__MACOSX/|\.|~\$|node_modules/)', item.filename)]
+        return several(filename, [(name, lambda p=p, i=i: p.read(i)) for name, p, i in held], depth)
     if data[:4] == b'\xd0\xcf\x11\xe0':
-        raise ValueError('This is an old or password-protected Office file. Save it as .docx or .xlsx without a password.')
-    if extension in ('json', 'yaml', 'yml', 'txt', 'md', 'xml', 'wsdl', 'postman_collection'):
-        return extension, read_text(data)
-    raise ValueError('Upload a PDF, Word (.docx), Excel (.xlsx), Postman, OpenAPI, or text file.')
+        storage = document_old.Storage(data)
+        kind = document_old.kind_of(storage)
+        if kind == 'doc':
+            return one('docx', document_old.read_doc(storage))
+        if kind == 'xls':
+            return one('xlsx', document_old.read_xls(storage))
+        if kind == 'msg':
+            return several(filename, [(name, lambda d=d: d) for name, d in document_old.read_msg(storage)], depth)
+        raise ValueError('This is an old Office file that cannot be read here. Save it as .docx, .xlsx or .pdf and upload that.')
+    if data.startswith(IMAGES) or data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+        if not ocr.available():
+            raise ValueError('This is a picture, and this server has no OCR to read it. Paste its text into a document and upload that.')
+        found = ocr.page(data)
+        if not found:
+            raise ValueError('No text could be read in this picture. Paste its text into a document and upload that.')
+        return one('image', mended([Block('text', value, scanned=True, gap=gap) if kind == 'line' else Block('table', rows=value, scanned=True) for kind, value, gap in found]))
+    if data[:4] == b'Rar!' or data[:6] == b"7z\xbc\xaf'\x1c" or data[:2] == b'\x1f\x8b':
+        raise ValueError('This archive cannot be opened here. Pack the documents as a ZIP, or upload them one by one.')
+    if data[:5] == b'{\\rtf':
+        return one('rtf', document_text.read_rtf(data))
+    extension = filename.rsplit('.', 1)[-1].lower() if '.' in filename else ''
+    if data[:2] == b'MZ' or data[:4] == b'\x7fELF' or extension and not READABLE.search(filename) and b'\x00' in data[:2000]:
+        raise ValueError(SUPPORTED)
+    try:
+        text = document_text.decode(data)
+    except ValueError as exc:
+        raise ValueError(SUPPORTED if not READABLE.search(filename) else str(exc)) from exc
+    kind = text_kind(filename, text)
+    if kind == 'mail':
+        return several(filename, [(name, lambda d=d: d) for name, d in mail_files(data)], depth)
+    if kind == 'html':
+        return one('html', document_text.read_html(text))
+    if kind == 'csv':
+        return one('xlsx', document_text.read_csv(text, filename))
+    if kind in ('json', 'yaml', 'raml', 'wsdl', 'soapui', 'apib'):
+        return one(kind, text)
+    if extension in ('http', 'rest'):
+        return one('text', document_text.read_http(text))
+    return one('text', document_text.read_text(text, marked=extension in ('md', 'markdown')))
+
+
+def several(filename, files, depth):
+    """The documents inside an archive or a mail. One that cannot be read does not stop the others."""
+    if depth >= 3:
+        return []
+    found, problems = [], []
+    for name, load in files[:MAX_FILES]:
+        try:
+            found += read(name, load(), depth + 1)
+        except (ValueError, RuntimeError, zipfile.BadZipFile) as exc:
+            problems.append((name, str(exc)))
+    if not found:
+        if len(problems) == 1 or problems and not depth:
+            raise ValueError(f'{problems[0][0]}: {problems[0][1]}')
+        raise ValueError('No document was found in this file. It needs a PDF, Word, Excel, text, Postman or OpenAPI file inside.')
+    return found + [(name, 'problem', text) for name, text in problems]

@@ -35,6 +35,15 @@ Creates a new customer account at Acme.
 
 Sample request
 {"name": "A"}
+
+## Access Token
+Issues the access token that every other call needs.
+
+Sample request
+{"clientId": "acme"}
+
+Sample response
+{"accessToken": "demo", "expiresIn": 3600}
 '''
 PRESETS = {**built_in(), 'Pay': {'id': 'Pay', 'name': 'Pay bill', 'keywords': 'payment|pay bill|bill payment', 'custom': True,
                                  'request': {'transactionId': 'T1', 'customer': {'accountNumber': '123'}},
@@ -48,11 +57,14 @@ def plan_of(text, presets=PRESETS):
 
 def test_the_prompts_own_example():
     plan = plan_of(EXAMPLE)
-    [op] = plan['operations']
+    op, created = plan['operations']
+    assert (created['name'], created['category'], created['preset'], created['evidence']) == ('Register Customer', 'CREATE_ACCOUNT', 'CreateAccount', 'Creates a new customer account at Acme.')
+    assert op['basis'] == created['basis'] == ['description']
     assert (op['category'], op['evidence']) == ('PROCESS_TRANSACTION', 'Posts a bill payment to the customer account.')
     assert op['preset'] in ('Pay', 'ProcessTxn')
     plan = plan_of(EXAMPLE, {'Pay': PRESETS['Pay']})
-    [op] = plan['operations']
+    op, created = plan['operations']
+    assert created['preset'] is None  # Nobody made a standard API for it here, so the plan asks for one.
     request = op['request_plan']
     assert request['mappings'] == {'Payment.AccountNo': 'customer.accountNumber', 'Payment.ExtRef': 'transactionId'}
     assert request['unmapped'] == ['Payment.TerminalId']
@@ -62,21 +74,24 @@ def test_the_prompts_own_example():
 
 
 def test_result_codes_need_a_quote_and_pending_is_never_success():
-    [op] = plan_of(EXAMPLE, {'Pay': PRESETS['Pay']})['operations']
+    op, _ = plan_of(EXAMPLE, {'Pay': PRESETS['Pay']})['operations']
     [condition] = op['response_plan']['conditions']
     assert condition['branches'] == [{'field': 'resultCode', 'operator': 'eq', 'value': '0', 'then': 'SUCCESS'}] and condition['else'] == 'FAILED'
     assert condition['evidence'] == 'resultCode | String | 0 means success, 9 means pending'
     assert 'status' not in op['response_plan']['mappings'] and 'status' not in op['response_plan']['unmapped']
     no_quote = EXAMPLE.replace('| resultCode | String | 0 means success, 9 means pending |', '| resultCode | String | |')
-    [op] = plan_of(no_quote, {'Pay': PRESETS['Pay']})['operations']
+    op, _ = plan_of(no_quote, {'Pay': PRESETS['Pay']})['operations']
     assert op['response_plan']['conditions'] == [] and 'status' in op['response_plan']['unmapped']
 
 
 def test_other_and_uncertain_are_skipped_with_a_reason():
     plan = plan_of(EXAMPLE)
-    assert plan['skipped'] == [{'name': 'Register Customer', 'category': 'OTHER', 'reason': 'It neither reads data nor handles a transaction.'}]
+    assert plan['skipped'] == [{'name': 'Access Token', 'category': 'OTHER', 'reason': 'It does something else than our standard APIs.', 'evidence': 'Issues the access token that every other call needs.', 'suggestion': None}]
+    # Nothing is said about it, but its name and its amount agree. That is used, and said.
     named_only = plan_of('# X\n## Payment API\nSample request\n{"amount": 1}\n')
-    assert named_only['operations'] == [] and named_only['skipped'][0]['category'] == 'UNCERTAIN'
+    assert [(o['preset'], o['basis'], o['evidence']) for o in named_only['operations']] == [('ProcessTxn', ['name', 'fields'], 'Payment API')]
+    nothing = plan_of('# X\n## Colours\nSample request\n{"colour": "red"}\n')
+    assert nothing['operations'] == [] and nothing['skipped'][0]['category'] == 'UNCERTAIN' and nothing['skipped'][0]['reason'] == 'The document does not say what this operation does.'
 
 
 def test_status_checks_are_lookups_and_urls_are_not_read():
@@ -90,14 +105,14 @@ def test_secrets_are_redacted_everywhere():
     plan = plan_of(text, {'Pay': PRESETS['Pay']})
     dumped = json.dumps(plan)
     assert 'hunter2' not in dumped and 'PINBLOCK' not in dumped and 'abcdefghijklmnopqrstuvwxyz0123456789' not in dumped
-    [op] = plan['operations']
+    op, _ = plan['operations']
     assert op['samples']['response']['password'] == 'REDACTED' and op['samples']['response']['credentials'][0]['data'] == 'REDACTED'
     assert op['authentication'] == 'Authentication: send a Bearer token REDACTED in the Authorization header.'
 
 
 def test_two_fields_with_one_meaning_are_unclear():
     presets = {'Pay': {**PRESETS['Pay'], 'request': {'txn': {'ref': 'R', 'externalId': 'E'}, 'customer': {'accountNumber': '1'}}}}
-    [op] = plan_of(EXAMPLE, presets)['operations']
+    op, _ = plan_of(EXAMPLE, presets)['operations']
     assert 'Payment.ExtRef' in op['request_plan']['unmapped']
     question = next(r['question'] for r in plan_of(EXAMPLE, presets)['review'] if r['field'] == 'Payment.ExtRef')
     assert 'txn.ref' in question and 'txn.externalId' in question
@@ -134,7 +149,9 @@ def test_endpoints_and_building_from_the_plan(client):
     assert 'abcdefghijklmnopqrstuvwxyz0123456789' not in json.dumps(read)
     pay = read['operations'][0]
     assert 'text' not in pay and 'text' not in read and pay['plan']['category'] == 'PROCESS_TRANSACTION' and pay['review']
-    assert read['operations'][1]['skipped']['category'] == 'OTHER'
+    # What is none of our APIs keeps the partner's own request and response.
+    assert read['operations'][1]['preset'] == 'CreateAccount' and read['operations'][2]['skipped']['category'] == 'OTHER'
+    assert read['operations'][2]['request']['payload'] == {'clientId': 'acme'} and 'expiresIn' in read['operations'][2]['response']['payload']
     built = client.post(API + 'onboard', json={'preset': pay['preset'], 'request': pay['request'], 'response': pay['response'], 'run_tests': False,
                                               'plan': pay['plan']}).json()['data']
     rows = {r['target_field']: r['source_field'] for r in built['request']['result']['mappings']}

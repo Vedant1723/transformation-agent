@@ -2,9 +2,9 @@
 import pytest
 
 from app.transformations.document_parser import parse_document
-from app.transformations.document_plan import classify
+from app.transformations.document_plan import classify, understand
 
-L, P, O, U = 'LOOKUP', 'PROCESS_TRANSACTION', 'OTHER', 'UNCERTAIN'
+L, P, C, O, U = 'LOOKUP', 'PROCESS_TRANSACTION', 'CREATE_ACCOUNT', 'OTHER', 'UNCERTAIN'
 SENTENCES = [
     (L, 'This endpoint returns the details of an invoice so that the customer can check them before paying.'),
     (L, 'Validates a customer account before payment.'),
@@ -53,8 +53,8 @@ SENTENCES = [
     (O, 'This endpoint is used to generate the access token used in the other calls.'),
     (O, 'Login with username and password to receive a JWT.'),
     (O, 'Authenticates the client application.'),
-    (O, 'Creates a new customer account at Acme.'),
-    (O, 'Registers a customer in the system.'),
+    (C, 'Creates a new customer account at Acme.'),
+    (C, 'Registers a customer in the system.'),
     (O, "Updates the customer's profile."),
     (O, 'Generates an access token for the session.'),
     (O, 'Used to obtain a bearer token.'),
@@ -98,9 +98,9 @@ SENTENCES = [
     (P, 'Void a transaction that was posted by mistake.'),
     (O, 'Get a token by providing the client id and the client secret.'),
     (O, 'The first step is authentication: the client sends its credentials and receives a token.'),
-    (O, 'Adds a new user.'),
+    (C, 'Adds a new user.'),
     (O, 'Modify the details of a registered customer.'),
-    (O, 'Open a new wallet for a subscriber.'),
+    (C, 'Open a new wallet for a subscriber.'),
     (O, 'Reset the PIN of an agent.'),
     (U, 'Please contact support for more information.'),
     (U, 'JSON is used as the data format.'),
@@ -252,10 +252,11 @@ PURPOSES = [
     ('ProcessTxn', 'Posts a payment.'),
     ('ProcessTxn', 'Vends electricity tokens for a meter.'),
     ('ProcessTxn', 'Notifies the authority that an invoice has been paid.'),
-    (None, 'Returns the list of tariffs.'),
-    (None, 'Lists the available data bundles.'),
+    # Any information from the partner's data is a lookup.
+    ('LookupDetails', 'Returns the list of tariffs.'),
+    ('LookupDetails', 'Lists the available data bundles.'),
     (None, 'Reverses a payment.'),
-    (None, 'This method returns the tariffs that can be bought by the customer.'),
+    ('LookupDetails', 'This method returns the tariffs that can be bought by the customer.'),
     ('LookupDetails', 'Checks that the customer is registered.'),
     ('ProcessTxn', 'Called when the customer pays the bill.'),
     ('TxnStatus', 'Returns the details of a payment made by the customer.'),
@@ -266,9 +267,9 @@ PURPOSES = [
 def test_the_standard_api_has_the_same_purpose(standard, text):
     from app.services.presets import built_in
     from app.transformations.document_plan import choose_preset
-    category, evidence, _ = classify({'name': 'Operation X', 'text': [text]})
-    # A keyword is not needed: what the description is about is enough. None: the plan asks instead.
-    assert choose_preset({'name': 'Operation X'}, category, evidence, built_in()) == standard
+    item = {'name': 'Operation X', 'text': [text]}
+    # A keyword is not needed: what the description is about is enough. None: the partner's request and response are all there is.
+    assert choose_preset(item, understand(item), built_in()) == standard
 
 
 def test_reading_time_grows_with_the_size_of_the_text_not_with_its_square():

@@ -62,9 +62,9 @@ class FieldRule(BaseModel):
 
 
 class PartnerSide(BaseModel):
-    format: Literal['JSON', 'XML'] = 'JSON'
+    format: Literal['JSON', 'XML', 'ISO'] = 'JSON'
     payload: Any
-    fields: list[FieldRule] = Field(default_factory=list, max_length=300)
+    fields: list[FieldRule] = Field(default_factory=list, max_length=3000)
 
 
 class OnboardRequest(BaseModel):
@@ -76,6 +76,15 @@ class OnboardRequest(BaseModel):
     run_tests: bool = True
     # This operation's part of the document plan. When given, it is followed: nothing else is matched or guessed.
     plan: dict[str, Any] | None = None
+
+
+class DocumentChoice(BaseModel):
+    """What a person said about an API of a document, to read it that way from then on."""
+    name: str = Field(min_length=1, max_length=200)
+    url: str = Field(default='', max_length=4000)
+    request: PartnerSide | None = None
+    response: PartnerSide | None = None
+    preset: str | None = Field(default=None, max_length=60, description='The standard API that it is, or null: the partner\'s own request and response are used.')
 
 
 ContractKind = Literal['lookup', 'payment']

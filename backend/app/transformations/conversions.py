@@ -63,12 +63,17 @@ def _phone(target, source):
 
 # ------------------------------------------------------------------ choosing a conversion
 
+GROUPED = re.compile(r'-?\d{1,3}(?:,\d{3})+(?:\.\d+)?')
+
+
 def propose(target, source, target_path=(), source_path=()):
     """(conversion, is it certain) that turns the source sample's form into the target sample's, or None when it can go as it is."""
     if target is None or source is None or isinstance(target, bool) or isinstance(source, bool):
         return None
     wanted, given = kind_of(target, target_path), kind_of(source, source_path)
     a, b = str(target).strip(), str(source).strip()
+    if GROUPED.fullmatch(b) and re.fullmatch(r'-?\d+(\.\d+)?', a):
+        return 'plain', True  # 37,600.00 is no number for the other side.
     if wanted == 'date' and given in ('date', 'digits', 'number'):
         one, two = read_date(a, when(target_path) or True), read_date(b, when(source_path) or given == 'date')
         if not one or not two:
@@ -157,7 +162,7 @@ def back(value, like, path=(), like_path=()):
 
 def valid(conversion):
     """Is this a conversion that render() understands?"""
-    if conversion in ('', AS_IS, 'upper', 'lower', 'first', 'rest', 'trim'):
+    if conversion in ('', AS_IS, 'upper', 'lower', 'first', 'rest', 'trim', 'plain'):
         return True
     kind, _, rest = conversion.partition(':')
     if kind == 'date':
@@ -211,7 +216,7 @@ def write(conversion, expr, number=False):
         return f'({amount} * 100)?string({_quote("0" * int(rest))})'
     if kind == 'max':
         return f'{said}[0..*{rest}]'
-    return {'upper': f'{said}?upper_case', 'lower': f'{said}?lower_case', 'trim': f'{said}?trim',
+    return {'upper': f'{said}?upper_case', 'lower': f'{said}?lower_case', 'trim': f'{said}?trim', 'plain': f'{said}?replace(",", "")',
             'first': f'{said}?trim?keep_before(" ")', 'rest': f'{said}?trim?keep_after(" ")'}[kind]
 
 
@@ -272,7 +277,7 @@ def label(conversion, value=None):
         return f'in cents, {rest} digits'
     if kind == 'max':
         return f'the first {rest} characters'
-    return {'upper': 'in capitals', 'lower': 'in small letters', 'first': 'the first word', 'rest': 'without the first word', 'trim': 'without spaces around it'}.get(kind, '')
+    return {'upper': 'in capitals', 'lower': 'in small letters', 'first': 'the first word', 'rest': 'without the first word', 'trim': 'without spaces around it', 'plain': 'without the commas between thousands'}.get(kind, '')
 
 
 def choices(value, path=(), conversion=''):
@@ -287,6 +292,8 @@ def choices(value, path=(), conversion=''):
         found = ([f'phone:+{code}', f'phone:{code}', f'phone:0/{code}', f'phone:/{code}'] if code else ['phone:'])
     elif kind in ('number', 'digits'):
         found = ['decimals:2', 'decimals:0', 'times:100', 'times:0.01']
+    elif GROUPED.fullmatch(str(value or '').strip()):
+        found = ['plain']
     elif kind in ('text', 'id', 'currency', ''):
         found = ['upper', 'lower', 'trim'] + (['first', 'rest'] if re.search(r'\S\s+\S', str(value or '')) else [])
     found = ([conversion] if conversion and conversion != AS_IS and conversion not in found else []) + found
