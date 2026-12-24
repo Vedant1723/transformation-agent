@@ -181,7 +181,7 @@ class Reader:
         text = text.strip().rstrip('.!')
         while FILLER.match(text):
             text = FILLER.sub('', text, count=1)
-        for form in (self.defaulted, self.rule, self.gone, self.renamed, self.added, self.swapped, self.checked, self.formatted, self.mapped):
+        for form in (self.defaulted, self.guarded, self.rule, self.gone, self.renamed, self.added, self.swapped, self.checked, self.formatted, self.mapped):
             found = form(text)
             if found:
                 return found if isinstance(found, list) else [found]
@@ -246,6 +246,50 @@ class Reader:
         a, b = self.target(found[1], text), self.target(found[2], text)
         one, two = (self.rows.get(t, {}).get('source_field') for t in (a, b))
         return [{'target': a, 'source': two}, {'target': b, 'source': one}] if a and b and one and two else None
+
+    def asking(self, phrase, text):
+        """The condition of “phone is missing and email is missing” as {'field', 'operator', 'value', 'also', 'any'}, or None."""
+        both, either = re.split(r'(?i)\s+and\s+(?!\d)', phrase), re.split(r'(?i)\s+or\s+(?=.*\s(?:is|=|==|!=|are)\s)', phrase)
+        if len(both) > 1 and len(either) > 1:
+            return None
+        asked = []
+        for part in either if len(either) > 1 else both:
+            found = re.fullmatch(r"(?i)(?P<s>.+?)\s*(?P<op>is not one of|is not|isn't|!=|is one of|is more than|is over|is above|is at least|is less than|is below|is under|is at most|is|are|==|=|>=|<=|>|<)\s*(?P<v>.+)", part.strip())
+            source = found and self.source(found['s'], text)
+            if not source:
+                return None
+            sign, value = found['op'].lower(), found['v'].strip().rstrip('.')
+            values = [_unquote(v) for v in re.split(r'\s*(?:,|\bor\b)\s*', value) if v.strip()]
+            size = {'is more than': 'gt', 'is over': 'gt', 'is above': 'gt', '>': 'gt', 'is at least': 'gte', '>=': 'gte', 'is less than': 'lt', 'is below': 'lt', 'is under': 'lt', '<': 'lt', 'is at most': 'lte', '<=': 'lte'}.get(sign)
+            there = not _is_quoted(value) and re.fullmatch(r'(?i)(missing|empty|blank|absent|not there|not given)|(there|given|present|filled)', value)
+            negative = sign in ('is not one of', 'is not', "isn't", '!=')
+            if size:
+                if not re.fullmatch(r'-?\d{1,15}(?:\.\d+)?', value):
+                    return None
+                asked.append({'field': source, 'operator': size, 'value': float(value) if '.' in value else int(value)})
+            elif there:
+                asked.append({'field': source, 'operator': 'not_exists' if bool(there[1]) != negative else 'exists'})
+            elif len(values) > 1:
+                asked.append({'field': source, 'operator': 'not_in' if negative else 'in', 'value': values})
+            else:
+                asked.append({'field': source, 'operator': 'ne' if negative else 'eq', 'value': values[0]})
+        return {**asked[0], **({'also': asked[1:]} if asked[1:] else {}), **({'any': True} if len(either) > 1 else {})}
+
+    def guarded(self, text):
+        """A check that only counts under a condition, “card is required when mode is CARD”, or one that is nothing else: “stop when phone and email are missing”."""
+        found = re.fullmatch(r'(?i)(?:stop|refuse(?: it)?|reject(?: it)?|fail)\s+(?:when|if|where)\s+(.+)', text)
+        if found:
+            both = re.fullmatch(r'(?i)(\S+)\s+(and|or)\s+(\S+)\s+(?:are\s+(?:both\s+)?)?(is\s+)?(missing|empty|blank|there|given)', found[1])
+            phrase = f'{both[1]} is {both[5]} {both[2]} {both[3]} is {both[5]}' if both else found[1]
+            when = self.asking(phrase, text)
+            # One field that is missing is the plain check, which says it is required.
+            return {'check': {'when': when}} if when and (when.get('also') or when['operator'] != 'not_exists') else None
+        found = re.fullmatch(r'(?i)(.+?)\s+(?:only\s+)?(?:when|if|where)\s+(.+)', text)
+        check = found and self.checked(found[1])
+        when = check and self.asking(found[2], text)
+        if not when:
+            return None
+        return [{'check': {**one['check'], 'when': when}} for one in (check if isinstance(check, list) else [check])]
 
     def checked(self, text):
         found = re.fullmatch(r"(?i)(?:require|make sure|check that|check|stop (?:if|when|without))\s+(.+?)(?:\s+(?:is|are|has|have)(?: always)?\s*(?:there|required|present|filled|given|set|missing|empty|a value)?)?", text) if re.match(r'(?i)require|make sure|check|stop', text) else None

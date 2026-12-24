@@ -21,6 +21,7 @@ _TAKEN = re.compile(rf'(?i:\bif\s+(?:it\s+is\s+)?(?:not\s+(?:given|provided|sent
 _WORDS = [(re.compile(one, re.I), said) for one, said in ((r'\b(?:obligatoire|obrigat[óo]rio|requis|exigido)\b', 'required'), (r'\bseulement\b|\bsomente\b|\bapenas\b|\buniquement\b', 'only'), (r'\b(?:si|se|quand|lorsque|quando)\b', 'if'), (r'\b(?:n[’\']est pas|n[ãa]o [ée])\b', 'is not'),
           (r'\best\b|\bé\b', 'is'), (r'\bpar d[ée]faut\b|\bpor (?:defeito|omiss[ãa]o)\b|\bvalor padr[ãa]o\b|\bpadr[ãa]o\b', 'default'), (r'\bou\b', 'or'))]
 _NO_VALUE = {'null', 'none', 'empty', 'blank', 'false', 'true', 'the', 'a', 'an', 'current', 'today', 'no', 'not', 'n'}
+_MUST = re.compile(r'(?i)\b(?:required|mandatory|needed|compulsory)\b')
 SAID = 'The document says'
 STEPS_IN = 'has the same meaning, so it can step in'
 HTTP = 'An HTTP error is never a success, whatever the answer says'
@@ -32,6 +33,11 @@ def _quoted(text):
 
 def _bare(value):
     return value.strip().strip('"\'“”').rstrip('.,;')
+
+
+def _required(source, when, why):
+    """“Required when …” as a check: it stops when the field is missing then."""
+    return {'check': {'field': source, 'type': 'required', 'when': when}, 'why': why, 'sure': False}
 
 
 def from_document(rules, rows):
@@ -59,11 +65,18 @@ def from_document(rules, rows):
             if plain(asked) and asked is not row and values and not {v.lower() for v in values} & _NO_VALUE:
                 negative = when['not'].lower() in ('is not', '!=', '<>')
                 operator = ('not_in' if negative else 'in') if len(values) > 1 else 'ne' if negative else 'eq'
-                found.setdefault(row['target_field'], []).append({'rule': {'branches': [{'field': asked['source_field'], 'operator': operator, 'value': values if len(values) > 1 else values[0], **gives}], 'else': ''}, 'why': why, 'sure': bool(_ONLY.search(said))})
+                test = {'field': asked['source_field'], 'operator': operator, 'value': values if len(values) > 1 else values[0]}
+                found.setdefault(row['target_field'], []).append({'rule': {'branches': [{**test, **gives}], 'else': ''}, 'why': why, 'sure': bool(_ONLY.search(said))})
+                if _MUST.search(said):
+                    found[row['target_field']].append(_required(source, test, why))
                 continue
-        # “Required if there is no email” does not say to leave the phone out when there is one. “Only sent” does.
-        if gone and _ONLY.search(said):
+        if gone:
             asked = filled.get(canonical((gone['none'] or gone['field']).split('.')[-1]))
+            # “Required if there is no email” does not say to leave the phone out when there is one, only to check it. “Only sent” does.
+            if plain(asked) and asked is not row and not _ONLY.search(said):
+                if _MUST.search(said):
+                    found.setdefault(row['target_field'], []).append(_required(source, {'field': asked['source_field'], 'operator': 'not_exists'}, why))
+                continue
             if plain(asked) and asked is not row:
                 found.setdefault(row['target_field'], []).append({'rule': {'branches': [{'field': asked['source_field'], 'operator': 'not_exists', **gives}], 'else': ''}, 'why': why, 'sure': True})
                 continue
@@ -114,14 +127,20 @@ def _by_http(rows, given):
     return [{'title': 'Fail when the partner answers with an HTTP error', 'why': HTTP, 'changes': changes}]
 
 
-def ideas(direction, rows, given, notes):
+def ideas(direction, rows, given, notes, checks=()):
     """[{'id', 'title', 'text', 'why', 'changes'}] for the page. title: '' when the text of the condition says it all."""
-    found, seen = [], set()
+    found, seen, guards = [], set(), []
     for row in rows:
         for one in (notes.get(row['target_field']) or {}).get('ideas') or []:
-            if not row.get('rule') and row['kind'] == 'field':
+            if one.get('check'):
+                when, field = one['check']['when'], one['check']['field']
+                there = any(c.get('when') and business_conditions.tests(c['when']) == business_conditions.tests(when) and field.split('.')[-1] in c['condition'] for c in checks)
+                if not there and field in given:
+                    text = f"{field.split('.')[-1]} is required when {business_conditions.asked_in_words(when)}"
+                    guards.append({'title': '', 'why': one['why'], 'changes': [{'check': one['check']}], 'targets': [row['target_field']], 'text': text, 'check': True})
+            elif not row.get('rule') and row['kind'] == 'field':
                 found.append({'title': '', 'why': one['why'], 'changes': [{'target': row['target_field'], 'rule': one['rule']}]})
                 seen.add(row['target_field'])
     more = _second(rows, given) if direction == 'REQUEST' else _by_http(rows, given)
     found += [one for one in more if not any(change['target'] in seen for change in one['changes'])]
-    return [{'id': str(at), **one, 'targets': [change['target'] for change in one['changes']], 'text': business_conditions.in_words(one['changes'][0]['rule'])} for at, one in enumerate(found[:12])]
+    return [{'id': str(at), **one, 'targets': [change['target'] for change in one['changes']], 'text': business_conditions.in_words(one['changes'][0]['rule'])} for at, one in enumerate(found[:12])] + [{'id': f'check{at}', **one} for at, one in enumerate(guards[:12])]

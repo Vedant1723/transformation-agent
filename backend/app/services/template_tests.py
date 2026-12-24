@@ -21,8 +21,8 @@ from app.transformations.business_conditions import SAYS, check_test, chosen, ho
 from app.transformations.meaning import kind_of, words
 from app.transformations.payload_scenarios import build_scenarios
 from app.transformations.template_corrections import correct_bare_references
-from app.transformations.template_edit import parts_of, spoken
-from app.transformations.template_outline import _bare, describe
+from app.transformations.template_edit import parts_of, shown_checks, spoken
+from app.transformations.template_outline import _apart, _bare, describe
 from app.transformations.template_reader import Unreadable
 from app.transformations.workbench import normalize
 
@@ -162,6 +162,7 @@ def suggested(part, opco=''):
         return spoken(plain(name)) if 0 in parts[:-1] else spoken('.'.join(map(str, parts[-2:]))) if len(called.get(name.split('.')[-1], ())) > 1 and len(parts) > 1 else str(matching.leaf(parts))
     ruled = _by_rules(rows, given, leaf, add)
     seen = _by_checks(part, template, checks, found)
+    _by_guards(part, template, shown_checks(editor) if checks else [], checks, given, found)
     read = [name for row in rows for name in ([row['source_field']] if row['kind'] == 'field' else row.get('reads') or [])]
     used = list(dict.fromkeys(name for name in read or given if name in given))
     _by_kind(part, rows, given, used, ruled, leaf, add)
@@ -277,6 +278,49 @@ def _by_kind(part, rows, given, used, ruled, leaf, add):
     if texts:
         fields = {row['target_field']: TEXT for row in rows if row['kind'] == 'field' and row['source_field'] in texts and not row.get('format_label')}
         add('Quotes, & and < in ' + (leaf(texts[0]) if len(texts) == 1 else 'the texts'), {name: TEXT for name in texts}, fields=fields)
+
+
+def _by_guards(part, template, shown, checks, given, found):
+    """For a check that depends on a condition: one input that it stops, and one that is just as wrong but where the condition is not met."""
+    value_of = lambda name: 200 if name == http_status.name() and name not in given else given.get(name, MISSING)
+
+    def met(when, yes):
+        """What has to change for this condition to be met, or not."""
+        asked = tests(when)
+        if yes:
+            wanted = [one for one in asked if not _holds(one, value_of(one['field']))]
+            return {} if when.get('any') and len(wanted) < len(asked) else {one['field']: _fitting(one, value_of(one['field'])) for one in (wanted[:1] if when.get('any') else wanted)}
+        holding = [one for one in asked if _holds(one, value_of(one['field']))]
+        if not when.get('any') and len(holding) < len(asked):
+            return {}
+        other = lambda one: next(value for value in (_refused('' if value_of(one['field']) is MISSING else value_of(one['field'])), 0, 10 ** 9, MISSING) if not _holds(one, value))
+        return {one['field']: 'x' if one['operator'] == 'not_exists' else other(one) for one in (holding if when.get('any') else holding[:1])}
+    for one, (*_, code, message) in list(zip(shown, checks))[:6]:
+        if not one.get('when') or any(probe['name'] == f'Stopped: {message}' for probe in found) and one['whole']:
+            continue
+        base = part
+        if not one['whole']:
+            # The input that the check itself refuses, whatever the condition says.
+            own = _apart(code, '&&')[1]
+            probe = _probes(part, template.replace(code, own, 1)).get(' '.join(own.split()))
+            field = re.match(r'[(!]*(body[\w.\[\]"\'-]+)', own)
+            field = next((name for name in given if field and name.split('.')[-1] == _field(field[1]).split('.')[-1]), None)
+            limit = re.search(r'\?(?:number|length) (gt|lt) (-?\d+(?:\.\d+)?)\)', own)
+            if probe:
+                base = part.model_copy(update={key: probe[key] for key in ('source', 'headers', 'properties')})
+            elif field and limit and '?number' in own:
+                base = part.model_copy(update=_with(part, {field: _fitting({'operator': limit[1], 'value': float(limit[2])}, None)}))
+            elif field:
+                base = part.model_copy(update=_with(part, {field: MISSING}))
+            else:
+                continue
+        try:
+            if not any(probe['name'] == f'Stopped: {message}' for probe in found):
+                found.append({'name': f'Stopped: {message}', **_with(base, met(one['when'], True)), 'expect': {'kind': 'stops', 'text': message}})
+            if not one['whole']:
+                found.append({'name': f'Not stopped: {message.split(" when ")[0]}, but not when {one["when_text"]}', **_with(base, met(one['when'], False)), 'expect': {'kind': 'passes'}})
+        except (KeyError, IndexError, TypeError, ValueError, etree.XMLSyntaxError):
+            continue  # The sample has no place for it.
 
 
 def _by_branches(part, template, probes, found):
@@ -413,6 +457,8 @@ def _judged(part, expect, status, error, output, stopped, note):
         if stopped or expect.get('key'):
             return True, f'Stopped: {stopped}' if stopped else 'Nothing is sent without it', []
         return None, f'It fails when {expect["field"]} is missing', []  # Whether that can happen, only a person knows.
+    if stopped and expect.get('plain'):
+        return True, f'Stopped: {stopped}', []  # A check for the amount does what it is for.
     if status == 'failed':
         return False if kind else bool(stopped), f'Stopped by a check: {stopped}' if stopped else _first(error), []
     made = template_work._written(output, part.target_format)

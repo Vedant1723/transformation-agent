@@ -145,7 +145,7 @@ def view(part, said=(), opco=''):
     sources = [{'name': name, 'value': _short(value), 'used': used.get(name, 0)} for name, value in given.items() if not re.search(r'\.[1-9]\d*(\.|$)', name) and name != http_status.name()]
     if part.direction == 'RESPONSE' and rows:
         sources.append({'name': http_status.name(), 'value': str(part.properties.get(http_status.key(), 200)), 'used': used.get(http_status.name(), 0), 'http': True})
-    return {**part.model_dump(exclude={'notes'}), 'template': template, 'rows': rows, 'checks': checks, 'lists': lists, 'sources': sources, 'test': test, 'unreadable': problem, 'completed': len(completed), 'said': list(said), 'ideas': condition_ideas.ideas(part.direction, rows, given, part.notes) if rows else [], 'not_sent': absent,
+    return {**part.model_dump(exclude={'notes'}), 'template': template, 'rows': rows, 'checks': checks, 'lists': lists, 'sources': sources, 'test': test, 'unreadable': problem, 'completed': len(completed), 'said': list(said), 'ideas': condition_ideas.ideas(part.direction, rows, given, part.notes, checks) if rows else [], 'not_sent': absent,
             'to_check': sum(bool(row.get('check')) for row in rows), 'notes': {name: note for name, note in part.notes.items() if name in sent}}
 
 
@@ -207,6 +207,12 @@ def open_part(part):
     return result
 
 
+def _guards(note):
+    """The checks that the document says for a field."""
+    ideas = [one for one in note.get('ideas') or [] if one.get('check')]
+    return {'ideas': ideas} if ideas else {}
+
+
 def _with_ideas(part):
     """The part with the conditions that its document says. Each stays in the table with the sentence it comes from."""
     added, notes = [], dict(part.notes)
@@ -225,7 +231,7 @@ def _with_ideas(part):
             except (Cannot, Unreadable, ValueError, KeyError):
                 continue  # It is still offered on the page.
             added.append(name)
-            notes[name] = {'confidence': 1, 'reason': one['why'], 'check': False, 'as': 'rule', 'added': True}
+            notes[name] = {'confidence': 1, 'reason': one['why'], 'check': False, 'as': 'rule', 'added': True, **_guards(note)}
             break
     if added:
         activity.step('template.conditions', f"Added {len(added)} {'condition' if len(added) == 1 else 'conditions'} that the document says")
@@ -277,7 +283,8 @@ def change(request, db=None):
         raise HTTPException(422, str(exc)) from exc
     # A field that a person changed is decided: what generation thought about it no longer matters.
     decided = {item.get('target') or item.get('add') for item in asked}
-    notes = {**{name: note for name, note in part.notes.items() if name not in decided}, **found}
+    # A check that the document asks for is still worth adding, whatever fills the field.
+    notes = {**{name: note if name not in decided else _guards(note) for name, note in part.notes.items() if name not in decided or _guards(note)}, **found}
     result = view(part.model_copy(update={'template': editor.template, 'notes': notes}), editor.said)
     activity.step('template.changed', '; '.join(editor.said)[:500] or 'Nothing changed')
     return result

@@ -151,14 +151,18 @@ def predicate(test, expression, literal, source_format, source_paths, numeric=No
     return f'({there} && ({left}{" == " if op == "eq" else " != "}{literal(text(value))}))'
 
 
+def whether(branch, expression, literal, source_format, source_paths, numeric=None):
+    """Everything that a branch asks for, as one condition."""
+    return (' || ' if branch.get('any') else ' && ').join(predicate(test, expression, literal, source_format, source_paths, numeric) for test in tests(branch))
+
+
 def render(rule, expression, constant, literal, source_format, source_paths, sourced=None, numeric=None):
     """The value as FreeMarker. constant writes a fixed value, sourced a field: sourced(name, format)."""
     def written(value, source, conversion):
         return sourced(source, conversion) if source else constant(value)
     out = ''
     for index, branch in enumerate(rule['branches']):
-        asked = (' || ' if branch.get('any') else ' && ').join(predicate(test, expression, literal, source_format, source_paths, numeric) for test in tests(branch))
-        out += ('<#if ' if index == 0 else '<#elseif ') + asked + '>' + written(branch.get('then'), branch.get('from'), branch.get('format'))
+        out += ('<#if ' if index == 0 else '<#elseif ') + whether(branch, expression, literal, source_format, source_paths, numeric) + '>' + written(branch.get('then'), branch.get('from'), branch.get('format'))
     return out + '<#else>' + written(rule.get('else'), rule.get('else_from'), rule.get('else_format')) + '</#if>'
 
 
@@ -202,15 +206,25 @@ def chosen(rule, value_of):
 SAYS = {'eq': 'is', 'ne': 'is not', 'gt': 'is more than', 'gte': 'is at least', 'lt': 'is less than', 'lte': 'is at most', 'in': 'is one of', 'not_in': 'is none of', 'exists': 'is there', 'not_exists': 'is missing'}
 
 
+def _show(value):
+    return 'empty' if value in ('', None) else ', '.join(map(str, value)) if isinstance(value, list) else _text(value)
+
+
+def _called(name):
+    from app.transformations import http_status
+    return 'HTTP status' if name == http_status.name() else re.sub(r'\{[^}]*\}', '', str(name)).split('.')[-1]
+
+
+def asked_in_words(branch):
+    """responseCode is 00 and amount is there."""
+    return (' or ' if branch.get('any') else ' and ').join(f"{_called(test['field'])} {SAYS[test['operator']]}" + ('' if 'exists' in test['operator'] else ' ' + _show(test.get('value'))) for test in tests(branch))
+
+
 def in_words(rule):
     """SUCCESS when responseCode is 00 and amount is there, otherwise FAILED. Or, simply: phone, or mobile when it is missing."""
-    from app.transformations import http_status
-    show = lambda v: 'empty' if v in ('', None) else ', '.join(map(str, v)) if isinstance(v, list) else _text(v)
-    called = lambda name: 'HTTP status' if name == http_status.name() else re.sub(r'\{[^}]*\}', '', str(name)).split('.')[-1]
-    asked = lambda test: f"{called(test['field'])} {SAYS[test['operator']]}" + ('' if 'exists' in test['operator'] else ' ' + show(test.get('value')))
-    gives = lambda value, source: called(source) if source else show(value)
+    gives = lambda value, source: _called(source) if source else _show(value)
     only = rule['branches'][0]
     if len(rule['branches']) == 1 and only['operator'] == 'exists' and only.get('from') == only['field'] and not only.get('also'):
-        return f"{called(only['from'])}, or {gives(rule.get('else'), rule.get('else_from'))} when it is missing"
-    parts = [f"{gives(b.get('then'), b.get('from'))} when {(' or ' if b.get('any') else ' and ').join(map(asked, tests(b)))}" for b in rule['branches']]
+        return f"{_called(only['from'])}, or {gives(rule.get('else'), rule.get('else_from'))} when it is missing"
+    parts = [f"{gives(b.get('then'), b.get('from'))} when {asked_in_words(b)}" for b in rule['branches']]
     return ', '.join(parts) + f", otherwise {gives(rule.get('else'), rule.get('else_from'))}"

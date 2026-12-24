@@ -42,6 +42,19 @@ In a response, `addProps.httpStatusCode` is the HTTP status. The answer itself d
 {"target": "status", "branches": [{"field": "addProps.httpStatusCode", "operator": "gte", "value": 400, "then": "FAILED"}, {"field": "code", "operator": "eq", "value": "00", "then": "SUCCESS"}], "else": "FAILED"}
 ```
 
+### Checks
+
+A check stops a wrong input before anything is sent. With `when` it only counts under a condition, and with nothing but `when` it stops as soon as that is so:
+
+```json
+{"check": {"field": "card", "type": "required", "when": {"field": "mode", "operator": "eq", "value": "CARD"}}}
+{"check": {"when": {"field": "phone", "operator": "not_exists", "also": [{"field": "email", "operator": "not_exists"}]}, "message": "A phone or an email is needed"}}
+{"recheck": 0, "when": {"field": "mode", "operator": "in", "value": ["CARD", "VISA"]}}
+```
+
+These go to `/change` of the workbench, also in words: `card is required when mode is CARD`, `stop when phone and email are missing`. `recheck` gives a check that is there
+another condition or `message`, and `"when": null` takes the condition away. “Required when …” in a document is offered as such a check.
+
 ### Conditions that are found
 
 `condition_ideas.py` reads the descriptions in the partner's field table. “Default KES” and “Only sent when paymentMode is BANK” are added by themselves. “Required when

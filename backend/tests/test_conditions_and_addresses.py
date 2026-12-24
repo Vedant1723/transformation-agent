@@ -5,12 +5,12 @@ import os
 import pytest
 
 from app.biller_ai import sculpt
-from app.schemas.workbench import Part, TestInput, TryRequest
+from app.schemas.workbench import ChangeRequest, Part, TestInput, TryRequest
 from app.services import template_tests, template_work
 from app.services.template_work import _named
 from app.transformations import business_conditions, condition_ideas, http_status
 from app.transformations.document_parser import parse_document
-from app.transformations.template_edit import Editor
+from app.transformations.template_edit import Cannot, Editor, shown_checks
 from app.transformations.template_outline import conditions, describe
 
 java = pytest.mark.skipif(os.getenv('RUN_JAVA_ACCEPTANCE') != '1', reason='needs the Java FreeMarker renderer')
@@ -185,7 +185,7 @@ SAID = [
 
 @pytest.mark.parametrize('name, said, wanted', SAID, ids=[one[1] for one in SAID])
 def test_a_condition_is_taken_from_what_the_document_says(name, said, wanted):
-    found = condition_ideas.from_document([{'name': name, 'description': said}], ROWS).get(name)
+    found = [one for one in condition_ideas.from_document([{'name': name, 'description': said}], ROWS).get(name, []) if 'rule' in one]
     assert bool(found) == bool(wanted)
     if wanted:
         assert all(word in str(found[0]['rule']) for word in wanted.split())
@@ -200,6 +200,102 @@ def test_a_condition_is_said_as_short_as_it_can_be():
 def test_only_what_the_document_is_sure_of_is_added_by_itself():
     sure = lambda name, said: condition_ideas.from_document([{'name': name, 'description': said}], ROWS)[name][0]['sure']
     assert [sure('currency', 'Default KES'), sure('bankCode', 'Only sent when paymentMode is BANK'), sure('cardNumber', 'Required when paymentMode is CARD')] == [True, True, False]
+
+
+# ------------------------------------------------------------------ checks that depend on a condition
+
+PAYER = {'JSON': '{"mode":"CARD","card":"","phone":"","email":"","amount":1500,"code":"00"}', 'XML': '<r><mode>CARD</mode><card/><phone/><email/><amount>1500</amount><code>00</code></r>'}
+CARD = {'field': 'mode', 'operator': 'eq', 'value': 'CARD'}
+# The check, whether it stops this input, and what it says.
+CHECKS = [
+    ({'field': 'card', 'type': 'required', 'when': CARD}, True, 'card is required when mode is CARD'),
+    ({'field': 'card', 'type': 'required', 'when': {**CARD, 'value': 'CASH'}}, False, 'card is required when mode is CASH'),
+    ({'when': {'field': 'phone', 'operator': 'not_exists', 'also': [{'field': 'email', 'operator': 'not_exists'}]}}, True, 'phone is missing and email is missing'),
+    ({'when': {'field': 'phone', 'operator': 'exists', 'any': True, 'also': [CARD]}}, True, 'phone is there or mode is CARD'),
+    ({'field': 'amount', 'type': 'max', 'value': '1000', 'when': {**CARD, 'also': [{'field': 'amount', 'operator': 'gte', 'value': 1000}]}}, True, 'amount must be at most 1000 when mode is CARD and amount is at least 1000'),
+    ({'field': 'amount', 'type': 'min', 'value': '1', 'when': CARD}, False, 'amount must be at least 1 when mode is CARD'),
+    # 1500 is written as 1,500 where the template does not say otherwise. It is a number all the same.
+    ({'field': 'amount', 'type': 'min', 'value': '1'}, False, 'amount must be at least 1'),
+    ({'field': 'amount', 'type': 'max', 'value': '1000'}, True, 'amount must be at most 1000'),
+    ({'field': 'amount', 'type': 'length', 'value': '4'}, False, 'amount must have exactly 4 characters'),
+    ({'field': 'amount', 'type': 'enum', 'value': '1500,20'}, False, 'amount must be one of 1500,20'),
+    ({'field': 'code', 'type': 'enum', 'value': '00,02', 'when': {**CARD, 'any': True, 'also': [{'field': 'phone', 'operator': 'exists'}]}}, False, 'code must be one of 00,02 when mode is CARD or phone is there'),
+    ({'when': {'field': 'amount', 'operator': 'gt', 'value': 1000}}, True, 'amount is more than 1000'),
+]
+
+
+@java
+@pytest.mark.parametrize('of', PAYER)
+@pytest.mark.parametrize('direction', ['REQUEST', 'RESPONSE'])
+@pytest.mark.parametrize('check, stops, says', CHECKS, ids=[one[2] for one in CHECKS])
+def test_a_check_counts_only_under_its_condition(check, stops, says, direction, of):
+    of_sample = lambda name: name if of == 'JSON' else 'r.' + name
+    check, load = json.loads(json.dumps(check)), "xml['child::node()']" if of == 'XML' else 'JsonUtils.getJsonAsMap(input)'
+    if 'field' in check:
+        check['field'] = of_sample(check['field'])
+    if 'when' in check:
+        check['when'] = {**check['when'], 'field': of_sample(check['when']['field']), **({'also': [{**one, 'field': of_sample(one['field'])} for one in check['when']['also']]} if check['when'].get('also') else {})}
+    editor = Editor(f'<#assign body = {load}>\n{{"x": "1"}}', direction, of, 'JSON', _named(PAYER[of], of), {})
+    ran = lambda: sculpt.render(editor.template, direction, PAYER[of], {}, {}, of, 'JSON')
+    editor.apply({'check': check})
+    shown, done = shown_checks(editor)[0], ran()
+    assert (done['status'], done['error'].endswith(shown['message'])) == (('failed', True) if stops else ('passed', False)), done
+    assert shown['message'].removeprefix('r.') == says
+    if 'when' in check:
+        assert business_conditions.tests(shown['when']) == business_conditions.tests(check['when']) and shown['whole'] == ('field' not in check)
+    # Another condition, and none.
+    editor.apply({'recheck': 0, 'when': {'field': of_sample('mode'), 'operator': 'ne', 'value': 'CARD'}})
+    assert ran()['status'] == 'passed' and shown_checks(editor)[0]['when_text'] == 'mode is not CARD'
+    if 'field' in check:
+        editor.apply({'recheck': 0, 'when': None, 'message': 'Mine'})
+        assert shown_checks(editor)[0]['message'] == 'Mine' and 'when' not in shown_checks(editor)[0]
+
+
+def test_a_message_that_was_made_from_the_condition_goes_along_with_it():
+    editor = Editor('<#assign body = JsonUtils.getJsonAsMap(input)>\n{"x": "1"}', 'REQUEST', 'JSON', 'JSON', {'mode': 'CARD', 'card': ''}, {})
+    editor.apply({'check': {'field': 'card', 'type': 'required', 'when': CARD}})
+    editor.apply({'recheck': 0, 'when': {**CARD, 'operator': 'in', 'value': ['CARD', 'VISA']}})
+    assert shown_checks(editor)[0]['message'] == 'card is required when mode is one of CARD, VISA'
+    editor.apply({'recheck': 0, 'when': None})
+    assert shown_checks(editor)[0]['message'] == 'card is required'
+    editor.apply({'recheck': 0, 'message': 'A card is needed'})
+    assert [one['message'] for one in shown_checks(editor)] == ['A card is needed']
+    for wrong in ({'recheck': 5, 'when': None}, {'check': {'when': {'field': 'mode', 'operator': 'gt', 'value': 'x'}}}, {'check': {'when': {'field': 'mode', 'operator': 'eq', 'value': 'x', 'then': '<#stop>'}}}):
+        with pytest.raises(Cannot):
+            editor.apply(wrong)
+
+
+@pytest.mark.parametrize('text, says', {
+    'card is required when mode is CARD': ['card is required when mode is CARD'],
+    'make sure card is there if mode is CARD': ['card is required when mode is CARD'],
+    'stop when phone and email are missing': ['phone is missing and email is missing'],
+    'stop when phone is missing or mode is CASH': ['phone is missing or mode is CASH'],
+    'stop if amount is more than 1000': ['amount is more than 1000'],
+    'amount must be between 5 and 10 when phone is there': ['amount must be at least 5 when phone is there', 'amount must be at most 10 when phone is there'],
+    'stop when phone is missing': ['phone is required'],
+}.items())
+def test_a_check_with_a_condition_can_be_said_in_words(text, says):
+    template = '<#assign body = JsonUtils.getJsonAsMap(input)>\n{"m": "${(body.request.mode)!}", "p": "${(body.request.phone)!}"}'
+    part = Part(direction='REQUEST', source_format='JSON', target_format='JSON', template=template, source='{"mode":"CARD","card":"4","phone":"07","email":"a@b.c","amount":15}')
+    assert [one['message'] for one in template_work.change(ChangeRequest(part=part, text=text))['checks']] == says
+
+
+def test_required_under_a_condition_is_offered_as_a_check():
+    said = condition_ideas.from_document([{'name': 'phone', 'description': 'Required if email is not provided'}, {'name': 'cardNumber', 'description': 'Required when paymentMode is CARD'}], ROWS)
+    assert [one.get('check') for one in said['phone']] == [{'field': 'payer.phone', 'type': 'required', 'when': {'field': 'payer.email', 'operator': 'not_exists'}}]
+    assert [('check' in one, one['sure']) for one in said['cardNumber']] == [(False, False), (True, False)]
+
+
+@java
+def test_a_check_with_a_condition_gets_an_input_it_stops_and_one_it_does_not():
+    template = '<#setting number_format="computer">\n<#assign body = JsonUtils.getJsonAsMap(input)>\n{"m": "${(body.request.mode)!}", "c": "${(body.request.card)!}"}'
+    part = Part(direction='REQUEST', source_format='JSON', target_format='JSON', template=template, source='{"mode":"CARD","card":"4","phone":"07","amount":15}')
+    for check in ({'field': 'card', 'type': 'required', 'when': CARD}, {'field': 'amount', 'type': 'max', 'value': '5000', 'when': {'field': 'phone', 'operator': 'exists'}}):
+        made = part.model_copy(update={'template': template_work.change(ChangeRequest(part=part, changes=[{'check': check}]))['template']})
+        inputs = template_tests.run(TryRequest(part=made))['inputs']
+        some = [one for one in inputs if 'topped: ' in one['name']]
+        assert [one['name'].split(':')[0] for one in some] == ['Stopped', 'Not stopped']
+        assert [one['ok'] for one in template_tests.run(TryRequest(part=made, inputs=[TestInput(**one) for one in inputs]))['runs']] == [True] * len(inputs)
 
 
 # ------------------------------------------------------------------ the HTTP status, and test cases of one's own

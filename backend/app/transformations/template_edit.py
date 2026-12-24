@@ -8,6 +8,9 @@ A change is small and says what is wanted, not how:
   {'add': 'customer.address.city'}, {'add': 'items[].code'}     what is not there yet around it, objects and lists, is made too
   {'target': 'items', 'each': 'lines'}                          one item for every item of a list of the input
   {'check': {'field': 'payer.msisdn', 'type': 'required'}}, {'drop_check': 0}
+  {'check': {'field': 'card', 'type': 'required', 'when': {'field': 'mode', 'operator': 'eq', 'value': 'CARD'}}}   only checked under a condition
+  {'check': {'when': {'field': 'phone', 'operator': 'not_exists', 'also': [{'field': 'email', 'operator': 'not_exists'}]}}}   stops when that is so
+  {'recheck': 0, 'when': {…} or None, 'message': '…'}                  another condition or message for a check that is there
 After every change the template is read again. When anything else moved with it, the change is refused and says so.
 """
 import json
@@ -15,9 +18,9 @@ import re
 
 from app.transformations import billing_terms, conversions, template_reader as reader
 from app.transformations import http_status
-from app.transformations.business_conditions import OPERATORS, RULE, check, fields, render as render_condition, same_tests, tests
+from app.transformations.business_conditions import OPERATORS, RULE, TEST, asked_in_words, check, fields, render as render_condition, same_tests, tests, whether
 from app.transformations.meaning import words
-from app.transformations.template_outline import MARKER, Row, _bare, absent, condition, default_of, outline
+from app.transformations.template_outline import MARKER, Row, _apart, _bare, absent, condition, conditions, default_of, outline
 from app.transformations.template_reader import Unreadable
 from app.transformations.workbench import expression, literal, path_name, validation_blocks
 
@@ -238,7 +241,7 @@ class Editor:
         self.now = after
 
     def apply(self, change):
-        for name, action in (('check', self.add_check), ('drop_check', self.drop_check), ('add', self.add)):
+        for name, action in (('check', self.add_check), ('recheck', self.set_check), ('drop_check', self.drop_check), ('add', self.add)):
             if name in change:
                 return action(change)
         if change.get('rule') or (change.get('source') or '=')[0] != '=':
@@ -905,40 +908,130 @@ class Editor:
                 found.append((start, end, code, message))
         return found
 
-    def add_check(self, change):
-        rule = {'on_failure': 'stop', **change['check']}
-        field = rule.get('field')
-        if self.given and field not in self.given:
-            raise Cannot(f'The input has no field {spoken(field)}.')
+    def asked(self, code):
+        """What a condition of the template asks for, as a branch without a value: {'field', 'operator', 'value', 'also', 'any'}. None when it is written in another way."""
+        found = conditions(code)
+        if not found:
+            return None
+        asked = []
+        for reference, operator, value in found[0]:
+            read = reader._read(reference, self.now.env, self.now.free)
+            name = reader._source(read.paths[0], self.direction) if len(read.paths) == 1 else None
+            if not name:
+                return None
+            one = {'field': self.own_name(name), 'operator': operator, **({'value': value} if value is not None else {})}
+            if one not in asked:
+                asked.append(one)
+        return {**asked[0], **({'also': asked[1:]} if asked[1:] else {}), **({'any': True} if found[1] and asked[1:] else {})}
+
+    def parts_of_check(self, code):
+        """(when, the check itself) of a condition that stops. when is None for a check that always counts, and the check is '' when stopping depends on nothing but `when`."""
+        whole = self.asked(code)
+        if whole:
+            names = {test['field'] for test in tests(whole)}
+            # “It is missing, or none of these” is a check of one field, and no condition around one.
+            if not (len(names) == 1 and (whole.get('any') or whole['operator'] == 'not_exists')):
+                return whole, ''
+            return None, code
+        if len(_apart(code, '||')) == 1:
+            sides = _apart(code, '&&')
+            when = self.asked(sides[0]) if len(sides) == 2 and all(_bare(side) != side for side in sides) else None
+            if when:
+                return when, sides[1]
+        return None, code
+
+    def when(self, branch, at):
+        """A condition as FreeMarker for this place."""
+        if not isinstance(branch, dict) or set(branch) - TEST - {'also', 'any'}:
+            raise Cannot('This condition is not complete.')
+        try:
+            check({'branches': [{**branch, 'then': ''}], 'else': ''})
+        except ValueError as exc:
+            raise Cannot(str(exc)) from exc
+        asked = tests(branch)
+        for test in asked:
+            self.wants(test['field'])
+        paths = {test['field']: parts_of(test['field']) for test in asked}
+        references = {path: self.reference(field, at) for field, path in paths.items()}
+        return whether(branch, references.__getitem__, literal, self.source_format, paths, self.is_number)
+
+    def before_all(self):
+        """Where the first check goes: before anything is written, and outside of what stands around it."""
         self.load_input()
         at = self.now.begin
-        around = [start for _, _, start, end in self.now.blocks if start < at < end]
-        at = min(around, default=at)
+        return min([start for _, _, start, end in self.now.blocks if start < at < end], default=at)
+
+    def add_check(self, change):
+        rule = {'on_failure': 'stop', **change['check']}
+        field, when, kind, value = rule.get('field'), rule.pop('when', None), rule.get('type'), str(rule.get('value', '')).strip()
+        message = str(rule.get('message') or '').strip()[:300]
+        if not kind and when:
+            at = self.before_all()
+            condition_ = self.when(when, at)
+            rule['message'] = message or asked_in_words(when)[:300]
+            self.settle(self.put(at, at, f'<#if {condition_}><#stop {literal(rule["message"])}></#if>\n'))
+            self.said.append(f'It stops when {asked_in_words(when)}')
+            return
+        if self.given and field not in self.given and not (self.direction != 'REQUEST' and field == http_status.name()):
+            raise Cannot(f'The input has no field {spoken(field)}.')
+        at = self.before_all()
         reference = self.reference(field, at)
-        kind, value = rule.get('type'), str(rule.get('value', '')).strip()
         if kind in ('min', 'max', 'length', 'min_length', 'max_length') and not re.fullmatch(r'\d{1,15}' if 'length' in kind else r'-?\d{1,15}(\.\d+)?', value):
             raise Cannot('Enter how many characters, as a whole number.' if 'length' in kind else 'Enter a number to compare with.')
         # What the partner's side, or a person in the log, reads when it stops here.
-        rule['message'] = str(rule.get('message') or '').strip()[:300] or SAYS.get(kind, '{} is not valid').format(spoken(field), value)
+        called = 'HTTP status' if field == http_status.name() else spoken(field)
+        rule['message'] = message or (SAYS.get(kind, '{} is not valid').format(called, value) + (f' when {asked_in_words(when)}' if when else ''))[:300]
+        found = []
         try:
-            guard = validation_blocks([rule], {field: parts_of(field)}, self.source_format, direction=self.direction, expression_fn=lambda path: reference)
+            validation_blocks([rule], {field: parts_of(field)}, self.source_format, found, direction=self.direction, expression_fn=lambda path: reference)
         except re.error:
             raise Cannot('This pattern cannot be read. An example of one: [0-9]{6,15}') from None
         except ValueError as exc:
             raise Cannot(str(exc)) from None
-        self.settle(self.put(at, at, guard + '\n'))
-        self.said.append(f'{spoken(field)} is checked before anything is sent')
+        guard = found[0][1]
+        if self.is_number(field) and not re.search(r'number_format\s*=', self.template):
+            # 1500 is written as 1,500 where the template does not say otherwise, and that is neither a number nor 4 characters.
+            plain = f'{reference}?string?replace(",", "")'
+            guard = guard.replace(f'{reference}?string', plain).replace(f'{reference}?number', plain + '?number')
+        if when:
+            guard = f'({self.when(when, at)}) && ({guard})'
+        self.settle(self.put(at, at, f'<#if {guard}><#stop {literal(rule["message"])}></#if>\n'))
+        self.said.append(f'{called} is checked ' + (f'when {asked_in_words(when)}' if when else 'before anything is sent' if self.direction == 'REQUEST' else 'first'))
+
+    def a_check(self, at):
+        found = self.checks()
+        if not isinstance(at, int) or not 0 <= at < len(found):
+            raise Cannot('This check is no longer in the template.')
+        return found[at]
+
+    def set_check(self, change):
+        """Another condition for a check that is there, or another message. Without `when` in the change, the condition stays."""
+        start, end, code, message = self.a_check(change['recheck'])
+        when, own = self.parts_of_check(code)
+        said, told = str(change.get('message') or '').strip()[:300], change.get('message') is not None
+        if 'when' in change:
+            before, when = when, change['when']
+            if not when and not own:
+                raise Cannot('This check is nothing but its condition. Remove it instead.')
+            code = (f'({self.when(when, start)}) && ({_bare(own)})' if own else self.when(when, start)) if when else _bare(own)
+            if (not told or said == message) and before:
+                # A message that was made from the condition goes along with it.
+                was, now = asked_in_words(before), asked_in_words(when) if when else ''
+                said = now if message == was else message.replace(f' when {was}', f' when {now}' if now else '') if message.endswith(f' when {was}') else message
+        self.settle(self.put(start, end, f'<#if {code}><#stop {literal(said or message)}></#if>'))
+        self.said.append(f'The check “{said or message}” is changed')
 
     def drop_check(self, change):
-        found = self.checks()
-        if not 0 <= change['drop_check'] < len(found):
-            raise Cannot('This check is no longer in the template.')
-        start, end, _, message = found[change['drop_check']]
+        start, end, _, message = self.a_check(change['drop_check'])
         end += 1 if self.template[end:end + 1] == '\n' else 0
         self.settle(self.put(start, end, ''))
         self.said.append(f'The check “{message}” is gone')
 
 
 def shown_checks(editor):
-    """The checks for a person."""
-    return [{'message': message, 'condition': _bare(code)[:300], 'line': editor.template.count('\n', 0, start) + 1} for start, _, code, message in editor.checks()]
+    """The checks for a person. when: the condition under which it counts, and whole: there is nothing but the condition."""
+    found = []
+    for start, _, code, message in editor.checks():
+        when, own = editor.parts_of_check(code)
+        found.append({'message': message, 'condition': _bare(code)[:300], 'line': editor.template.count('\n', 0, start) + 1, **({'when': when, 'when_text': asked_in_words(when), 'whole': not own} if when else {})})
+    return found
