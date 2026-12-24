@@ -197,6 +197,26 @@ the template: it is passed in `addProps`.
 **Names of new templates** follow the live ones. When most payments are called `acme-power-ke-ProcessTxn`, then Kilima Power in Uganda becomes
 `kilima-power-ug-ProcessTxn`: send `partner` and `api` to `/draft` instead of `name`.
 
+### Asking about a template
+
+The box above the table also takes questions. The answer comes from running the template, so it says what the template does and not what it looks like:
+
+| Question | What the answer has |
+|---|---|
+| `why is status FAILED?`, `where does msisdn come from?` | The input behind it, what happens to it on the way, the condition that decided, and what the other values would need |
+| `what happens when email is missing?`, `what if amount is 0 and channel is USSD?` | Every field that would be different, or the message with which it would stop |
+| `where is phone used?` | What it fills, and what it decides about |
+| `when does it stop?`, `is receipt required?` | Its own checks, and the fields it cannot do without although nothing checks them |
+| `is anything wrong with it?` | What stops it now, numbers written as 1,500, and texts that would break the message with a quote or an & in them. Each comes with a button that puts it right |
+| `what does this template do?` | Its fields, choices, lists and checks in a few lines |
+| `what does ?left_pad do?`, `how do I put zeros in front?` | What it means, with an example and what the example writes. The start page answers these too |
+
+A template that stops says why in the same plain words, with what puts it right. The message of FreeMarker itself is under Details.
+A template that can only be changed in the code can be asked about as well: a click on a field says where its value comes from.
+
+Nothing leaves the server for this and no other model is asked. `app/freemarker` is a FreeMarker of our own, which knows for every character of the
+output which part of the template wrote it, from which input, and under which conditions. See [FREEMARKER.md](FREEMARKER.md).
+
 ### The same change in other countries
 
 `/elsewhere` takes what `/draft` takes. It works out what was changed, field by field, and makes the same change in every country where the partner
@@ -272,6 +292,9 @@ whether a template changed. Not kept, and never logged in any `LOG_PAYLOADS` mod
 2. A live template with the same output fields, when this payload has every field that it reads. `data.live_template` names it.
 3. The field model. It learns from live templates first and from approvals after that, so an approval corrects what live templates say.
    Its matches are marked to be checked, unless the name was seen with the same meaning often enough.
+
+Templates that cannot be read are followed instead: our own FreeMarker runs them and says which input every value comes from. That needs no call to Sculpt.
+Only what that cannot follow is still run by the renderer.
 
 ### By itself
 

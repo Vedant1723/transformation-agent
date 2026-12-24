@@ -6,11 +6,15 @@ from fastapi import HTTPException
 from app.biller_ai import countries, finder, prompts, records, sculpt, service
 from app.biller_ai.service import KEY, NOUN
 from app.core import activity
+from app.services import template_questions
 
 HELP = {'kind': 'help', 'reply': 'I work on billers, routes, pass-throughs and Sculpt templates in every country. Reads run straight away. Changes are shown first, and nothing is saved until you confirm.'}
 
 
 def ask(request, db=None):
+    taught = None if request.pending else template_questions.about_freemarker(request.prompt)
+    if taught:
+        return {'kind': 'note', 'reply': taught['title'], 'taught': taught}
     if request.pending and not prompts.is_request(request.prompt):
         intent = prompts.answer(request.prompt, request.pending.model_dump())
     else:

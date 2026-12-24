@@ -346,6 +346,7 @@ def test_a_template_with_something_open_on_both_sides(learn):
 
 
 def test_one_template_that_nobody_expected_does_not_stop_a_country(learn, monkeypatch):
+    monkeypatch.setattr(live_templates, 'by_following', lambda *a: None)  # This is about asking the renderer.
     learn(opcos=['KE'])
     here = learn.org.server.countries['KE'].templates
     here['odd-ke-Pay'] = {**BOTH_OPEN, 'flowName': 'odd-ke-Pay', 'url': 'https://[to be filled in]/pay'}
@@ -530,7 +531,19 @@ def test_a_country_that_was_read_wrongly_is_not_used(learn, monkeypatch):
     assert state['learned']['templates'] == 0
 
 
+def test_templates_that_cannot_be_read_are_followed_without_any_call(learn, monkeypatch):
+    asked = []
+    monkeypatch.setattr(live_templates, 'by_running', lambda direction, template, *a: asked.append(template))
+    state = learn(opcos=['KE'])
+    assert not any(name in str(of(state, 'KE')['skipped']) for name in ('misc-object-first-ke', 'misc-built-as-text-ke'))
+    kept = {r.key: r.value['sides'][0] for r in rows(learn.db, live_templates.TEMPLATE) if 'misc-' in r.key and r.value['sides']}
+    assert kept['KE/KE/misc-object-first-ke']['fields'] == {'contact': 'payer.account.details.msisdn', 'sum': 'payer.txnAmount.total'}
+    assert 'payer.account.details.msisdn' in kept['KE/KE/misc-built-as-text-ke']['fields'].values()
+    assert not any('contact' in template for template in asked)
+
+
 def test_templates_that_cannot_be_read_are_run(learn, monkeypatch):
+    monkeypatch.setattr(live_templates, 'by_following', lambda *a: None)  # This is about asking the renderer.
     def execute(self, template, payload, *a, **k):
         if 'contact' not in template:
             return {'success': False, 'output': '', 'error': 'not this one'}
@@ -547,6 +560,7 @@ def test_templates_that_cannot_be_read_are_run(learn, monkeypatch):
 
 
 def test_a_renderer_that_is_down_is_not_asked_for_every_template(learn, monkeypatch):
+    monkeypatch.setattr(live_templates, 'by_following', lambda *a: None)  # This is about asking the renderer.
     asked = []
     def down(*a, **k):
         asked.append(1)
@@ -562,6 +576,7 @@ def test_a_renderer_that_is_down_is_not_asked_for_every_template(learn, monkeypa
 
 @pytest.mark.parametrize('status, asks', [(500, 'every one'), (400, 'every one'), (503, 'five'), (401, 'five')])
 def test_an_error_about_a_template_is_not_taken_for_a_renderer_that_is_down(learn, monkeypatch, status, asks):
+    monkeypatch.setattr(live_templates, 'by_following', lambda *a: None)  # This is about asking the renderer.
     asked = []
     def execute(self, template, *a, **k):
         asked.append(template)

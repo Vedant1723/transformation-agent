@@ -1,0 +1,784 @@
+expressions
+b.s
+b.n
+b.f
+b.b
+b.b?c
+b.b?string
+b.b?string("yes","no")
+b.b?then("yes","no")
+b.nul
+b.nul!
+b.nul!"x"
+b.nope!"d" + "e"
+(b.nope!"d") + "e"
+b.nope.deep!"d"
+(b.nope.deep)!"d"
+b.nope??
+b.nope???c
+b.nope???string("y","n")
+(b.nope.x)???c
+b.n + 1
+b.n * 1.5
+b.n / 7
+b.n % 7
+b.neg % 4
+b.n + "x"
+"x" + b.n
+"x" + b.b
+b.n?c
+b.f?c
+b.big
+b.big?c
+b.big?string.computer
+b.n?string("0.00")
+b.n?string("#,##0.00")
+b.f?string("000000000000")
+(b.f*100)?string("000000000000")
+b.f?string("0")
+11.5?string("0")
+2.5?string("0")
+b.n?string.currency
+b.n?string.percent
+0.123?string.percent
+0.12345
+1234.5678
+1/3
+2/3
+10/4
+1e3
+-b.neg
++b.n
+!b.b
+!b.s
+b.s == "Jane Doe"
+b.s = "Jane Doe"
+(b.s == "Jane Doe")?c
+(b.n == 1500)?c
+(b.n == "1500")?c
+(b.s gt "A")?c
+(b.n gt 100)?c
+(b.n > 100)?c
+(b.n lte 1500 && b.b)?c
+(b.nope == 1)?c
+b.s?upper_case
+b.s?lower_case
+b.s?cap_first
+b.s?uncap_first
+"jane doe SMITH"?capitalize
+b.s?length
+b.sp?trim + "|"
+b.s?contains("ane")?c
+b.s?starts_with("J")?c
+b.s?ends_with("e")?c
+b.s?index_of("e")
+b.s?last_index_of("e")
+b.s?index_of("zz")
+b.s?replace("a","4")
+b.p?replace("^0","254","r")
+b.p?replace("^(0)(7)","$2-$1-","r")
+b.p?replace("[37]","","rf")
+b.s?replace("JANE","x","i")
+b.s?split(" ")?join("-")
+"a,b,,c,,"?split(",")?join("|")
+"a,b,,c,,"?split(",","r")?join("|")
+b.s?substring(5)
+b.s?substring(0,4)
+b.s?substring(0,40)
+b.s[0]
+b.s[0..3]
+b.s[5..]
+b.s[0..*4]
+b.s[0..*40]
+b.s[0..<4]
+b.s[0..40]
+b.s[3..0]
+b.s?left_pad(12,"0")
+b.s?left_pad(12)
+b.s?right_pad(12,"xy") + "|"
+b.s?left_pad(12,"xyz")
+b.s?left_pad(3)
+b.p?matches("07\\d{8}")?c
+b.p?matches("07")?c
+<#if b.p?matches("^(\\d{4})(\\d+)$")>Y<#else>N</#if>
+b.p?matches("(\\d)(\\d)")?size
+b.p?matches("^(\\d{4})(\\d+)$")?groups[2]
+<#list b.p?matches("\\d\\d") as m>${m}-</#list>
+b.q?json_string
+b.q?js_string
+b.q?html
+b.q?xml
+b.q?xhtml
+b.q?rtf
+b.q?j_string
+b.q?url("UTF-8")
+b.q?url
+"é ✓/x"?url_path("UTF-8")
+"/a"?json_string
+"</a>"?json_string
+"<!--x-->"?json_string
+"<!--x-->"?js_string
+"é ✓"?json_string
+b.s?c
+b.q?c
+"abc"?number
+"12"?number + 1
+"12.50"?number
+"1,500"?number
+" 12 "?number
+"1e3"?number
+""?number
+"true"?boolean?c
+"yes"?boolean?c
+b.n?number
+b.l?size
+b.l[0]
+b.l[9]!"none"
+b.l[9]
+b.l?first
+b.l?last
+[]?first!"none"
+b.l?join(", ")
+b.l?join(", ", "none", ".")
+[]?join(", ", "none", ".")
+b.l?reverse?join(",")
+b.nl?sort?join(",")
+b.nl?min
+b.nl?max
+b.r?sort_by("k")?first.v
+b.l?seq_contains("b")?c
+b.l?seq_contains(1)?c
+b.l?seq_index_of("c")
+b.nl?seq_contains(3)?c
+b.l?filter(x -> x != "b")?join(",")
+b.r?map(x -> x.k)?join(",")
+b.r?map(x -> x.nope)?join(",")
+b.nl?map(x -> x * 2)?join(",")
+b.l?chunk(2)?size
+<#list b.l?chunk(2,"-") as r><#list r as c>${c}</#list>;</#list>
+(b.l + ["d"])?size
+b.o?keys?join(",")
+b.o?values?size
+b.o.x + b.o["y"]
+(b.o + {"z":"3"})?keys?join(",")
+b.o
+b.l
+b.o?size
+b.nope?has_content?c
+b.e?has_content?c
+b.nul?has_content?c
+b.n?has_content?c
+[]?has_content?c
+{}?has_content?c
+b.e!"d"
+b.e?has_content?then(b.e,"d")
+b.nope?default("d")
+b.nope?if_exists
+b.nope?exists?c
+b.n?abs
+b.neg?abs
+b.f?round
+10.4?round
+-10.5?round
+b.f?floor
+b.f?ceiling
+b.f?int
+5?lower_abc
+28?upper_abc
+b.n?is_number?c
+b.s?is_string?c
+b.l?is_sequence?c
+b.o?is_hash?c
+b.b?is_boolean?c
+b.s?no_such
+b.n?upper_case
+b.l?upper_case
+b.d?datetime("dd/MM/yyyy HH:mm:ss")?string("yyyy-MM-dd'T'HH:mm:ss")
+b.d?datetime("dd/MM/yyyy HH:mm:ss")?string("yyyyMMddHHmmss")
+b.d?date("dd/MM/yyyy")?string("MMM d, yy EEE")
+b.d?date("yyyy-MM-dd")
+b.d?datetime("dd/MM/yyyy HH:mm:ss")?iso_utc
+b.d?datetime("dd/MM/yyyy HH:mm:ss")?long?c
+b.d?datetime("dd/MM/yyyy HH:mm:ss")?iso_local
+1766540472000?number_to_datetime?string("yyyy-MM-dd HH:mm:ss.SSS")
+"2026-12-24T10:11:12Z"?datetime.iso?string("dd/MM/yyyy HH:mm")
+"2026-12-24"?date.iso?string("dd/MM/yyyy")
+"20261224"?date("yyyyMMdd")?string("dd-MM-yyyy")
+b.s?truncate(6)
+b.s?word_list?size
+b.s?keep_before(" ")
+b.s?keep_after(" ")
+b.s?keep_after_last("e") + "|"
+b.s?keep_before_last("e")
+b.s?ensure_starts_with("Mr ")
+b.s?ensure_ends_with("e")
+b.s?remove_beginning("Jane ")
+b.s?remove_ending("Doe") + "|"
+"1+2"?eval
+'{"a":[1,2]}'?eval_json.a[1]
+b.n?switch(1500,"x",2,"y","z")
+b.n?switch(1,"x")
+b.b && b.s
+"a${b.s}c"
+'a${b.n}c'
+r"a${b.s}c"
+"\x41\n\"q\" \\"
+"\q"
+.version
+.now?is_datetime?c
+b["s"]
+b.o[b.o.x!"x"]!"gone"
+b.s.x
+b.n.x!"d"
+b.l.x
+b.l["x"]
+(1..3)?join(",")
+(3..1)?join(",")
+(1..<3)?join(",")
+(1..*3)?join(",")
+3?c + 4?c
+1 == 1 == 1
+b.s && 
+b.s b.n
+((b.s)
+====
+template
+{
+  "a": "${b.s}",
+  <#if b.b>
+  "c": "1"
+  <#else>
+  "c": "2"
+  </#if>
+}
+====
+template
+<#-- c --> x
+  <#-- only -->
+y <#assign q=1> z
+<#assign q=1>
+${q}
+  <#assign w=2>  
+end
+====
+template
+<#list b.l as x>
+  ${x}<#if x_has_next>,</#if>
+</#list>
+====
+template
+<#list b.l as x>${x}<#sep>, </#list>.
+====
+template
+<#list b.l as x>${x}<#sep>, </#sep>
+</#list>
+====
+template
+<#list b.l as x>${x?index}${x?counter}${x?is_first?c}${x?is_last?c}${x?has_next?c}${x?item_parity}${x?item_cycle("p","q")}${x_index};</#list>
+====
+template
+<#list b.none as x>${x}<#else>nothing</#list>
+====
+template
+<#list b.l><ul><#items as x><li>${x}</li><#sep>,</#sep></#items></ul><#else>none</#list>
+====
+template
+<#list b.none><ul><#items as x><li>${x}</li></#items></ul><#else>none</#list>
+====
+template
+<#list b.o as k, v>${k}=${v};</#list>
+====
+template
+<#list b.o as k>${k}</#list>
+====
+template
+<#list b.l as x><#if x=="b"><#continue></#if>${x}</#list>
+====
+template
+<#list b.l as x><#if x=="b"><#break></#if>${x}</#list>
+====
+template
+<#list b.r as r>${r.k}:<#list r.s as s>${s}<#else>-</#list>;</#list>
+====
+template
+<#list 1..3 as i>${i}</#list><#list 0..<b.l?size as i>${b.l[i]}</#list>
+====
+template
+<#list b.s as x>${x}</#list>
+====
+template
+<#list b.nope as x>${x}</#list>
+====
+template
+<#list b.nope! as x>${x}</#list>ok
+====
+template
+<#list (b.nope)![] as x>${x}</#list>ok
+====
+template
+<#foreach x in b.l>${x}</#foreach>
+====
+template
+<#switch b.s><#case "x">1<#break><#case "Jane Doe">2<#case "z">3<#break><#default>4</#switch>
+====
+template
+<#switch b.n><#case 1>1<#break><#default>d</#switch>
+====
+template
+<#switch b.n>
+  <#case 1500>
+    match
+    <#break>
+  <#default>
+    d
+</#switch>
+====
+template
+<#switch b.s><#case 1>1</#switch>
+====
+template
+<#if b.n gt 1000 && b.s?has_content>Y<#elseif b.n == 1>N</#if>
+====
+template
+<#if b.n >= 1000>Y</#if>
+====
+template
+<#if (b.n > 1000)>Y</#if>
+====
+template
+<#if b.nope?? && b.nope == 1>Y<#else>N</#if>
+====
+template
+<#if b.s>Y</#if>
+====
+template
+<#if b.nul??>Y<#else>N</#if>
+====
+template
+<#assign x=b.nope>
+====
+template
+<#assign x=1 y=2 z="a">${x}${y}${z}
+====
+template
+<#assign x = 1, y = x + 1>${y}<#assign x++><#assign y += 5>${x}${y}<#assign x *= 3>${x}
+====
+template
+<#assign cap>Hello ${b.s}</#assign>[${cap}]
+====
+template
+<#macro hi name last="X">Hi ${name} ${last}<#nested></#macro><@hi name="A"/>;<@hi "B" "C"/>;<@hi name="D">!</@hi>
+====
+template
+<@later n="1"/><#macro later n>L${n}</#macro>
+====
+template
+<#macro m a>${a}</#macro><@m/>
+====
+template
+<#macro m a>${a}</#macro><@m b="1"/>
+====
+template
+<#macro m a b...>${a}<#list b?keys as k>${k}=${b[k]}</#list></#macro><@m a="1" c="2" d="3"/>
+====
+template
+<#macro rep n><#list 1..n as i><#nested i, i*2></#list></#macro><@rep n=3 ; x, y>${x}-${y} </@rep>
+====
+template
+<#function add a c=5><#return a + c></#function>${add(1)} ${add(1, 2)}
+====
+template
+<#function f a><#if a == 1><#return "one"></#if><#return "other"></#function>${f(1)}${f(2)}
+====
+template
+<#function fact n><#if n lte 1><#return 1></#if><#return n * fact(n - 1)></#function>${fact(5)}
+====
+template
+<#macro m><#local v=1>${v}</#macro><@m/><#if v??>Y<#else>N</#if>
+====
+template
+<#macro m>a<#return>b</#macro><@m/>c
+====
+template
+<#global g=1><#assign g=2>${g}${.globals.g}
+====
+template
+<#attempt>x${b.nope}<#recover>failed</#attempt>
+====
+template
+<#attempt>x${b.s}<#recover>failed</#attempt>
+====
+template
+<#stop "no ${b.s}">
+====
+template
+a<#stop>
+====
+template
+<#setting number_format="0.00">${b.n} ${b.n?c} ${b.n?string}
+====
+template
+<#setting number_format="computer">${b.n} ${b.f}
+====
+template
+<#setting boolean_format="c">${b.b}
+====
+template
+<#setting boolean_format="yes,no">${b.b} ${b.b?c} ${b.b?string}
+====
+template
+<#setting boolean_format="yes">
+====
+template
+<#noparse>${x} <#if></#noparse>
+====
+template
+<#compress>
+  a    b
+
+   c
+</#compress>|
+====
+template
+<#escape x as x?upper_case>${b.s} <#noescape>${b.s}</#noescape></#escape>
+====
+template
+<#escape x as x?html><#escape y as y + "&">${b.s}</#escape></#escape>
+====
+template
+<#ftl output_format="XML">
+<a>${"x<y>'\""}</a>${"<b/>"?no_esc}
+====
+template
+<#ftl output_format="XML" auto_esc=false>
+<a>${"x<y>"}</a>${"<b/>"?esc}
+====
+template
+<#ftl strip_whitespace=false>
+<#assign x=1>
+${x}
+====
+template
+[#ftl]
+[#if b.b]Y[#else]N[/#if] ${b.s}
+====
+template
+[#if b.b]Y[/#if]
+====
+template
+a<#t>  
+  b <#t>
+c<#lt>
+   d<#rt>   
+e
+====
+template
+   x<#nt>
+====
+template
+<#if b.b><#if !b.b>1<#else>2</#if></#if>
+====
+template
+<#elseif>
+====
+template
+<#if b.b>x
+====
+template
+</#if>
+====
+template
+<#iff b.b>x</#iff>
+====
+template
+${b.s
+====
+template
+${}
+====
+template
+<#list b.l as>x</#list>
+====
+template
+${"a" "b"}
+====
+template
+<#assign s = "x${b.n}y">${s}
+====
+template
+#{b.f} #{b.f; m2} #{b.n; m2M3} #{1/3; M2}
+====
+template
+${additionalProperties.k} ${additionalProperties.n + 1} ${additionalProperties.zz!"-"}
+====
+template
+<#assign m = {"a": 1, "b": {"c": "d"}}>${m.a}${m.b.c}${m["b"].c}${(m.zz.c)!"-"}
+====
+template
+<#assign l = [1, "x", [2,3]]>${l[2][1]}${l?size}
+====
+template
+<#assign f = b.r?filter(r -> r.v gt 1)>${f?size}${f[0].k}
+====
+template
+<#assign h = "<#if true>in ${b.s}</#if>"?interpret><@h/>
+====
+template
+<#assign x><#list b.l as i>${i}</#list></#assign>${x?length}
+====
+template
+<#include "x.ftl">
+====
+template
+  <#if b.b>  
+    a
+  </#if>  
+  <#list b.one as z>
+    ${z}
+  </#list>
+z
+====
+template
+<#if b.b>a</#if>
+b
+====
+template
+{"x": <#if b.nope??>"${b.nope}"<#else>null</#if>, "y": ${b.n?c}}
+====
+template
+<#assign v = b.nope!"dflt">${v} <#assign e = b.nope!>${e}|${e?length}|${(e?size)!}
+====
+template
+<#list b.l?sort?reverse as x>${x}</#list>${.vars["b"].s}
+====
+template
+<#macro a><#macro b2>in</#macro><@b2/></#macro><@a/>
+====
+template
+<#t>x
+====
+template
+<@nope/>
+====
+template
+${b.s?upperCase} ${b.l?seqContains("a")?c}
+====
+template
+<#visit b>
+====
+template
+${b.r[0].k}${b.r[0]["k"]}${b["r"][1].v}
+====
+template
+<#if b.l?size == 3 && !(b.none?has_content)>Y</#if>
+====
+template
+<#if (b.nope!"") == "">E</#if><#if (b.nope!"x") != "x">F<#else>G</#if>
+====
+template
+$b.s ${"$"}{x} $5
+====
+template
+<#assign x = 5>${x}<#if x < 6>lt</#if>
+====
+template
+<#if b.n &gt; 5 &amp;&amp; b.b>Y</#if>
+====
+template
+a<#-- <#if> ${x} -->b<!-- ${b.s} -->
+====
+template
+<#assign "my var" = 1>${.vars["my var"]}
+====
+template
+<#assign a\-b = 1>${a\-b}
+====
+template
+${b.s!}${(b.s)!"x"}${b.s!"x"}
+====
+template
+<#macro m x>${x!"d"}</#macro><@m x=b.nope!/><@m x=b.nope/>
+====
+template
+<#assign n = 3><#list 1..n as i><#list 1..i as j>*</#list>
+</#list>
+====
+template
+<#macro a v>"${v}"</#macro>
+  <#macro b2 v>"${v}"</#macro>  
+<@a 1/> x <#macro c>z</#macro>
+y<#function f><#return 1></#function>
+<@b2 2/>
+<@c/>
+====
+template
+<#macro a>
+  <i>
+  </i></#macro>
+|<@a/>|
+====
+template
+  <@nested/>
+====
+template
+<#macro w><#nested></#macro>
+  <@w>
+    in
+  </@w>
+end
+====
+template
+<#macro w>
+  [<#nested>]
+</#macro>
+<@w>x</@w>
+<@w/>
+====
+input json-free xml
+<?xml version="1.0"?><root a="1"><code>00</code><Amount cur="TZS">1500</Amount><empty/><items><item id="1"><n>A</n></item><item id="2"><n>B</n></item></items><mix>x<b>y</b>z</mix><one><item><n>C</n></item></one><sp> t </sp></root>
+====
+head
+<#assign r = xml['child::node()']>
+====
+xml
+r.code
+r.Amount
+r.Amount.@cur
+r.Amount["@cur"]
+r.@a
+r.nope
+r.nope!"d"
+r.nope[0]!"d"
+(r.nope[0])!"d"
+r.nope??
+r.nope?has_content
+(r.nope)?has_content
+r.code?has_content
+r.empty?has_content
+r.empty
+r.empty!"d"
+r.nope?size
+r.items.item?size
+r.items.item[0].n
+r.items.item[1].@id
+r.items.item[5]!"none"
+r.items.item.n
+r.items.item.n?size
+r.items.item.n[1]
+r.items.item?first.n
+r.code?number + 1
+r.code == "00"
+r.code != "00"
+r.code == 0
+r.Amount?number gt 1000
+r.Amount?number?c
+r.Amount?string
+r.Amount?c
+r.code?length
+r.code?upper_case
+r.code + "x"
+r.mix
+r.sp?trim
+r.sp
+r?node_name
+r?children?size
+r?parent?node_name
+r.code?parent?node_name
+r.items.*?size
+r["code"]
+r["items/item"]?size
+r["items/item[@id='2']/n"]
+r["//n"]?size
+r["count(//n)"]
+r["string(code)"]
+r["*[local-name()='code']"]
+r["./*[local-name()='items']/*[local-name()='item'][2]/n"]
+r.code?is_string
+r.code?is_node
+r.nope?is_string
+r.code[0]
+r.code[0]!"d"
+r.items?has_content
+r.items!"d"
+r.code?matches("0+")
+r.code?replace("0","1")
+r.nope.deep!"d"
+(r.nope.deep)!"d"
+r.nope.deep?has_content
+r?keys
+r.@@text
+r.@@
+r.code.@@text
+r.code?then("a","b")
+r.code?boolean
+xml.root.code
+xml.code!"d"
+xml?has_content
+xml??
+r.code?json_string
+r.items.item?join(",")
+r.items.item.n?join(",")
+r.one.item?size
+r.Amount.@cur?has_content
+r.Amount.@no!"-"
+r.Amount.@no?has_content
+r.code?number?string("0.00")
+r.code?switch("00","ok","bad")
+(r.code!"") == "00"
+(r.nope!"") == ""
+r.nope == ""
+r.nope[0]??
+r.items.item?sort_by("n")?first.n
+r.items.item?map(i -> i.n)?join("-")
+r.items.item?filter(i -> i.n == "B")?size
+r.items.item?reverse?first.n
+r.items.item[0].n?next_sibling!"x"
+r.items.item[0]?next_sibling.n
+r.code?node_type
+r.code?ancestors?size
+r?root?node_name
+====
+input soap
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"><soapenv:Header/><soapenv:Body><ns2:payResponse xmlns:ns2="urn:p"><ns2:status>OK</ns2:status><ref>R1</ref></ns2:payResponse></soapenv:Body></soapenv:Envelope>
+====
+head
+<#assign r = xml['child::node()']>
+====
+xml
+r["soapenv:Body"]
+r.Body
+r["*[local-name()='Body']"]?size
+r["*[local-name()='Body']/*/*[local-name()='status']"]
+r["//*[local-name()='status']"]
+r["//ref"]
+r["//ref"]!"d"
+r["//*[local-name()='nope']"]!"d"
+r["//*[local-name()='nope']"][0]!"d"
+r["//*[local-name()='status']"]?has_content
+r["//*[local-name()='nope']"]?has_content
+r["//ns2:status"]!"x"
+r?node_name
+r?node_namespace
+r?children?size
+r?children[1]?children[0]?children[0]
+r["*[local-name()='Body']"].ref!"-"
+r.**.ref
+xml["//*[local-name()='ref']"]
+xml["//ref"]
+xml["string(//ref)"]
+====
+head
+<#ftl ns_prefixes={"soapenv":"http://schemas.xmlsoap.org/soap/envelope/","x":"urn:p"}>
+====
+xml
+xml["soapenv:Envelope"]["soapenv:Body"]["ns2:payResponse"]["ns2:status"]
+xml["soapenv:Envelope/soapenv:Body/x:payResponse/ref"]
+xml["//soapenv:Body/x:payResponse/x:status"]
+xml["//x:status"]!"n"
+xml["//x:nope"]!"n"
+xml["soapenv:Envelope"]["soapenv:Body"]["x:payResponse"].ref
+xml["soapenv:Envelope"]["soapenv:Body"]["x:payResponse"].nope!"n"
+xml["soapenv:Envelope"]["soapenv:Body"]["x:payResponse"]["x:status"]?has_content
+xml["//ref/text()"]
+xml["//x:status"]?size
+xml["boolean(//ref)"]

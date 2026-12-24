@@ -294,7 +294,8 @@ def learn_country(opco, db, again, progress):
         if not again and meta.get('fingerprint') == mark and 'found' in meta:
             return meta
         missed = False
-        sides, why = read_record(row, lambda *side: run(live_templates.by_running, *side), lambda *side: run(live_templates.by_running, *side, must=False))
+        # Our own FreeMarker first: it needs no call, and it says where every value comes from.
+        sides, why = read_record(row, lambda *side: live_templates.by_following(*side) or run(live_templates.by_running, *side), lambda *side: live_templates.by_following(*side) or run(live_templates.by_running, *side, must=False))
         meta = {'country': opco, 'tenant': tenant, 'flow': flow, 'family': family_of(flow, opco), 'why': why, 'fingerprint': mark,
                 'partner': _partner(row), 'found': worth_a_look(row, lambda *side: run(*side, must=False))}
         if missed or why.startswith(ODD):

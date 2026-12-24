@@ -23,10 +23,12 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.core import activity
 from app.core.observability import place, traced
+from app.freemarker.explain import Story
 from app.knowledge.db_models import KnowledgeItemModel as Item
 from app.services import template_check, template_review
 from app.transformations import contracts, conversions, field_model
 from app.transformations.payload_generator import generate_payload, referenced
+from app.transformations.template_corrections import correct_bare_references
 from app.transformations.template_outline import outline
 from app.transformations.template_reader import read_template
 from app.transformations.workbench import leaves, normalize, path_name
@@ -117,6 +119,37 @@ def _input(direction, template, source_format, sample, headers, properties):
             given = {name: (name, '') for name in names[:MAX_FIELDS] if source_format != 'XML' and _is_name(name.split('.'))}
     given |= values_of({k: v for k, v in more.items() if v}, 'JSON')
     return source_format, {name: value for name, (_, value) in given.items()}, saved
+
+
+def by_following(direction, template, source_format, target_format, sample='', headers=None, properties=None):
+    """The same as example(), for a template that cannot be read: our own FreeMarker runs it, and says for every value where it comes from. None when that shows nothing."""
+    source_format, given, saved = _input(direction, template, source_format, sample, headers, properties)
+    if not given:
+        return None
+    source, more = sample, (headers or {}, properties or {})
+    if not saved:
+        try:
+            made = generate_payload(template, source_format, direction)['input_payload']
+            source, more = (made['inputRequest'], (headers or made['inputHeaders'], properties or made['additionalProperties'])) if direction == 'REQUEST' else (made, more)
+        except (ValueError, KeyError, TypeError):
+            return None
+    try:
+        story = Story(correct_bare_references(template)[0], source if isinstance(source, str) else json.dumps(source), direction, source_format, target_format, *more)
+        if story.mistake or not story.result.fine or not story.fields:
+            return None
+        fields = {}
+        for target in list(story.fields)[:MAX_FIELDS]:
+            known = {_in_sample(story.name(path), given, source_format) for piece, _ in story.writers(target) for path in piece.o}
+            shape = re.sub(r'\.\d+(?=\.|$)', '.0', target)
+            if len(known) == 1 and None not in known:
+                fields.setdefault(shape, known.pop())
+    except (ValueError, RecursionError, etree.XMLSyntaxError):
+        return None
+    if all(target == source for target, source in fields.items()) and len(fields) == len(story.fields) == len(given):
+        return None  # Everything comes out as it went in.
+    fmt = 'XML' if story.result.output.lstrip()[:1] == '<' else 'JSON' if story.result.output.lstrip()[:1] in ('{', '[') else target_format
+    return {'direction': direction, 'source_format': source_format, 'target_format': fmt, 'fields': fields, 'sources': sorted(given)[:MAX_FIELDS],
+            'shape': sorted(set(names_of(story.result.output, fmt).values()))[:MAX_FIELDS] if saved or source_format != 'XML' else [], 'how': {'traced': len(fields)}} if fields else None
 
 
 def by_running(direction, template, source_format, target_format, sample='', headers=None, properties=None):

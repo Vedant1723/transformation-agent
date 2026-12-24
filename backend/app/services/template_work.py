@@ -18,7 +18,7 @@ from app.knowledge.models import KnowledgeType
 from app.knowledge.postgres_repository import PostgresKnowledgeRepository
 from app.knowledge.service import KnowledgeService
 from app.schemas.transformations import TransformationChatRequest
-from app.services import live_index, live_templates, naming, presets, samples, template_review, transformations
+from app.services import live_index, live_templates, naming, presets, samples, template_questions, template_review, transformations
 from app.transformations import condition_ideas, contracts, conversions, http_status, matching, roles, template_words
 from app.transformations.meaning import kind_of, words
 from app.transformations.template_corrections import correct_bare_references
@@ -109,6 +109,7 @@ def view(part, said=(), opco=''):
             problem = 'This template writes plain text. Change it in the code.'
             test.update(status='passed', error='')
     rows = _all_of(rows, written)
+    story = template_questions.told(part, rows, test)
     bag, pool = None, None
     for row in rows:
         name = row['target_field']
@@ -147,7 +148,7 @@ def view(part, said=(), opco=''):
     sources = [{'name': name, 'value': _short(value), 'used': used.get(name, 0)} for name, value in given.items() if not re.search(r'\.[1-9]\d*(\.|$)', name) and name != http_status.name()]
     if part.direction == 'RESPONSE' and rows:
         sources.append({'name': http_status.name(), 'value': str(part.properties.get(http_status.key(), 200)), 'used': used.get(http_status.name(), 0), 'http': True})
-    return {**part.model_dump(exclude={'notes'}), 'template': template, 'rows': rows, 'checks': checks, 'lists': lists, 'sources': sources, 'test': test, 'unreadable': problem, 'completed': len(completed), 'said': list(said), 'ideas': condition_ideas.ideas(part.direction, rows, given, part.notes, checks) if rows else [], 'not_sent': absent,
+    return {**part.model_dump(exclude={'notes'}), 'template': template, 'rows': rows, 'checks': checks, 'lists': lists, 'sources': sources, 'test': test, 'wrong': story, 'unreadable': problem, 'completed': len(completed), 'said': list(said), 'ideas': condition_ideas.ideas(part.direction, rows, given, part.notes, checks) if rows else [], 'not_sent': absent,
             'to_check': sum(bool(row.get('check')) for row in rows), 'notes': {name: note for name, note in part.notes.items() if name in sent}}
 
 
@@ -244,6 +245,10 @@ def _with_ideas(part):
 def change(request, db=None):
     """Apply changes and show the result. A question comes back when a sentence can mean several fields."""
     part, asked = request.part, list(request.changes)
+    if request.text.strip() and not asked and template_questions.is_question(request.text):
+        return _answered(part, request.text)
+    if asked and all(item.get('code') for item in asked):
+        return _in_the_code(part, [edit for item in asked for edit in item['code']])
     given = _given(part)
     if not given and part.template.strip():
         part, _ = run(part)  # The fields to choose from come from a sample, so make one first.
@@ -292,6 +297,38 @@ def change(request, db=None):
         # Another part of the template counts on it, a comma of its own for example. Nothing is changed then.
         raise HTTPException(422, f"This would break the template: {result['test']['error'].splitlines()[0].rstrip('.:')}. Change it in the code.")
     activity.step('template.changed', '; '.join(editor.said)[:500] or 'Nothing changed')
+    return result
+
+
+def _answered(part, question):
+    """What the template does, for a question about it. Nothing is changed."""
+    if not part.source.strip():
+        part, _ = run(part)
+    try:
+        found = template_questions.answer(part, question)
+    except template_words.Question as exc:
+        return {'question': {'text': exc.text, 'options': exc.options, 'sentence': exc.sentence}}
+    if not found:
+        raise HTTPException(422, 'I did not understand that. You can ask for example: ' + '; '.join(template_questions.EXAMPLES) + '.')
+    activity.step('template.asked', f"Answered a question about the template: {found['title'][:200]}")
+    return {'answer': found}
+
+
+def _in_the_code(part, edits):
+    """A small change in the code itself, such as ?json_string behind a value. It also works where the table cannot be read."""
+    template, _ = correct_bare_references(part.template)
+    try:
+        for edit in sorted(edits, key=lambda one: -int(one['start'])):
+            start, end = int(edit['start']), int(edit['end'])
+            if template[start:end] != edit['before']:
+                raise HTTPException(409, 'The template was changed since. Ask again.')
+            template = template[:start] + str(edit['after']) + template[end:]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(422, 'This change is not complete.') from exc
+    result = view(part.model_copy(update={'template': template}), [f"Changed {len(edits)} {'place' if len(edits) == 1 else 'places'} in the code"])
+    if result['test']['status'] == 'failed' and run(part)[1]['status'] == 'passed':
+        raise HTTPException(422, f"This would break the template: {result['test']['error'].splitlines()[0].rstrip('.:')}.")
+    activity.step('template.changed', result['said'][0])
     return result
 
 
