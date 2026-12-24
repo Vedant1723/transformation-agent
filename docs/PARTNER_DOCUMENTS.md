@@ -34,6 +34,27 @@ document about 2,500 pages; of a sheet 20,000 rows; and at most 400 APIs. When s
 Reading is done by fixed rules inside this service. The file is not kept and is not sent anywhere. Only damage that documents commonly
 cause is repaired (wrapped lines, curly quotes, comments, extra commas, `...` placeholders), and every repair is listed in `warnings`.
 
+### Which type the messages have
+
+Ours are JSON. Those of the partner are JSON, XML or ISO 8583, and the page shows the type of every API.
+
+| What the document has | How the type is found |
+|---|---|
+| A sample | From the sample. ISO 8583 is read as `3=000000`, `DE3: 000000`, `[003] 000000`, `<isomsg>`, JSON with a key for each field, and as it is sent (type, bitmap, values). JSON with numbered fields that goes to an HTTP address stays JSON. |
+| Only field tables | From what is said about this API (`Content-Type`, "the request is XML", `.asmx`, `?wsdl`), then from its other side, the other samples and the introduction. The sample is built in that type. When nothing says it, it is JSON, and a warning says so. |
+
+`....`, `…`, `. . .`, `etc` and `{....}` stand for what is not shown. In a list or between fields they are left out. As a value, a digital signature for
+example, the field stays and is empty. What a sample leaves out like this is added from the field table of that side, and listed in `warnings`.
+XML tags that are not closed are closed where it is clear how.
+
+### cURL
+
+`document_curl.py` reads cURL commands in documents and in pasted text: from Postman, a browser, Windows, PowerShell or a terminal, with `-d`, `--data-raw`,
+`--data-urlencode`, `--form`, `--json`, `-G` or a heredoc, and with quotes and dashes that Word made pretty. Each address is an API of its own, named by its heading
+or its address. What stands below a command is the answer. Several commands pasted at once are read like a document. Which of our APIs one is filled from is found
+the way it is for every other API: by what is said about it, its name, its fields and its address.
+
+
 A proxy in front of the service may refuse large requests with a 413 (ingress-nginx: over 1 MB). Documents can therefore also arrive in
 parts; see [Large documents](#large-documents).
 

@@ -16,6 +16,7 @@ from collections import Counter
 
 from lxml import etree
 
+from app.transformations import document_curl
 from app.transformations.languages import english
 from app.transformations.workbench import leaves, normalize
 
@@ -401,6 +402,7 @@ def by_address(method, url):
     """(purpose or None, points) from the last words of an address and its method. An address alone never decides."""
     path = re.sub(r'(?i)^(?:(?:https?://|\{\{?[^}]*\}?\}|<[^>]*>|\[[^\]]*\])[^/]*|[\w-]+(?:\.[\w-]+)+(?::\d+)?(?=/|$))', '', str(url or '').split('?')[0])
     parts = [p for p in path.split('/') if p and not re.fullmatch(r'(?i)v\d+(?:[._]\d+)*|api|rest|ws|services?|page|paged|paginated|all', p)]
+    parts = [p if at == 0 or not document_curl.is_id(p) else '{id}' for at, p in enumerate(parts)]  # An example has a value there.
     if not parts:
         return None, 0
     named = [p for p in parts if not re.match(r'[{:<\[]', p)]
@@ -548,6 +550,10 @@ def allowed(found, item):
     return found
 
 
+# An address where a caller signs in. The token of a prepaid meter is none.
+_LOGIN = re.compile(r'(?i)^(?!.*(?:meter|vend|electric|prepaid|purchase|card)).*/(?:(?:access|auth|generate|get|create)?[-_]?token|login|log-in|sign-?in|oauth2?|auth(?:enticate|entication|orize)?)/?$')
+
+
 def without_words(item, learned=None):
     """When the document says nothing about an API: (purpose or None, is it sure, why, the telling words) from its name, fields and address.
 
@@ -561,6 +567,10 @@ def without_words(item, learned=None):
         if len(kinds) == 1 and certain and opens:
             name = next(iter(kinds)), 3
     votes, said = Counter(), {}
+    if _LOGIN.search(str(item.get('url') or '').split('?')[0]) and by_fields(item.get('request'), None)[0] != PAY:
+        return OTHER, True, ['address'], []  # It only opens the door, whatever the address calls the house.
+    if str(item.get('method') or '').upper() == 'GET' and fields[0] == PAY and by_fields(item.get('request'), None)[0] != PAY:
+        fields = (TXN_STATUS, 1, fields[2])  # The amount is in the answer only, so it tells about a payment that was made.
     if str(item.get('method') or '').upper() == 'GET' and name[0] in (PAY, CREATE) and fields[0] != PAY:
         # What is only read is not paid: GET /payments/{id} asks about a payment.
         words = name_words(item.get('name'))

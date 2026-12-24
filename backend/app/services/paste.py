@@ -1,12 +1,14 @@
 """What a pasted text is: a template, a Sculpt record, a cURL command, samples of a partner, a whole API description, or just words."""
 import json
 import re
-import shlex
 from urllib.parse import urlsplit
 
 from lxml import etree
 
-from app.transformations import contracts, matching
+from app.transformations import contracts, document_curl, document_iso, matching
+from app.transformations.document_dots import closed_quotes
+from app.transformations.document_parser import carried_by
+from app.transformations.document_payloads import QUOTES, find_payloads
 from app.transformations.meaning import words
 from app.transformations.workbench import leaves, normalize
 
@@ -18,8 +20,12 @@ FAILED_WORDS = re.compile(r'(?i)\b(?:fail\w*|error|declined|rejected|unsuccessfu
 
 def recognise(text):
     text = text.replace('\r\n', '\n').strip().lstrip('\ufeff')
-    if re.match(r'(?i)^(?:\$\s*)?curl\s', text):
-        return curl(text)
+    if 'curl' in text.lower():
+        commands = document_curl.find(text)
+        if len(commands) == 1 and commands[0].start < 600 and len(samples_in(text[commands[0].end:])) <= 3:
+            return curl(commands[0], text)
+        if commands:
+            return {'kind': 'document', 'text': text, 'name': 'curl.txt'}  # Several APIs, each with its own request.
     record = _json(text)
     if isinstance(record, dict) and (record.get('requestTemplate') or record.get('responseTemplate')):
         return {'kind': 'record', 'record': record}
@@ -29,8 +35,9 @@ def recognise(text):
         return template(text)
     if isinstance(record, dict) and (record.get('openapi') or record.get('swagger') or 'item' in record and 'info' in record):
         return {'kind': 'document', 'text': text, 'name': 'api.json'}
-    if isinstance(record, (dict, list)) or _xml(text) or _lines(text):
-        found = sort([('', text)])
+    whole = readable(text)
+    if isinstance(record, (dict, list)) or _xml(whole) or _lines(whole):
+        found = sort([('', whole)])
         return {'kind': 'samples' if len(found) > ('ours' in found) else 'ours', **found}
     blocks = samples_in(text)
     if len(blocks) == 1 and len(text) - len(blocks[0][1]) < 400 or 1 < len(blocks) <= 3 and _one_api(blocks):
@@ -78,35 +85,49 @@ def template(text):
 
 
 def samples_in(text):
-    """[(the words before it, sample)] of every JSON and XML block in a text."""
-    from app.transformations.document_parser import balanced
-    found, at = [], 0
-    for match in re.finditer(r'[{<]', text):
-        if match.start() < at:
+    """[(the words before it, sample)] of every JSON, XML and ISO block in a text."""
+    text, found, at = closed_quotes(text.translate(QUOTES)), [], 0
+    for start, fmt, payload, repairs, problem, end in find_payloads(text, ends=True):
+        if payload is None or isinstance(payload, list) or end - start <= 8:
             continue
-        if match[0] == '{':
-            end = balanced(text, match.start())
-            end = end if isinstance(end, int) else match.start() + len(end) if isinstance(end, str) else None
-            block = text[match.start():end] if end else ''
-            good = len(block) > 8 and isinstance(_json(block), dict)
-        else:
-            tag = re.match(r'<\?xml|<([A-Za-z_][\w.\-]*(?::[\w.\-]+)?)[\s>/]', text[match.start():])
-            if not tag:
-                continue
-            root = tag[1] or (re.search(r'<([A-Za-z_][\w.\-:]*)', text[match.start() + 2:]) or ['', ''])[1]
-            end = text.find(f'</{root}>', match.start()) if root else -1
-            block = text[match.start():end + len(root) + 3] if end > 0 else ''
-            good = bool(block) and _xml(block.strip())
-        if good:
-            found.append((text[at:match.start()].strip()[-200:], block.strip()))
-            at = match.start() + len(block)
+        found.append((text[at:start].strip()[-200:], _written(fmt, payload, repairs, text[start:end].strip())))
+        at = end
         if len(found) > 40:
             break
     return found
 
 
+def _written(fmt, payload, repairs, said):
+    """A sample the way templates are tested with it: as it was given when nothing is wrong with it."""
+    if fmt == 'ISO':
+        return '\n'.join(f'{name}={value}' for name, value in payload.items())
+    if fmt == 'XML':
+        return payload if repairs else said
+    message = document_iso.spoken(payload)
+    if message:
+        return _written('ISO', message, [], '')
+    return json.dumps(payload, ensure_ascii=False, indent=2) if repairs else said
+
+
+def readable(text):
+    """A pasted sample as clean JSON, XML or field=value lines, whichever of them it is: without "....", with the tags and braces that are missing.
+
+    It stays as it is when it is none, or more than one."""
+    text = text.replace('\r\n', '\n')
+    plain = closed_quotes(text.translate(QUOTES)).strip()
+    if len(plain) > 300_000 or re.match(r'\[', plain) and _json(plain) is not None:
+        return text
+    found = [one for one in find_payloads(plain, ends=True) if one[2] is not None]
+    if len(found) != 1 or found[0][5] - found[0][0] < .8 * len(plain):
+        return text
+    start, fmt, payload, repairs, _, end = found[0]
+    return _written(fmt, payload, repairs, plain[start:end].strip())
+
+
 def reply(text):
     """Is this what a partner answers? It says how it went."""
+    if _lines(text):
+        return document_iso.answers(dict(line.strip().split('=', 1) for line in text.splitlines() if line.strip()))
     fields = {}
     value = _json(text)
     try:
@@ -119,12 +140,15 @@ def reply(text):
         return True
     if re.search(r'(?i)<(?:\w+:)?\w*request\b', text[:600]):
         return False
-    says = any(matching.speaks_of_outcome(path) and v not in ('', None) for path, v in fields.values())
+    # The code of an item in a list says nothing about how the call went.
+    says = any(matching.speaks_of_outcome(path) and v not in ('', None) and not any(isinstance(p, int) for p in path) for path, v in fields.values())
     return says and not {'amount', 'currency'} <= names or matching.indicator(fields) is not None and not {'phone', 'amount'} <= names
 
 
 def failed(text):
     from app.transformations.document_parser import looks_failed
+    if _lines(text):
+        return document_iso.failed(dict(line.strip().split('=', 1) for line in text.splitlines() if line.strip()))
     value = _json(text)
     if looks_failed(value if value is not None else text, 'JSON' if value is not None else 'XML'):
         return True
@@ -189,54 +213,21 @@ def _title(text, blocks):
     return name
 
 
-def _command(text):
-    """(a cURL command, what stands below it). It ends with its line, unless that goes on: in quotes, after a backslash, or with another option on the next line."""
-    quote, i = '', 0
-    while i < len(text):
-        char = text[i]
-        if quote:
-            i += 1 if char == '\\' and quote == '"' else 0
-            quote = '' if char == quote else quote
-        elif char in '\'"':
-            quote = char
-        elif char == '\\':
-            i += 1
-        elif char == '\n' and not re.search(r'[\\^`][ \t]*$', text[:i]) and not re.match(r'\s*-{1,2}[A-Za-z]', text[i:]):
-            return text[:i], text[i:].strip()
-        i += 1
-    return text, ''
-
-
-def curl(text):
+def curl(command, text):
     """The address, headers and body of a cURL command, and the reply when it stands below. Values of secret headers are left out."""
-    if re.search(r'(?:-d|--data[\w-]*|-H|--header)\s+[‘“]', text):
-        text = text.translate(str.maketrans('‘’“”', '\'\'""'))  # Copied from a document that made its quotes pretty.
-    text, below = _command(text.lstrip('$ ').strip())
-    line = re.sub(r'\\\s*\n|\^\s*\n|`\s*\n|\n(?=\s*-)', ' ', text)
-    try:
-        parts = shlex.split(line)
-    except ValueError:
-        parts = line.split()
-    found, i = {'kind': 'curl', 'request': '', 'response': '', 'failure': '', 'url': '', 'method': '', 'headers': {}, 'name': ''}, 1
-    while i < len(parts):
-        part, value = parts[i], parts[i + 1] if i + 1 < len(parts) else ''
-        if part in ('-X', '--request'):
-            found['method'], i = value.upper(), i + 1
-        elif part in ('-H', '--header'):
-            name, _, said = value.partition(':')
-            if name.strip().lower() not in ('content-length', 'host', 'user-agent', 'accept-encoding'):
-                found['headers'][name.strip()] = '' if matching.SECRETS.search(name.strip()) or name.strip().lower() in ('authorization', 'cookie', 'x-api-key', 'apikey') else said.strip()
-            i += 1
-        elif part in ('-d', '--data', '--data-raw', '--data-binary', '--data-ascii', '--data-urlencode', '--json'):
-            found['request'], i = (found['request'] + '&' if found['request'] else '') + value, i + 1
-        elif part in ('-u', '--user', '-b', '--cookie', '-o', '--output', '--connect-timeout', '-m', '--max-time', '--cert', '--key', '-A', '--user-agent'):
-            i += 1
-        elif not part.startswith('-') and not found['url']:
-            found['url'] = part
-        i += 1
-    found['method'] = found['method'] or ('POST' if found['request'] else 'GET')
-    found['name'] = ' '.join(p for p in re.split(r'[/_\-.]', urlsplit(found['url']).path) if p and not re.fullmatch(r'v?\d+|api|rest|service|services', p, re.I))[:60]
+    hidden = lambda name: matching.SECRETS.search(name) or name.lower() in ('authorization', 'cookie', 'x-api-key', 'apikey')
+    path = urlsplit(re.sub(r'^(?:\{\{?[^}]*\}\}?|\$\{?\w+\}?|<[^>]*>)', '', command.url)).path
+    found = {'kind': 'curl', 'request': '', 'response': '', 'failure': '', 'url': command.url, 'method': command.method,
+             'headers': {name: '' if hidden(name) else value for name, value in command.headers if name.lower() not in ('content-length', 'host', 'user-agent', 'accept-encoding')},
+             'name': ' '.join(p for p in re.split(r'[/_\-.]', path) if p and not re.fullmatch(r'v?\d+|api|rest|service|services', p, re.I))[:60]}
+    # What a GET sends stands in its address.
+    fields = command.fields or (not command.body and (carried_by(command.url) or document_curl.written_id(command.url))) or None
+    found['request'] = json.dumps(fields, ensure_ascii=False, indent=2) if fields else readable(command.body) if command.body else ''
+    below = text[command.end:].strip()
     if below:
         replies = [(before if RESPONSE_WORDS.search(before) else 'response', sample) for before, sample in samples_in(below)[:3]]
         found.update({k: v for k, v in sort(replies).items() if k in ('response', 'failure')})
+    title = _title(text[:command.start] + '\0', [('', '\0')])
+    if title:
+        found['title'] = re.sub(r'(?i)\s*\b(?:request|sample|example|curl)\b\s*$', '', title).strip() or title
     return found

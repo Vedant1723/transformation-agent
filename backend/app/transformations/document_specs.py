@@ -201,7 +201,7 @@ def message_name(payload):
 def name_from_address(url):
     """Words for an API that has no name: /api/v2/bills/enquiry is "Bills enquiry"."""
     path = re.sub(r'(?i)^(?:https?://[^/]+|\{\{?[^}]*\}?\}|<[^>]*>|\[[^\]]*\]|[\w-]+(?:\.[\w-]+)+(?::\d+)?(?=/|$))', '', str(url or '').split('?')[0])
-    parts = [p for p in path.split('/') if p and not re.match(r'[{:<\[$]', p) and not re.fullmatch(r'(?i)v\d+(?:[._]\d+)*|api|rest|ws|services?|index|[\d-]+|[0-9a-f]{8}-[0-9a-f-]{20,}|(?=\w*\d)[0-9a-f]{12,}|[a-z]{0,6}[-_]?\d{4,}[\w-]*', p)]
+    parts = [p for p in path.split('/') if p and not re.match(r'[{:<\[$]', p) and not re.fullmatch(r'(?i)v\d+(?:[._]\d+)*|api|rest|ws|services?|index|[\d-]+|[0-9a-f]{8}-[0-9a-f-]{20,}|(?=\w*\d)[0-9a-f]{12,}|[a-z]{0,6}[-_]?\d{4,}[\w-]*|[A-Z]{1,4}[-_]?\d{1,3}', p)]
     words = ' '.join(spoken(re.sub(r'\.\w{2,5}$', '', p)) for p in parts[-2:])
     return (words[:1].upper() + words[1:])[:90]
 

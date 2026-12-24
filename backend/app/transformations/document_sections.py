@@ -6,7 +6,8 @@ Nothing is made up: what cannot be placed is left out.
 """
 import re
 
-from app.transformations import document_codes, document_formats, document_iso
+from app.transformations import document_codes, document_curl, document_formats, document_iso
+from app.transformations.document_dots import LABEL
 from app.transformations.document_payloads import QUOTES, canonical, find_payloads, looks_failed, looks_like_response, names_of, new_operation, pairs_of
 from app.transformations.languages import english
 
@@ -154,6 +155,15 @@ def route(url):
 def place_query(url):
     """What stands behind the question mark: "?action=topup" and "?action=status" are two APIs at one address."""
     return re.sub(r'=[^&]*\d[^&]*', '=', str(url or '').partition('?')[2]).lower()
+
+
+_CHOOSES = re.compile(r'(?i)[?&](action|method|op|operation|cmd|command|service|func|function|request|mode|type|api)=([A-Za-z][^&]*)')
+
+
+def one_api(one, other):
+    """Whether two commands call the same API: ?page=2 and ?sort=name are the same list, ?action=topup and ?action=status are two."""
+    chosen = [{name.lower(): value.lower() for name, value in _CHOOSES.findall(url)} for url in (one, other)]
+    return route(one) == route(other) and all(chosen[0].get(name) == chosen[1].get(name) for name in {*chosen[0], *chosen[1]})
 
 
 def same_address(one, other):
@@ -613,6 +623,8 @@ class Sections:
             if role != 'response':
                 role, failed = ('response', False) if by_order else ('request', False)
         record = {'format': fmt, 'payload': payload, 'page': page}
+        if LABEL in repairs:
+            record['dotted'] = True
         side = role
         if role == 'response':
             looks_bad = looks_failed(payload, fmt)
@@ -682,6 +694,40 @@ class Sections:
         if self.wire == 'curl':
             self.end_wire(page)
         return False
+
+    def command(self, command, page):
+        """A cURL command: the address, the headers and the body of a request."""
+        from app.transformations.document_specs import name_from_address
+        self.end_wire(page)
+        link, item = clean_address(command.url), self.current
+        if item is not None and link and item['url'] and (item.get('called') or item['rank'] == 3 and (item['request'] or item['response'])) \
+                and (not (one_api(item['url'], link) or same_address(item['url'], link) and '?' not in item['url'] + link) or item['method'] != command.method and item.get('called')):
+            # Another address, or another method for it, is another API, although no heading says so.
+            known = next((one for one in self.operations if one['url'] and one['method'] == command.method and one_api(one['url'], link)), None)
+            if known:
+                self.current = known
+                self.forget()
+            else:
+                if item['base'] == self.document and item.get('called'):
+                    item['name'] = name_from_address(item['url']) or item['name']  # The title of the document is about all of them.
+                self.start(re.sub(r'^[#\s]+', '', self.pending) or name_from_address(link) or f'{command.method} {link}'[:90], page, level=item['level'], number=item['number'])
+        self.address(command.method, command.url, page, 3)
+        item = self.open(page)
+        item['called'] = True
+        if command.method and item['url'] and same_address(item['url'], clean_address(command.url)) and not (item['request'] or item['response']):
+            item['method'] = command.method  # A command cannot be wrong about it.
+        for name, value in command.headers:
+            self.header(name, value)
+        self.role, self.failed, self.label, self.used = 'request', False, True, False
+        found = next((one for one in find_payloads(command.body) if one[2] is not None), None) if command.body else None
+        if found:
+            self.sample(found[1], found[2], found[3], page)
+        elif command.fields:
+            self.sample('JSON', dict(command.fields), ['read key=value pairs as fields'], page)
+        elif command.body and re.match(r'\s*[{\[<]', command.body):
+            self.problems.append((f'Page {page}: ' if page else '') + 'The body of a cURL command could not be read. Check it for missing quotes, commas or tags.')
+        # What stands below a command is what the partner answers.
+        self.role, self.failed, self.label, self.used = 'response', False, False, False
 
     def end_wire(self, page=None):
         if self.wire == 'curl':
@@ -769,7 +815,7 @@ class Sections:
             pieces.append(line)
             total += len(line)
             last = line.rfind('<')
-            tag = last > line.rfind('>') and bool(re.match(r'<[/?A-Za-z]', line[last:last + 2])) and len(line) - last < 400 or tag and '>' not in line and len(line) < 400
+            tag = last > line.rfind('>') and line[max(last - 1, 0):last] != '<' and bool(re.match(r'<[/?A-Za-z]', line[last:last + 2])) and len(line) - last < 400 or tag and '>' not in line and len(line) < 400
         text = ''.join(pieces)
         at = 0
         def page_of(position):
@@ -810,12 +856,30 @@ class Sections:
                     self.keep(bare)
                 position += len(line)
             listed()
+        def commands():
+            """The samples of the text. A cURL command is one thing: it says what its body is for."""
+            begin = 0
+            for command in document_curl.find(text):
+                for position, *rest, end in find_payloads(text[begin:command.start], ends=True):
+                    yield begin + position, *rest, begin + end
+                yield command.start, 'cURL', command, [], '', command.end
+                begin = command.end
+            for position, *rest, end in find_payloads(text[begin:], ends=True):
+                yield begin + position, *rest, begin + end
         before = 0
-        for position, fmt, payload, repairs, problem, end in find_payloads(text, ends=True):
+        for position, fmt, payload, repairs, problem, end in commands():
             between(before, position)
             page = page_of(position)
+            if fmt == 'cURL':
+                self.command(payload, page)
+                self.keep(text[position:end])
+                before = end
+                continue
             if problem:
                 self.problems.append((f'Page {page}: ' if page else '') + problem)
+                if self.current is not None:
+                    # It cannot be read, but it shows which type it is.
+                    self.current.setdefault('unread', {}).setdefault(self.role or ('response' if self.current['request'] else 'request'), fmt)
             else:
                 side, record = self.sample(fmt, payload, repairs, page)
                 self.form = {}

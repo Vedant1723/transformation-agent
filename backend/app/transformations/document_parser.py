@@ -11,7 +11,7 @@ from urllib.parse import parse_qsl
 from lxml import etree
 
 from app.core.observability import traced
-from app.transformations import document_codes, document_iso, document_names, document_specs as specs
+from app.transformations import document_codes, document_curl, document_iso, document_kind, document_names, document_specs as specs
 from app.transformations.document_payloads import (STATUS_NAMES, balanced, canonical, find_payloads, looks_failed, looks_like_response,  # noqa: F401 - the module's public names
                                                    new_operation, ocr_repair, parse_json)
 from app.transformations.document_reader import read
@@ -57,6 +57,7 @@ def relevant(block):
 def sample_from_fields(fields):
     """Build a target example when the document only has a field table."""
     result = {}
+    lists = {item['name'] for item in fields if item.get('type') == 'array'}
     for item in fields:
         parts = item['name'].split('.')
         if parts[0].startswith('@'):
@@ -67,9 +68,10 @@ def sample_from_fields(fields):
                 continue
             following = parts[place + 1]
             held = node.get(part)
-            if following == '0' and not (isinstance(held, list) and held and isinstance(held[0], dict)):
+            many = following == '0' or '.'.join(parts[:place + 1]) in lists
+            if many and not (isinstance(held, list) and held and isinstance(held[0], dict)):
                 node[part] = held = [{}]
-            elif following != '0' and not isinstance(held, dict) and not (isinstance(held, list) and held and isinstance(held[0], dict)):
+            elif not many and not isinstance(held, dict) and not (isinstance(held, list) and held and isinstance(held[0], dict)):
                 node[part] = held = {}  # A field with fields below it is an object, whatever was written for it before.
             node = held[0] if isinstance(held, list) else held
         example = item.get('example', '')
@@ -155,6 +157,7 @@ def shortened(node):
 
 def finish(operations, blocks=()):
     """Joins samples and field tables, and drops what is no API. blocks: the document, when some samples were read from pictures."""
+    kinds = document_kind.Kinds(operations, blocks)
     ready, pictured = [], [item[side] for item in operations for side in ('request', 'response', 'errorResponse') if (item[side] or {}).get('picture')]
     names = None
     if pictured:
@@ -184,8 +187,13 @@ def finish(operations, blocks=()):
                 tables[side], tables[other] = [], tables[side]
         for side in ('request', 'response', 'errorResponse'):
             if item[side] and item[side]['format'] == 'JSON':
-                item[side]['payload'] = shortened(item[side]['payload'])
+                message = kinds.numbered(item, item[side]['payload'])
+                item[side].update({'format': 'ISO', 'payload': message} if message else {'payload': shortened(item[side]['payload'])})
+        choices = {side: kinds.of(item, side) for side in ('request', 'response') if item[side] is None and tables[side]}
         failed = item['errorResponse']
+        if failed:
+            failed.pop('dotted', None)
+            failed.pop('sure', None)
         if failed and failed.get('picture'):
             failed['payload'], *_ = document_names.confirm(failed, [f['name'] for f in tables['response']], names)
         for side in ('request', 'response'):
@@ -197,21 +205,27 @@ def finish(operations, blocks=()):
             if item[side] is None and fields:
                 payload = sample_from_fields(fields)
                 if payload:
-                    numbers = document_iso.is_message(payload)
-                    item[side] = {'format': 'ISO' if numbers else 'JSON', 'payload': {k: str(v) for k, v in payload.items()} if numbers else payload, 'page': item['page'], 'built': True}
-                    item['warnings'].append(f'No {side} sample was found, so one was built from its field table. Check the structure.')
+                    item[side], note = built(payload, item, side, *choices[side], kinds)
+                    item['warnings'].append(f'No {side} sample was found, so one was built from its field table{note}. Check the structure.')
             if item[side] is None:
                 continue
             item[side].pop('sure', None)
+            if fields and not item[side].get('built'):
+                added = document_kind.complete(item[side], sample_from_fields(fields))
+                if added:
+                    item['warnings'].append(f'The {side} sample leaves fields out. Added from its field table: {", ".join(added[:12])}.')
+            item[side].pop('dotted', None)
             fields, missing = attach(fields, item[side]['payload'], item[side]['format'])
             item[side]['fields'] = fields
             if missing:
                 item['warnings'].append(f'Mandatory in the {side} table but not in its sample: {", ".join(missing[:8])}.')
         if item['request'] is None:
-            carried = carried_by(item['url'])
+            carried = carried_by(item['url']) or (document_curl.written_id(item['url']) if item.get('called') and item['method'] == 'GET' else {})
             if carried and (item['response'] or item['errorResponse'] or item['method'] == 'GET'):
                 item['request'] = {'format': 'JSON', 'payload': carried, 'page': item['page'], 'fields': []}
                 item['warnings'].append('This request sends query parameters. They are shown as a JSON object; your connector must place them in the URL.' if '?' in item['url'] else specs.URL_FIELDS)
+        item.pop('unread', None)
+        item.pop('called', None)
         for seen in item['pictures']:
             page = f'Page {seen["page"]}: t' if seen['page'] else 'T'
             side = {'errorResponse': 'failure'}.get(seen['side'], seen['side'])
@@ -232,6 +246,19 @@ def finish(operations, blocks=()):
                 item['name'] = called(item) or item['name']
             ready.append(item)
     return ready
+
+
+def built(payload, item, side, kind, certain, kinds):
+    """(a sample from a field table in the type that the partner uses, what to say about it)"""
+    if document_iso.is_message(payload):
+        return {'format': 'ISO', 'payload': {k: str(v) for k, v in payload.items()}, 'page': item['page'], 'built': True}, ''
+    if kind == 'XML':
+        try:
+            text, named = document_kind.xml_of(payload, side, kinds.soap(item))
+            return {'format': 'XML', 'payload': text, 'page': item['page'], 'built': True}, ' as XML' + ('' if named else f'. The table does not name the element around these fields, so it is called <{side}>')
+        except (etree.XMLSyntaxError, ValueError):
+            pass  # Its names cannot be tags.
+    return {'format': 'JSON', 'payload': payload, 'page': item['page'], 'built': True}, '' if certain else ' as JSON, because the document does not say which type it is'
 
 
 def safe_leaves(record):
@@ -431,6 +458,13 @@ def joined(found):
     return operations
 
 
+def host_name(url):
+    """Kilima for https://api.kilima.co.ke/v1: what a paste without a title is called."""
+    host = re.match(r'(?i)https?://([a-z][a-z0-9.-]*\.[a-z]{2,})(?=[:/?]|$)', url or '')
+    parts = [part for part in host[1].split('.')[:-1] if len(part) > 3 and not re.fullmatch(r'(?i)api\w*|sandbox|test\w*|staging|gateway|prod\w*|secure|services?|partners?', part)] if host else []
+    return parts[-1].replace('-', ' ').capitalize() if parts else ''
+
+
 @traced('app.transformations.document_parser.parse_document', level=20)
 def parse_document(filename, data):
     from app.transformations.document_plan import redact_text  # Quotes are checked against the text with its secrets removed.
@@ -458,7 +492,7 @@ def parse_document(filename, data):
     problems += [p for part in found if part['operations'] for p in part['problems']]
     if not operations:
         raise ValueError((' '.join(problems[:3]) + ' ' if problems else '') + 'No request or response samples or field tables were found in this document. '
-                         'It needs at least one JSON or XML sample, or a table of field names.')
+                         'It needs at least one JSON, XML or ISO 8583 sample, or a table of field names.')
     if len(operations) > MAX_OPERATIONS:
         operations = operations[:MAX_OPERATIONS]
         problems.append(f'Only the first {MAX_OPERATIONS} operations are read.')
@@ -472,6 +506,8 @@ def parse_document(filename, data):
     name = next((part['title'] for part in found if part['title'] and part['operations']), '') if len(documents) == 1 or len(found) == 1 else ''
     partner = re.sub(r'(?i)\b(api|rest|soap|integration|specifications?|specs?|documents?|documentation|docs?|guide|manual|technical|interface|collection|postman|v?\d+(\.\d+)*|final|draft|partners?)\b', ' ',
                      re.sub(r'[_\-.]+', ' ', name if name and not is_generic(name) else re.split(r'[\\/]', filename)[-1].rsplit('.', 1)[0]))
+    if re.fullmatch(r'(?i)(?:curls?|pasted)\.txt', filename):
+        partner = next(filter(None, (host_name(item['url']) for item in operations)), partner)
     text = '\n'.join(line for part in found if part['operations'] or len(documents) > 1 for line in part['text'])
     return {'partner': re.sub(r'\s+', ' ', partner).strip(' -–:')[:60] or filename.rsplit('.', 1)[0][:60],
             'filename': filename, 'kind': documents[0][1] if len(documents) == 1 else 'archive', 'operations': copy.deepcopy(operations), 'warnings': list(dict.fromkeys(problems)), 'text': redact_text(text[:MOST_TEXT]),

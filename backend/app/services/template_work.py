@@ -615,7 +615,7 @@ def _or_why(job):
 @traced('app.services.template_work.build', level=20)
 def build(request, user, db):
     """From whatever a person has of a partner to tested templates for both sides, with nothing asked that can be worked out."""
-    from app.services.paste import recognise
+    from app.services.paste import readable, recognise
     known = {'kind': 'samples', 'request': request.request, 'response': request.response, 'failure': request.failure, 'name': '', 'url': '', 'method': '', 'headers': {}}
     if request.text.strip():
         found = recognise(request.text)
@@ -626,6 +626,7 @@ def build(request, user, db):
             return found
         if found.get('ours') and not request.ours:
             request = request.model_copy(update={'ours': {'request': found['ours']}})
+    known.update({side: readable(known[side]) for side in ('request', 'response', 'failure') if known[side].strip()})
     if not known['request'] and not known['response']:
         raise HTTPException(422, 'I need a sample of what the partner receives or returns: JSON, XML or field=value lines.')
     own = {side: _own(text, side) for side, text in request.ours.items() if text.strip()}
@@ -635,7 +636,7 @@ def build(request, user, db):
     if preset is None and all(side in entered for side in ('request', 'response') if known[side].strip()):
         preset = None  # Both sides of ours are known, so none of the standard APIs is needed.
     elif preset is None:
-        chosen = presets.suggest(' '.join([known['name'], re.sub(r'https?://[^/]+', '', known['url'])]), everything) if known['name'] or known['url'] else None
+        chosen = meant(known, everything, user, db) or presets.suggest(' '.join([known['name'], re.sub(r'https?://[^/]+', '', known['url'])]), everything) if known['name'] or known['url'] else None
         from app.services.field_learning import current_model
         model = current_model(user.id, db)
         chosen = chosen or (known['request'] and presets.suggest_by_fields(known['request'], _format(known['request']), everything, model)) or None
@@ -663,6 +664,22 @@ def build(request, user, db):
     activity.step('workbench.built', 'Built from samples: ' + ', '.join(f"{side} with {len(v['rows'])} fields, {v['to_check']} to check" for side, v in sides.items()))
     used = preset and any(side not in entered for side in sides)
     return {'kind': 'built', 'preset': {'id': preset['id'], 'name': preset['name']} if used else None, 'sides': sides, 'problems': problems, 'name': known['name'], 'url': known['url'], 'method': known['method'], 'headers': known['headers']}
+
+
+def meant(known, everything, user, db):
+    """Which of our APIs this call of a partner is, found the way it is for an API in a document: by what is said of it, its name, address and fields."""
+    from app.services import document_choices
+    from app.transformations import document_plan
+    record = lambda text: {'format': (kind := _format(text)), 'payload': json.loads(text) if kind == 'JSON' else normalize(text, 'ISO') if kind == 'ISO' else text, 'page': None, 'fields': []} if text.strip() else None
+    said = '\n'.join(filter(None, [known.get('title') or known['name'], f"{known['method']} {known['url']}".strip(), known['request'], known['response']]))
+    try:
+        item = {'name': known.get('title') or known['name'] or 'Operation 1', 'method': known['method'], 'url': known['url'], 'text': [said], 'headers': [], 'warnings': [], 'pictures': [],
+                'request': record(known['request']), 'response': record(known['response']), 'errorResponse': record(known['failure'])}
+        plan = document_plan.build({'operations': [item], 'text': said}, everything, document_choices.learned([item], user, db))
+    except (ValueError, TypeError, KeyError, etree.XMLSyntaxError):
+        return None  # What is wrong with the sample is said where it is built.
+    found = [*plan['operations'], *plan['skipped']][0]
+    return found.get('preset') or found.get('suggestion')
 
 
 def _failed(side, failure, test):

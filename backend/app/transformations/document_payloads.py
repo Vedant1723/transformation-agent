@@ -5,7 +5,7 @@ from urllib.parse import unquote_plus
 
 from lxml import etree
 
-from app.transformations import document_iso
+from app.transformations import document_dots as dots, document_iso
 from app.transformations.json_validation import finite_values, strict_json
 from app.transformations.structure import local_name
 from app.transformations.workbench import leaves, normalize, xml_root
@@ -69,6 +69,15 @@ def unwrapped(text):
 
 def parse_json(text):
     """Return (value, repairs). Repairs are limited to damage that documents commonly cause."""
+    value, repairs = _parse_json(text)
+    left = dots.tidy(value)
+    if dots.LABEL in repairs or left != value:
+        left = dots.without_blanks(left)
+        repairs = list(dict.fromkeys(repairs + ([dots.LABEL] if left != value else [])))
+    return left, repairs
+
+
+def _parse_json(text):
     repairs = []
     def change(label, value):
         nonlocal text
@@ -91,7 +100,7 @@ def parse_json(text):
     # A sample that wraps over two lines leaves a line break inside a string.
     change('joined text that wrapped onto a new line', re.sub(r'"(?:\\.|[^"\\])*"', lambda m: unwrapped(m[0]) if '\n' in m[0] else m[0].replace('\t', ' '), text))
     change('removed comments', code(r'//[^\n]*|/\*[\s\S]*?\*/|(?m:^\s*#[^\n]*)', '', text))
-    change('removed “…” placeholders', code(r',?\s*(?:\.{3,}|…)\s*', '', text))
+    change(dots.LABEL, dots.json_text(text))
     change('quoted field names', code(r'([{,]\s*)([A-Za-z_$][\w$.-]*)(\s*:)', r'\1"\2"\3', text))
     change('wrote true, false and null in lower case', code(r'(:\s*|[\[,]\s*)(True|False|None|TRUE|FALSE|NULL)\b', lambda m: m[1] + {'t': 'true', 'f': 'false', 'n': 'null'}[m[2][0].lower()], text))
     change('quoted values that were not valid JSON', code(r'(:\s*)(?!true\b|false\b|null\b|-?\d+(?:\.\d+)?\s*(?:[,}\]]|$))([A-Za-z<][^,{}\[\]\n"]*?)(\s*(?=[,}\n]|$))', r'\1"\2"\3', text))
@@ -134,12 +143,16 @@ def parse_xml(chunk):
     """(xml text, repairs) of a sample; ValueError or XMLSyntaxError when it stays unreadable."""
     # "Jean\nBosco" in a narrow table cell is one value.
     chunk = re.sub(r'(>[^<>\n]*\S[^\S\n]*)\n\s*(?=\S[^<>\n]*</)', lambda m: m[1].rstrip() + ' ' if re.search(r'[\w,.;]\s*$', m[1]) else m[1].rstrip(), chunk)
+    said, chunk = chunk, dots.xml_text(chunk)
+    dotted = said != chunk
     try:
         xml_root(chunk)
-        return chunk, []
+        whole = not dotted
     except (etree.XMLSyntaxError, ValueError):
-        pass
-    repairs = []
+        whole = False
+    if whole:
+        return chunk, []
+    repairs = [dots.LABEL] if dotted else []
     joined = re.sub(r'>[^<>]*\n[^<>]*(?=<)', lambda m: '>' + unwrapped(m[0][1:].strip()) if m[0][1:].strip() else m[0], chunk)
     if joined != chunk:
         chunk = joined
@@ -155,7 +168,14 @@ def parse_xml(chunk):
         chunk = re.sub(r'^(\s*<[A-Za-z_][\w.:-]*)', lambda m: m[1] + added, chunk, count=1)
         unknown = [p for p in missing if p.lower() not in PREFIXES]
         repairs.append('declared the prefix ' + ', '.join(missing) + (', whose namespace the document does not give' if unknown else ''))
-    xml_root(chunk)
+    try:
+        xml_root(chunk)
+    except etree.XMLSyntaxError:
+        mended = dots.close_tags(chunk)
+        if not mended or not mended[1]:
+            raise
+        xml_root(mended[0])
+        return mended[0], repairs + ['put the closing tag right of ' + ', '.join(mended[1])]
     return chunk, repairs
 
 
@@ -176,14 +196,18 @@ _START = re.compile(r'\{|\[(?=\s*\{)|<(?:\?xml|[A-Za-z_])')
 _ROOT = re.compile(r'<([A-Za-z_][\w.:-]*)(?:\s(?:[^<>"\']|"[^"]*"|\'[^\']*\')*)?>')
 
 
+_MESSAGE = re.compile(r'(?i)(?:req|request|res|resp|response|reply|message|msg|command|transaction|payment|pay)$')
+
+
 def find_payloads(text, ends=False):
     """Yield (position, format, payload, repairs, problem) for each sample in running text, and where it ends when ends is set."""
-    text = text.translate(QUOTES)
+    text = dots.closed_quotes(text.translate(QUOTES))
     size = len(text)
     out = (lambda *found: found) if ends else (lambda *found: found[:5])
     forms = [(m.start(), 'JSON', pairs_of(m[0]), ['read key=value pairs as fields'], '', m.end()) for m in FORM.finditer(text)]
     # One field of a numbered message on each line.
     forms += [(m.start(), 'ISO', payload, [], '', m.end()) for m in document_iso.DUMP.finditer(text) for payload in [document_iso.dump(m[0])] if payload]
+    forms += [(start, 'ISO', payload, [note] if note else [], '', end) for start, end, payload, note in document_iso.others(text)]
     forms.sort(key=lambda form: form[0])
     def form_until(limit):
         while forms and forms[0][0] < limit:
@@ -200,6 +224,11 @@ def find_payloads(text, ends=False):
             break
         yield from form_until(start.start())
         i = start.start()
+        if forms and forms[0][0] == i and forms[0][1] == 'ISO':
+            found = forms.pop(0)
+            yield out(*found)
+            i = found[5]
+            continue
         if text[i] in '{[':
             end = balanced(text, i)
             left -= (end or size) - i
@@ -249,6 +278,13 @@ def find_payloads(text, ends=False):
             continue
         name, end = re.escape(root[1]), None
         if root[0].endswith('/>'):
+            # <PayRequest meterNo="7781" amount="500"/> holds all it says in its attributes.
+            said = [name for name in re.findall(r'\s([A-Za-z_][\w.:-]*)\s*=', re.sub(r'"[^"]*"|\'[^\']*\'', '""', root[0])) if not name.startswith('xmlns')]
+            if len(said) > 1 and _MESSAGE.search(root[1]):
+                try:
+                    yield out(root.start(), 'XML', *parse_xml(root[0]), '', root.end())
+                except (etree.XMLSyntaxError, ValueError):
+                    pass
             i = root.end()
             continue
         # A root may hold elements with its own name, so its end is where all of them are closed.
@@ -259,6 +295,8 @@ def find_payloads(text, ends=False):
                 end = mark.end()
                 break
         left -= (end or size) - i
+        if end is None and root[1].lower() not in MARKUP:
+            end = dots.cut_off(text, root.start(), root.end())
         if end is None:
             i = root.end()
             continue
@@ -271,6 +309,10 @@ def find_payloads(text, ends=False):
             continue
         try:
             payload, repairs = parse_xml(chunk)
+            message = document_iso.from_xml(payload)
+            if message:
+                yield out(root.start(), 'ISO', message, repairs, '', end)
+                continue
             yield out(root.start(), 'XML', payload, repairs, '', end)
         except (etree.XMLSyntaxError, ValueError):
             yield out(root.start(), 'XML', None, [], 'An XML sample could not be read. Check it for mismatched tags or undeclared prefixes.', end)
