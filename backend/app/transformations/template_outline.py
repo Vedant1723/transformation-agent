@@ -197,14 +197,23 @@ def _lines(written):
 
 # ------------------------------------------------------------------ reading a condition
 
-SIMPLE = re.compile(r'''^(?P<ref>[\w.@$\[\]"'-]+?)(?:!(?!=)(?:""|\'\'|\(\s*""\s*\))?)?(?P<calls>(?:\?(?:string|trim|upper_case|lower_case|c|number|replace\(","\s*,\s*""\)))*)\s*(?P<op>==|!=|>=|<=|=|>|<|gte|gt|lte|lt)\s*(?:"(?P<a>[^"]*)"|'(?P<b>[^']*)'|(?P<c>-?\d+(?:\.\d+)?|true|false))$''')
-ONE_OF = re.compile(r'''^\[(?P<values>[^\]]*)\]\?seq_contains\(\s*(?P<ref>[\w.@$\[\]"'-]+?)(?:!"")?(?:\?(?:string|trim|upper_case|lower_case|c|replace\(","\s*,\s*""\)))*\s*\)$''')
-THERE = re.compile(r'^\(*(?P<ref>[\w.@$\[\]"\'-]+?)\)*(?:\?\?|(?:\?string)?(?:\?trim)?\)*\?has_content)$')
+# A field as a template writes it: body.payer.name, body["x-ref"].lines[0], or with the namespaces of XML body["*[local-name()='Body' and …]"].
+REF = r'''(?:[\w.@$-]|\[(?:"[^"]*"|'[^']*'|\d+)\])+?'''
+
+
+def _pattern(text):
+    return re.compile(text.replace('REF', REF))
+
+
+SIMPLE = _pattern(r'''^(?P<ref>REF)(?:!(?!=)(?:""|\'\'|\(\s*""\s*\))?)?(?P<calls>(?:\?(?:string|trim|upper_case|lower_case|c|number|replace\(","\s*,\s*""\)))*)\s*(?P<op>==|!=|>=|<=|=|>|<|gte|gt|lte|lt)\s*(?:"(?P<a>[^"]*)"|'(?P<b>[^']*)'|(?P<c>-?\d+(?:\.\d+)?|true|false))$''')
+ONE_OF = _pattern(r'''^\[(?P<values>[^\]]*)\]\?seq_contains\(\s*(?P<ref>REF)(?:!"")?(?:\?(?:string|trim|upper_case|lower_case|c|replace\(","\s*,\s*""\)))*\s*\)$''')
+THERE = _pattern(r'^\(*(?P<ref>REF)\)*(?:\?\?|(?:\?string)?(?:\?trim)?\)*\?has_content)$')
 # How a comparison of numbers makes sure that there is a number.
-NUMBER = re.compile(r'^\(*(?P<ref>[\w.@$\[\]"\'-]+?)\)*\?(?:string|c)(?:\?replace\(",",\s*""\))?\?matches\("\[\+-\]\?\([^"]*"\)$')
+NUMBER = _pattern(r'^\(*(?P<ref>REF)\)*\?(?:string|c)(?:\?replace\(",",\s*""\))?\?matches\("\[\+-\]\?\([^"]*"\)$')
+ONCE = _pattern(r'^\(*(?P<ref>REF)\)*\?size == 1$')
 OPS = {'==': 'eq', '=': 'eq', '!=': 'ne', 'gt': 'gt', 'gte': 'gte', 'lt': 'lt', 'lte': 'lte', '>': 'gt', '>=': 'gte', '<': 'lt', '<=': 'lte'}
 # A field in brackets, with what stands in for it: ((body.code)!""), (body.amount!0), (body.amount?number).
-BRACKETS = re.compile(r'''(?<![\w?\])])\(\s*(?P<ref>[\w.@$\[\]"'-]+?)(?P<calls>(?:\?(?:string|trim|c|number))*)\s*(?:!(?P<other>""|\'\'|0|false)?)?\s*\)''')
+BRACKETS = _pattern(r'''(?<![\w?\])])\(\s*(?P<ref>REF)(?P<calls>(?:\?(?:string|trim|c|number))*)\s*(?:!(?P<other>""|\'\'|0|false)?)?\s*\)''')
 WHETHER = re.compile(r'^(?P<ref>[A-Za-z_]\w*(?:\.[\w@$]+|\[(?:\d+|"[^"]*")\])+)$')
 
 
@@ -265,7 +274,7 @@ def condition(code):
         return None
     parts = [_bare(part) for part in _apart(code, '&&')]
     if len(parts) > 1:
-        said = {part: THERE.match(part) or NUMBER.match(part) or re.match(r'^\(*(?P<ref>[\w.@$\[\]"\'-]+?)\)*\?size == 1$', part) for part in parts}
+        said = {part: THERE.match(part) or NUMBER.match(part) or ONCE.match(part) for part in parts}
         rest = [part for part in parts if not said[part] and part != 'true']
         if len(rest) != 1:
             # A field that is there once is a field that is there.
@@ -332,6 +341,18 @@ def conditions(code):
 
 CONSTANT = re.compile(r"""\s*(?:"[^"]*"|'[^']*'|[\d.]+)\s*""")
 FILLED = re.compile('\1(\\d+)\1')
+
+
+def scope(outlined, at):
+    """The variables at a place in the template: those it sets, and those of the lists around it."""
+    env = dict(outlined.env)
+    for name, code, start, end in outlined.blocks:
+        if name in ('list', 'foreach') and start < at < end:
+            found = re.match(r'(.*\S)\s+as\s+(\w+)(?:\s*,.*)?$', code, re.S)
+            value = reader._read(found[1], env, outlined.free) if found else None
+            if value and len(value.paths) == 1:
+                env[found[2]] = reader.Value([value.paths[0] + (0,)], 'direct')
+    return env
 
 
 def _only_when_there(rule):
@@ -605,7 +626,7 @@ def _finish(row, variants, result):
     # A condition around the whole value belongs to it: "code": <#if ok>"200"<#else>"400"</#if>.
     left = row.key[1] if row.key and row.key[1] else row.key[0] if row.key and row.fmt in ('ISO', 'FORM') else None
     for name, _, first, last in result.blocks:
-        if name in ('if', 'switch') and first <= row.start and last >= row.end and (first >= left if left is not None else row.fmt == 'XML' and first >= row.start):
+        if name in ('if', 'switch') and first <= row.start and last >= row.end and (first >= left if left is not None else row.fmt == 'XML' and first >= row.start or row.path and isinstance(row.path[-1], int) and '<#else>' in template[first:last] and re.fullmatch(r'<#if\b[^\n]*>\s*', template[first:row.start])):
             row.start, row.end = first, last
             break
     said = template[row.start:row.end]
@@ -613,7 +634,7 @@ def _finish(row, variants, result):
     if row.how == 'fixed' and row.marks:
         row.how = 'made'  # At run time, from no input: the time, a counter, a text put together.
     if row.how == 'conditional' or '<#if' in said and '<#else>' in said and (row.how in ('fixed', 'conditional', 'unknown') or row.how == 'changed' and len(variants) > 1):
-        env = next((origin[3] for _, origin in row.marks if origin), result.env)
+        env = next((origin[3] for _, origin in row.marks if origin), None) or scope(result, row.start)
 
         def name_of(reference):
             value = reader._read(reference, env, result.free)

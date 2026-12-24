@@ -36,16 +36,19 @@ STOP = re.compile(r'<#stop\s+((?:"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[^>])*?)
 # ------------------------------------------------------------------ other inputs, made of the sample
 
 def _put(node, parts, value):
+    own = lambda node, part: str(part) if isinstance(node, dict) and isinstance(part, int) else part  # Field 39 of an ISO message is no place in a list.
     for at, part in enumerate(parts[:-1]):
+        part = own(node, part)
         if isinstance(node, dict) and part not in node:
             node[part] = [] if isinstance(parts[at + 1], int) else {}
         node = node[part]
+    last = own(node, parts[-1])
     if value is not MISSING:
-        node[parts[-1]] = value
+        node[last] = value
     elif isinstance(node, dict):
-        node.pop(parts[-1], None)
+        node.pop(last, None)
     else:
-        node[parts[-1]] = None
+        node[last] = None
 
 
 def _in_xml(text, changes):
@@ -66,10 +69,11 @@ def _in_xml(text, changes):
 def _with(part, changes):
     """The sample with these values in it: {field: value, or MISSING}."""
     headers, properties, rest = copy.deepcopy(part.headers), copy.deepcopy(part.properties), {}
+    ways = template_work._given(part).ways if any('.' in name for name in changes) else {}
     for name, value in changes.items():
         bag = {'headers': headers, 'addProps': properties}.get(name.split('.')[0]) if part.direction == 'REQUEST' else properties if name == http_status.name() else None
         if isinstance(bag, dict):
-            _put(bag, parts_of(name)[1:], value)
+            _put(bag, (ways.get(name) or parts_of(name))[1:], value)
         else:
             rest[name] = value
     source = part.source
@@ -78,7 +82,7 @@ def _with(part, changes):
     elif rest:
         body = copy.deepcopy(normalize(source, part.source_format))
         for name, value in rest.items():
-            _put(body, parts_of(name), value)
+            _put(body, ways.get(name) or parts_of(name), value)
         source = _written(body, part.source_format)
     return {'source': source, 'headers': headers, 'properties': properties}
 
@@ -260,8 +264,8 @@ def _by_kind(part, rows, given, used, ruled, leaf, add):
         for name in lists[:2]:
             node = body
             try:
-                for step in parts_of(name):
-                    node = node[step]
+                for step in given.ways.get(name) or parts_of(name):
+                    node = node[str(step) if isinstance(node, dict) else step]
             except (KeyError, IndexError, TypeError):
                 continue
             if isinstance(node, list):
@@ -381,7 +385,9 @@ def _fixes(part, tried, error, given, left_out=''):
 
     def add(title, start, end, after):
         found.append({'title': title, 'before': text[start:end], 'after': after, 'start': start, 'end': end, 'line': text.count('\n', 0, start) + 1})
-    if re.search(r'\d,\d{3}|1,234', error) and 'number_format' not in text:
+    # 1500 as 1,500 is no JSON where it stands without quotes.
+    commas = part.target_format == 'JSON' and 'not valid JSON' in error and 'input' not in error and any(isinstance(value, (int, float)) and abs(value) >= 1000 for value in given.values()) and re.search(r'[:\[,]\s*\$\{(?![^}]*\?c\b)', text)
+    if (re.search(r'\d,\d{3}|1,234', error) or commas) and 'number_format' not in text:
         add('Write numbers without commas, everywhere in the template', 0, 0, '<#setting number_format="computer">\n')
         return found
     others = diagnostics.suggest(text, tried.source, part.source_format, part.target_format, error, part.direction, tried.properties, tried.headers)

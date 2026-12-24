@@ -167,6 +167,24 @@ def test_where_it_is_live_only_the_texts_are_replaced(api):
     assert '"source": "AIRTEL_UG"' in there['requestTemplate'] and there['url'] == 'https://own.example/pay' and there['headers']['Authorization'] == 'Basic demo-ug'
 
 
+def test_what_somebody_else_changed_meanwhile_is_kept_or_said(api):
+    opened = api('workbench/live', opco='KE', flow='moringa-energy-ke-ProcessTxn', tenant='KE')['sides']
+    live = api.org.server.countries['KE'].templates['moringa-energy-ke-ProcessTxn']
+    fields = ('direction', 'source_format', 'target_format', 'template', 'source', 'headers', 'properties', 'target')
+    parts = {side: {key: view[key] for key in fields} for side, view in opened.items()}
+    was = {side: part['template'] for side, part in parts.items()}
+    mine = {**parts['request'], 'template': parts['request']['template'].replace('"source"', '"channel"')}
+    draft = lambda *some: api('workbench/draft', opco='KE', params=FLOW['params'], parts=list(some), was=was)
+    assert mine['template'] != was['request'] and not [w for w in draft(mine, parts['response'])['warnings'] if 'somebody else' in w]
+    # The other side was changed by somebody else: it stays the way it is live now.
+    live['responseTemplate'] += '\n<#-- by somebody else -->'
+    found = draft(mine, parts['response'])
+    assert [one['path'] for one in found['changes']] == ['requestTemplate'] and not [w for w in found['warnings'] if 'somebody else' in w]
+    # The same side: only a person can say which of them is right.
+    live['requestTemplate'] += '\n<#-- by somebody else -->'
+    assert 'The request template was changed in Sculpt by somebody else' in draft(mine, parts['response'])['warnings'][0]
+
+
 def test_the_name_can_be_changed_and_a_taken_one_is_said(api):
     place = api('workbench/replicate', **FLOW, to=[{'opco': 'UG', 'name': 'moringa-UG-Pay', 'tenant': 'UGB'}])['places'][0]
     assert (place['state'], place['flow'], place['tenant'], place['draft']['body']['flowName'], place['draft']['body']['tenantId']) == ('new', 'moringa-UG-Pay', 'UGB', 'moringa-UG-Pay', 'UGB')

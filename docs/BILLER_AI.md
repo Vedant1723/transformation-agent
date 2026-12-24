@@ -155,7 +155,7 @@ and what it writes for the sample. All paths are under `/transformation-agent/ap
 | `POST /change` | One change, or several: `{"target": "status", "source": "result_code"}`, or in words, `send the date as 22/12/2026` |
 | `POST /test` | Tries a template with inputs. Without `inputs` it suggests those worth trying; with them it says what each gives (`runs`), whether that is as it should be, and what would put it right. A test case of one's own says what it expects: `"expect": {"kind": "own", "checks": [{"field": "status", "operator": "eq", "value": "FAILED"}]}`, or `{"kind": "own", "stops": true, "text": "part of the message"}` |
 | `POST /approve` | Remembers how the fields are filled, for the next partner |
-| `POST /draft` | What saving to Sculpt would change, line by line. The answer goes to `/biller-ai/apply`, which saves it |
+| `POST /draft` | What saving to Sculpt would change, line by line. With `was`, the live templates as they were when they were opened, a side that was not touched stays as it is live, and `warnings` says when somebody else changed the same side since. The answer goes to `/biller-ai/apply`, which saves it |
 | `POST /elsewhere` | The same change in the other countries of this partner, as a draft for each |
 | `POST /replicate` | The whole template for one or more other countries, as a draft for each |
 

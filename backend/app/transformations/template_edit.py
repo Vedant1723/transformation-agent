@@ -20,7 +20,7 @@ from app.transformations import billing_terms, conversions, template_reader as r
 from app.transformations import http_status
 from app.transformations.business_conditions import OPERATORS, RULE, TEST, asked_in_words, check, fields, render as render_condition, same_tests, tests, whether
 from app.transformations.meaning import words
-from app.transformations.template_outline import MARKER, Row, _apart, _bare, absent, condition, conditions, default_of, outline
+from app.transformations.template_outline import MARKER, Row, _apart, _bare, absent, condition, conditions, default_of, outline, scope
 from app.transformations.template_reader import Unreadable
 from app.transformations.workbench import expression, literal, path_name, validation_blocks
 
@@ -31,7 +31,20 @@ class Cannot(ValueError):
 
 def parts_of(name):
     """items.0.{urn:x}code as its parts."""
-    return tuple(int(p) if p.isdigit() else p for p in re.findall(r'(?:\{[^}]*\})?[^.{}]+', name))
+    return tuple(int(p) if re.fullmatch(r'0|[1-9][0-9]*', p) else p for p in re.findall(r'(?:\{[^}]*\})?[^.{}]+', name))
+
+
+class Named(dict):
+    """{name: value} of a sample. ways: {name: its parts}, for names that have dots or are digits."""
+    def __init__(self, *args, **more):
+        super().__init__(*args, **more)
+        self.ways = {}
+
+    def add(self, found):
+        for path, value in found:
+            if path:
+                name = path_name(path)
+                self[name], self.ways[name] = value, path
 
 
 def steps(name):
@@ -95,19 +108,24 @@ class Editor:
         return found[0]
 
     def scope(self, at):
-        """The variables at a place in the template: those it sets, and those of the lists around it."""
-        env = dict(self.now.env)
-        for name, code, start, end in self.now.blocks:
-            if name in ('list', 'foreach') and start < at < end:
-                found = re.match(r'(.*\S)\s+as\s+(\w+)(?:\s*,.*)?$', code, re.S)
-                value = reader._read(found[1], env, self.now.free) if found else None
-                if value and len(value.paths) == 1:
-                    env[found[2]] = reader.Value([value.paths[0] + (0,)], 'direct')
-        return env
+        return scope(self.now, at)
+
+    def way(self, name):
+        """The parts of an input field, with a number only where there is a list. Field 39 of an ISO message, and {"1": …}, have names that are digits."""
+        known = getattr(self.given, 'ways', {}).get(name)
+        if known:
+            return known
+        parts, before = [], ''
+        for part in parts_of(name):
+            if isinstance(part, int) and (self.source_format == 'ISO' or not parts or self.given and not any(n == f'{before}.0' or n.startswith(f'{before}.0.') for n in self.given)):
+                part = str(part)
+            parts.append(part)
+            before = f'{before}.{part}' if before else str(part)
+        return tuple(parts)
 
     def reference(self, name, at):
         """How the template at this place reads an input field: the shortest way through its own variables."""
-        path = parts_of(name)
+        path = self.way(name)
         if self.direction != 'REQUEST' and name == http_status.name():
             return http_status.expression()
         if self.given and name not in self.given and not any(n.startswith(name + '.') for n in self.given):
@@ -148,6 +166,8 @@ class Editor:
             return 'text'
         sample = self.wanted.get(row.target)
         said = self.template[row.start:row.end]
+        if sample is None and isinstance(value, str) and value.strip() and not re.fullmatch(r'-?(0|[1-9]\d*)(\.\d+)?|true|false', value):
+            return 'text'  # A name, or 0712, although a number stood here. No sample says that it has to be one.
         if isinstance(sample, bool) or re.fullmatch(r'\s*(true|false)\s*', said) or '?boolean' in said:
             return 'boolean'
         if isinstance(sample, (int, float)) or re.fullmatch(r'\s*-?\d+(\.\d+)?\s*', said) or '?c}' in said or '?number' in said:
@@ -175,7 +195,7 @@ class Editor:
             kind = self.kind(row)
             return conversions.place(conversions.write_now(pattern), 'iso' if kind != 'text' else 'text', strict=True).replace('?json_string', ''), 'the time it is sent'
         if source.startswith('@text:'):
-            pieces, kind = re.findall(r'\{[^{}]+\}|[^{}]+|[{}]', source[6:]), self.kind(row)
+            pieces, kind = re.findall(r'\{(?:[^{}]|\{[^{}]*\})+\}|[^{}]+|[{}]', source[6:]), self.kind(row)
             kind = 'text' if kind in ('number', 'boolean') else kind
             said = ''
             for piece in pieces:
@@ -189,14 +209,19 @@ class Editor:
         kind = self.kind(row, value)
         if conversion is None:
             conversion = self.conversion(row, source)
-        path, target = parts_of(source), parts_of(row.target)
+        path, target = self.way(source), parts_of(row.target)
         key = self.direction == 'REQUEST' and any((billing_terms.concept(p) or ('',))[0] in ('phone', 'account', 'amount', 'our reference') for p in (target, path))
+        if kind == 'iso' and isinstance(value, str) and re.search(r'[\r\n]', value) and conversion in ('', 'none'):
+            # One line for each field: a line break in a value would begin another one.
+            return conversions.place(f'{self.reference(source, at)}?string?replace("[\\\\r\\\\n]+", " ", "r")', kind, '', key, self.absent(source)), source
         return conversions.place(self.reference(source, at), kind, conversion, key, self.absent(source), escaped=escaped, number=self.numeric(source)), source
 
     def numeric(self, source):
         """Does the input have a number here, while the template leaves open how numbers become text? Then 1500 must not turn into 1,500."""
         value = self.given.get(source)
-        return isinstance(value, (int, float)) and not isinstance(value, bool) and not re.search(r'<#setting\s+[^>]*number_format|number_format\s*=', self.template)
+        if isinstance(value, bool):
+            return not re.search(r'boolean_format\s*=', self.template)  # Without that, true cannot be written at all.
+        return isinstance(value, (int, float)) and not re.search(r'<#setting\s+[^>]*number_format|number_format\s*=', self.template)
 
     def absent(self, name):
         return '[0]' if self.source_format == 'XML' and not name.startswith(('headers.', 'addProps.')) else ''
@@ -204,7 +229,7 @@ class Editor:
     def conversion(self, row, source):
         """How the value has to be written: from both samples, or else as the template wrote it until now."""
         sample, value = self.wanted.get(row.target), self.given.get(source)
-        found = conversions.propose(sample, value, parts_of(row.target), parts_of(source)) if sample not in (None, '') and value not in (None, '') else None
+        found = conversions.propose(sample, value, parts_of(row.target), self.way(source)) if sample not in (None, '') and value not in (None, '') else None
         if found:
             return found[0]
         kept = row.format or ''
@@ -213,6 +238,8 @@ class Editor:
             before = read_date(value, True)
             after = kept.partition('>')[2]
             return '' if not before or before[1] == after else f'date:{before[1]}>{after}'
+        if kept.startswith(('decimals:', 'times:', 'minor:')) and isinstance(value, str) and not re.fullmatch(r'\s*[+-]?\d+(\.\d+)?\s*', value):
+            return ''
         return kept if sample in (None, '') else ''
 
     # -------------------------------------------------------------- one change
@@ -312,9 +339,26 @@ class Editor:
         self.said.append(f'{spoken(row.target)} now ' + ('is always ' + (source[1:] or 'empty') if source[0:1] == '=' else 'is the time it is sent' if source.startswith('@now') else 'is the text ' + source[6:] if source.startswith('@text:') else
                          f'comes from {spoken(source)}' + (f', {conversions.label(after.format, self.given.get(self.own_name(source)))}' if after.format else '')) + (f', for each of {spoken(lists[-1])}' if lists else ''))
 
+    def alike(self, row, source, code):
+        """Can this expression write the other field as well? What formats a number breaks on a name, and a name needs quotes where a number had none."""
+        def sort(value):
+            return 'switch' if isinstance(value, bool) else 'number' if isinstance(value, (int, float)) else '' if value in (None, '') else 'digits' if re.fullmatch(r'[+-]?\d+(\.\d+)?', str(value)) else 'text'
+        new = sort(self.given.get(source))
+        if not new or new == sort(self.given.get(self.own_name(row.source or ''))):
+            return True
+        if re.search(r'\?(?:size|join|first|last|map|filter|sort)\b', code) or row.fmt == 'JSON' and not row.quoted and not row.marks[0][1][4] and new in ('text', 'digits') and '?number' not in code:
+            return False
+        calls = set(re.findall(r'\?(\w+)', code))
+        if new == 'switch':
+            return not calls - {'c', 'string', 'has_content'} and 'c' in calls
+        typed = calls & {'c', 'round', 'floor', 'ceiling', 'int', 'long', 'abs', 'then'} or re.search(r'\?string\s*(?:\(\s*["\'][^"\']*[0#]|\(\s*["\'][^"\']*["\']\s*,|\.)', code)
+        return new == 'number' and 'then' not in calls or not typed or 'number' in calls and new == 'digits'
+
     def swap(self, row, source):
         """The template with only the field name replaced in this expression, or None when it is not written plainly."""
         _, (start, end, code, env, called) = row.marks[0]
+        if not self.alike(row, source, code):
+            return None
         before = code
         old, new = row.marks[0][0].paths[0], self.reference(source, row.start)
         tokens = [m for m in reader.TOKEN.finditer(code) if not m[0].isspace()]
@@ -413,7 +457,7 @@ class Editor:
             return conversions.fixed('' if value is None else str(value), kind)
         for name in fields(rule):
             self.wants(name)
-        paths = {t['field']: parts_of(t['field']) for b in branches for t in tests(b)}
+        paths = {t['field']: self.way(t['field']) for b in branches for t in tests(b)}
         references = {path: self.reference(field, row.start) for field, path in paths.items()}
         text = render_condition(rule, references.__getitem__, constant, literal, self.source_format, paths, lambda name, conversion: self.written(row, name, conversion or None)[0], self.is_number)
         if 'MMM' in text and 'locale' not in self.template:
@@ -433,18 +477,19 @@ class Editor:
     # -------------------------------------------------------------- fields that come, go or get another name
 
     def remove(self, row, gone=()):
-        text, start, end = self.template, row.start, row.end
+        text, start, end, kept = self.template, row.start, row.end, ''
         if row.fmt == 'JSON':
             if not row.key or row.key[0] is None:
                 raise Cannot(f'{spoken(row.target)} is an item of a list. Remove it in the code.')
             start = row.key[0]
             own_line = re.search(r'(?:^|\n)[ \t]*$', text[:start])
             after = re.match(r'\s*,[ \t]*\n?' if own_line else r'\s*,[ \t]*', text[end:])
-            before = re.search(r',\s*$', text[:start])
+            before = re.search(r',(?=(?:\s|<#--(?:(?!-->)[\s\S])*-->)*$)', text[:start])
             if after:
                 end += after.end()
                 start -= len(re.search(r'[ \t]*$', text[:start])[0]) if own_line and after[0].endswith('\n') else 0
             elif before:
+                kept = text[before.end():start].rstrip() if '<#--' in text[before.end():start] else ''  # What somebody wrote beside the field before it stays.
                 start = before.start()
         elif row.fmt == 'XML':
             opened, closed = re.search(r'<[^<>/!?][^<>]*>$', text[:start]), re.match(r'</[^<>]*>[ \t]*\n?', text[end:])
@@ -455,7 +500,7 @@ class Editor:
         else:
             start = row.key[0]
             end += 1 if text[end:end + 1] in ('\n', '&') else 0
-        template = self.put(start, end, '')
+        template = self.put(start, end, kept)
         # The object it was in can be empty now, and then it is a row of its own.
         empty = [name for name, r in self.fresh(template).items() if r.how == 'empty']
         self.settle(template, gone=(row.target, *gone), new=tuple(empty))
@@ -474,6 +519,7 @@ class Editor:
                 raise Cannot(f'{spoken(row.target)} cannot be renamed on its own. Rename it in the code.')
             template = text[:opened.start()] + f'<{opened[1]}{name}{opened[2] or ""}>' + text[row.start:row.end] + f'</{closed[1]}{name}>' + text[row.end + closed.end():]
         elif row.fmt in ('ISO', 'FORM'):
+            self.numbered(row.fmt, name)
             template = text[:row.key[0]] + name + text[text.index('=', row.key[0]):]
         else:
             raise Cannot(f'{spoken(row.target)} cannot be renamed. Rename it in the code.')
@@ -484,6 +530,10 @@ class Editor:
         self.settle(template, gone=(row.target,), new=added[:1] or (new,))
         self.said.append(f'{spoken(row.target)} is now called {name}')
 
+    def numbered(self, fmt, name):
+        if fmt == 'ISO' and not (re.fullmatch(r'\d{1,3}', name) and int(name) <= 128):
+            raise Cannot('A field of an ISO message is a number from 0 to 128.')
+
     def add(self, change):
         path, source = steps(change['add']), change.get('source') or '='
         if not path:
@@ -493,6 +543,7 @@ class Editor:
         if not self.now.rows and not self.now.holders:
             return self.begin(path, source, change)
         name = '.'.join(map(str, path))
+        self.numbered(self.now.format, name)
         parent, _, leaf = name.rpartition('.')
         parents = [r for r in self.now.rows if r.start is not None]
         if self.now.format == 'JSON' and self.now.holders and (change.get('exact') or not self.beside(parent, parents) or isinstance(path[-1], int)):
@@ -606,7 +657,7 @@ class Editor:
             places = [(h.start, h.end, h) for h in self.holders(path[:at])]
         template, given = self.template, self.given.get(source)
         # In a list it is added first and filled then, because the list may have to be filled with it.
-        listed = source[:1] not in '=@' and any(isinstance(part, int) for part in path) and any(isinstance(part, int) for part in parts_of(source))
+        listed = source[:1] not in '=@' and any(isinstance(part, int) for part in path) and any(isinstance(part, int) for part in self.way(source))
         typed = listed and isinstance(given, (int, float)) and isinstance(self.wanted.get(target), (int, float))
         first, how = ('=null' if typed else '=', {**change, 'typed': typed}) if listed else (source, change)
         for start, end, holder in sorted(places, key=lambda place: -place[0]):
@@ -833,7 +884,7 @@ class Editor:
         """(the row, the lists of the input that are gone through for it). A list that someone just began gets one item for every item of the list that its first field comes from."""
         if row.fmt != 'JSON' or self.now.free:
             return row, []
-        lists, inside = [], parts_of(source)
+        lists, inside = [], self.way(source)
         mine, theirs = ([n for n, part in enumerate(path) if isinstance(part, int)] for path in (row.path, inside))
         for m, n in reversed(list(zip(reversed(mine), reversed(theirs)))):
             holder = next((h for h in self.holders(row.path[:m]) if h.kind == '[' and h.count == 1), None)
@@ -951,7 +1002,7 @@ class Editor:
         asked = tests(branch)
         for test in asked:
             self.wants(test['field'])
-        paths = {test['field']: parts_of(test['field']) for test in asked}
+        paths = {test['field']: self.way(test['field']) for test in asked}
         references = {path: self.reference(field, at) for field, path in paths.items()}
         return whether(branch, references.__getitem__, literal, self.source_format, paths, self.is_number)
 
@@ -983,7 +1034,7 @@ class Editor:
         rule['message'] = message or (SAYS.get(kind, '{} is not valid').format(called, value) + (f' when {asked_in_words(when)}' if when else ''))[:300]
         found = []
         try:
-            validation_blocks([rule], {field: parts_of(field)}, self.source_format, found, direction=self.direction, expression_fn=lambda path: reference)
+            validation_blocks([rule], {field: self.way(field)}, self.source_format, found, direction=self.direction, expression_fn=lambda path: reference)
         except re.error:
             raise Cannot('This pattern cannot be read. An example of one: [0-9]{6,15}') from None
         except ValueError as exc:

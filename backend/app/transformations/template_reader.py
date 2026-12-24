@@ -848,6 +848,10 @@ PROPERTIES = ('addProps', 'additionalProperties')
 WHOLE = ((), ('request',), ('inputRequest',))
 
 
+# “response message” and “resp.code” are names too, although there is a space or a dot in them.
+SPACED = re.compile(r'[A-Za-z][\w-]*(?:[ .][\w-]+){1,5}')
+
+
 def _source(path, direction):
     """The name the workbench uses for an input field, or None when it cannot be mapped."""
     parts = [_local(p) if isinstance(p, str) else p for p in path]
@@ -860,7 +864,7 @@ def _source(path, direction):
     elif direction == 'REQUEST' and parts and parts[0] in ('request', 'inputRequest'):
         # The gateway's envelope.
         parts = parts[1:]
-    if not parts or isinstance(parts[0], int) or any(isinstance(p, str) and (not p or p[0] == '@' or re.search(r'\d{6}|[.*\s' + OPEN + ']', _bare(p))) for p in parts):
+    if not parts or isinstance(parts[0], int) or any(isinstance(p, str) and (not p or p[0] == '@' or re.search(r'\d{6}|[.*\s' + OPEN + ']', _bare(p)) and not SPACED.fullmatch(p)) for p in parts):
         return None
     return path_name(parts)
 

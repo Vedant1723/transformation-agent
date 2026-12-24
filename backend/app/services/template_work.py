@@ -22,7 +22,7 @@ from app.services import live_index, live_templates, naming, presets, samples, t
 from app.transformations import condition_ideas, contracts, conversions, http_status, matching, roles, template_words
 from app.transformations.meaning import kind_of, words
 from app.transformations.template_corrections import correct_bare_references
-from app.transformations.template_edit import Cannot, Editor, parts_of, shown_checks, steps
+from app.transformations.template_edit import Cannot, Editor, Named, parts_of, shown_checks, steps
 from app.transformations.template_outline import describe, moment_of, written_in
 from app.transformations.template_reader import PLAIN_TEXT, Unreadable, fields_in
 from app.transformations.workbench import leaves, normalize, path_name
@@ -33,13 +33,15 @@ CODE_ONLY = 'This template can only be changed in the code'
 # ------------------------------------------------------------------ samples
 
 def _named(text, fmt):
-    """{name: value} of a sample; nothing when it cannot be read."""
+    """{name: value} of a sample; nothing when it cannot be read. Its `ways` say where each stands: resp.code can be one name with a dot in it."""
+    found = Named()
     if not text or not str(text).strip():
-        return {}
+        return found
     try:
-        return {path_name(path): value for path, value in leaves(normalize(text, 'XML' if str(text).lstrip().startswith('<') else fmt)) if path}
+        found.add(leaves(normalize(text, 'XML' if str(text).lstrip().startswith('<') else fmt)))
+        return found
     except (ValueError, TypeError, KeyError, RecursionError, etree.XMLSyntaxError):
-        return {}
+        return Named()
 
 
 def _written(text, fmt):
@@ -54,7 +56,7 @@ def _given(part):
     """Every field the template can read, with its sample value."""
     found = _named(part.source, part.source_format)
     if part.direction == 'REQUEST':
-        found |= {path_name(path): value for path, value in leaves({k: v for k, v in (('headers', part.headers), ('addProps', part.properties)) if v}) if path}
+        found.add(leaves({k: v for k, v in (('headers', part.headers), ('addProps', part.properties)) if v}))
     elif http_status.used(part.template):
         found[http_status.name()] = part.properties.get(http_status.key(), 200)
     return found
@@ -286,6 +288,9 @@ def change(request, db=None):
     # A check that the document asks for is still worth adding, whatever fills the field.
     notes = {**{name: note if name not in decided else _guards(note) for name, note in part.notes.items() if name not in decided or _guards(note)}, **found}
     result = view(part.model_copy(update={'template': editor.template, 'notes': notes}), editor.said)
+    if result['test']['status'] == 'failed' and any({'remove', 'rename', 'add', 'each'} & set(item) for item in asked) and run(part)[1]['status'] == 'passed':
+        # Another part of the template counts on it, a comma of its own for example. Nothing is changed then.
+        raise HTTPException(422, f"This would break the template: {result['test']['error'].splitlines()[0].rstrip('.:')}. Change it in the code.")
     activity.step('template.changed', '; '.join(editor.said)[:500] or 'Nothing changed')
     return result
 
@@ -373,11 +378,12 @@ def realistic(ours, target, target_format, mappings):
     """Our sample with the partner's own values in it, written our way. Then what comes out can be compared with the partner's sample."""
     wanted = {path_name(p): (p, v) for p, v in leaves(normalize(target, target_format)) if p}
     sample, seen = json.loads(json.dumps(ours)), set()
+    ways = {path_name(path): path for path, _ in leaves(sample)}
     for row in mappings:
         source, (path, value) = row['source_field'], wanted.get(row['target_field'], ((), None))
         if not source or source[0] in '@=' or source in seen or source.startswith('header'):
             continue
-        node, parts = sample, parts_of(source)
+        node, parts = sample, ways.get(source) or parts_of(source)
         try:
             for part in parts[:-1]:
                 node = node[part]
@@ -600,8 +606,15 @@ def draft(request, user=None, db=None):
 
 def draft_live(request, live):
     """The same for a template that is live, against what is live now."""
+    now, same = lambda side: str(live.get(sculpt.SIDES[side][0]) or ''), lambda one, two: correct_bare_references(one)[0].split() == correct_bare_references(two)[0].split()
+    # A side that was not touched here stays as it is live, also when somebody else changed it since it was opened.
+    request = request.model_copy(update={'parts': [part.model_copy(update={'template': now(side)}) if (side := part.direction.lower()) in request.was and same(part.template, request.was[side]) else part for part in request.parts]})
     parts = [part if request.complete else part.model_copy(update={'template': as_live(part.template, str(live.get(sculpt.SIDES[part.direction.lower()][0]) or ''))}) for part in request.parts]
     result = service.draft_update('template', request.opco, request.params, records.hide(_body(request.model_copy(update={'parts': parts}), live)))
+    other = [side for part in parts if (side := part.direction.lower()) in request.was and not same(now(side), request.was[side]) and not same(now(side), part.template)]
+    if other:
+        what = ' and the '.join(other) + (' template was' if len(other) == 1 else ' templates were')
+        result = {**result, 'warnings': [f'The {what} changed in Sculpt by somebody else after you opened it here. Saving replaces that change with what you have here. Look at the lines that go, or open the template again.', *result.get('warnings', [])]}
     # References without braces that are live like that. They are only completed when a person says so.
     return {**result, 'bare': sum(len(correct_bare_references(part.template)[1]) for part in parts), 'lines': _lines(live, result['body'])}
 

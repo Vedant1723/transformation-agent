@@ -114,6 +114,8 @@ def propose(target, source, target_path=(), source_path=()):
             return f'decimals:{len(match[1])}', True
         return None
     if a != b and a.casefold() == b.casefold() and re.search(r'[A-Za-z]', a):
+        if {w.lower() for w in re.findall(r'[A-Za-z][a-z]*', str(target_path[-1]) if target_path else '')} & {'message', 'description', 'desc', 'text', 'reason', 'narration', 'note', 'remark', 'remarks'}:
+            return None  # A sentence for people. “ok” beside “OK” in two samples is no rule for the next one.
         return ('upper', True) if a == a.upper() else ('lower', True) if a == a.lower() else None
     return None
 

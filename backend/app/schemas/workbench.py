@@ -25,7 +25,7 @@ class Part(BaseModel):
     @classmethod
     def as_text(cls, value):
         import json
-        return '' if value is None else value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
+        return '' if value is None else value.lstrip('\ufeff') if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
 
 
 class ChangeRequest(BaseModel):
@@ -68,6 +68,11 @@ class TestInput(BaseModel):
     headers: dict[str, Any] = Field(default_factory=dict)
     properties: dict[str, Any] = Field(default_factory=dict)
     expect: dict[str, Any] = Field(default_factory=dict, description='As it was suggested. Empty for an input of your own.')
+
+    @field_validator('source')
+    @classmethod
+    def without_mark(cls, value):
+        return value.lstrip('\ufeff')  # What Windows puts at the start of some files.
 
 
 class TryRequest(BaseModel):
@@ -135,6 +140,7 @@ class DraftRequest(BaseModel):
     api: str = Field(default='', max_length=80, description='The standard API of a new template, such as ProcessTxn.')
     values: dict[str, Any] = Field(default_factory=dict, description='Other values of the record, such as url and httpMethod.')
     complete: bool = Field(default=False, description='Also write the braces around references that are live without them, such as $body.x.')
+    was: dict[Literal['request', 'response'], Annotated[str, Field(max_length=300_000)]] = Field(default_factory=dict, description='The live templates as they were when they were opened. Then the answer says when somebody else changed one of them since.')
     _opco = field_validator('opco')(_country)
 
     @model_validator(mode='after')

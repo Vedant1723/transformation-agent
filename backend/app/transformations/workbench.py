@@ -74,6 +74,8 @@ def normalize(payload, fmt):
         else:
             payload = strict_json(payload)
     if not isinstance(payload, dict):
+        if isinstance(payload, list):
+            raise ValueError('This sample is a list, [ … ], at its top. Leave one of its entries, { … }, and paste that.')
         raise ValueError(f'{fmt} requires an object. ISO uses a JSON object keyed by field number.')
     if fmt == 'ISO' and any(not str(k).isdigit() or not 0 <= int(k) <= 128 for k in payload):
         raise ValueError('ISO field numbers must be between 0 and 128.')
@@ -300,7 +302,8 @@ def generate(request, learned=None, similar=(), model=None, live=(), learned_for
     for target_path, rule in business_rules.items():
         for branch in rule['branches']:
             source_owner=owner(sources[branch['field']][0])
-            if source_owner is not None and source_owner!=target_owner(target_path):
+            # Outside of a list, the first item says it: a partner that answers with [{"code": "00"}].
+            if source_owner is not None and target_owner(target_path) is not None and source_owner!=target_owner(target_path):
                 raise ValueError('Collection conditions must reference the corresponding target collection.')
     samples = matching.Samples(sources)
     # A reply tells whether the payment worked. Our own status then follows it, instead of always saying what the sample says.
@@ -488,7 +491,7 @@ def generate(request, learned=None, similar=(), model=None, live=(), learned_for
                 return conversions.write_now(path[0][5:])
             if kind == 'text':
                 return ' + '.join(('(' + source_expression(sources[piece[1:-1]][0]) + present('') + ')!') if piece[0] == '{' else literal(piece)
-                                  for piece in re.findall(r'\{[^{}]+\}|[^{}]+', path[0][6:]))
+                                  for piece in re.findall(r'\{(?:[^{}]|\{[^{}]*\})+\}|[^{}]+', path[0][6:]))
             a,b = [source_expression(part) for part in parts]
             if kind == 'fullname':
                 return f'((({a})?has_content)?then({a}?string, "") + " " + (({b})?has_content)?then({b}?string, ""))?trim'

@@ -347,6 +347,8 @@ def is_result_code(path):
 
 
 def speaks_of_outcome(path):
+    if tuple(path) == ('39',):
+        return True  # The response code of an ISO 8583 message.
     found = set(words(leaf(path)))
     return bool(found & {'status', 'success', 'result'}) or 'code' in found and (len(found) == 1 or bool(found & {'response', 'return', 'error', 'result'}))
 
@@ -367,13 +369,17 @@ def failure_of(value):
 def indicator(sources, known=()):
     """The field of a reply that tells whether it worked: (name, value), or None. `known`: names that live templates ask for it."""
     found = []
-    codes = [(name, value) for name, (path, value) in sources.items() if value not in ('', None) and not any(isinstance(p, int) for p in path) and 'code' in words(leaf(path)) and speaks_of_outcome(path)]
+    # A partner that answers with [{"code": "00"}] or {"result": [{…}]}: everything stands in one item, so it is not one of several.
+    every = [path for name, (path, _) in sources.items() if not name.startswith('@') and path]
+    wrapper = max((path[:at + 1] for path in every[:1] for at, part in enumerate(path) if part == 0 and isinstance(part, int) and all(other[:at + 1] == path[:at + 1] for other in every)), key=len, default=())
+    listed = lambda path: any(isinstance(p, int) for p in path[len(wrapper):])
+    codes = [(name, value) for name, (path, value) in sources.items() if value not in ('', None) and not listed(path) and 'code' in words(leaf(path)) and speaks_of_outcome(path)]
     texts = [value for path, value in sources.values() if set(words(leaf(path))) & {'message', 'description', 'text', 'reason'} and str(value).strip().casefold() in SUCCESS_WORDS]
     if len(codes) == 1 and texts and not _good(codes[0][1]):
         return codes[0]  # “7101, Success”: the partner's own code for success. The words beside it are for people.
     for name, (path, value) in sources.items():
         taught = str(leaf(path)).lower() in known
-        if any(isinstance(p, int) for p in path) or value in ('', None) or not (taught or speaks_of_outcome(path)) or not _good(value, path):
+        if listed(path) or value in ('', None) or not (taught or speaks_of_outcome(path)) or not _good(value, path):
             continue
         plain = re.sub(r'[^a-z]', '', str(leaf(path)).lower())
         found.append((INDICATORS.index(plain) if plain in INDICATORS else len(INDICATORS), len(path), name, value))
