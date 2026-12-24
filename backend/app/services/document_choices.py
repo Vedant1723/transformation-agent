@@ -30,7 +30,7 @@ def _hash(*parts):
 def signatures(item):
     """([keys that mean the same API], the key of its name alone or None)."""
     name = '' if str(item.get('name') or '').startswith('Operation ') else same_name(str(item.get('name') or ''))
-    place = route(item.get('url')) + '?' + place_query(item.get('url')) if route(item.get('url')) else ''
+    place = route(purpose.as_written(item)) + '?' + place_query(purpose.as_written(item)) if route(purpose.as_written(item)) else ''
     side = lambda record: sorted(names_of(record['payload'], record.get('format') or 'JSON')) if record and record.get('payload') is not None else []
     fields = [side(item.get('request')), side(item.get('response'))]
     fields = fields if sum(map(len, fields)) >= 3 else None

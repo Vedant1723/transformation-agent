@@ -16,7 +16,8 @@ from app.core import activity
 from app.core.observability import traced
 from app.core.parallel import together
 from app.services import template_work
-from app.transformations import billing_terms, diagnostics, matching, roles, template_reader as reader
+from app.transformations import billing_terms, diagnostics, http_status, matching, roles, template_reader as reader
+from app.transformations.business_conditions import SAYS, check_test, chosen, holds, tests
 from app.transformations.meaning import kind_of, words
 from app.transformations.payload_scenarios import build_scenarios
 from app.transformations.template_corrections import correct_bare_references
@@ -66,7 +67,7 @@ def _with(part, changes):
     """The sample with these values in it: {field: value, or MISSING}."""
     headers, properties, rest = copy.deepcopy(part.headers), copy.deepcopy(part.properties), {}
     for name, value in changes.items():
-        bag = part.direction == 'REQUEST' and {'headers': headers, 'addProps': properties}.get(name.split('.')[0])
+        bag = {'headers': headers, 'addProps': properties}.get(name.split('.')[0]) if part.direction == 'REQUEST' else properties if name == http_status.name() else None
         if isinstance(bag, dict):
             _put(bag, parts_of(name)[1:], value)
         else:
@@ -99,25 +100,13 @@ def _number(value):
         return None
 
 
-def _holds(branch, value):
-    """Is this condition true for a field with this value?"""
-    operator, wanted = branch['operator'], branch.get('value')
-    there = value is not MISSING and value is not None
-    if operator in ('exists', 'not_exists'):
-        return there == (operator == 'exists')
-    if not there:
-        return False
-    if operator in ('in', 'not_in'):
-        return (_text(value) in map(_text, wanted)) == (operator == 'in')
-    one, two = _number(value), _number(wanted)
-    if operator in ('eq', 'ne'):
-        same = one == two if type(wanted) in (int, float) else _text(value) == _text(wanted)
-        return same == (operator == 'eq')
-    return one is not None and two is not None and {'gt': one > two, 'gte': one >= two, 'lt': one < two, 'lte': one <= two}[operator]
+def _holds(test, value):
+    """Is this comparison true for a field with this value?"""
+    return holds(test, None if value is MISSING else value)
 
 
 def _fitting(branch, sample):
-    """A value for which this condition is true."""
+    """A value for which this comparison is true."""
     operator, wanted = branch['operator'], branch.get('value')
     if operator == 'not_exists':
         return MISSING
@@ -190,23 +179,42 @@ def suggested(part, opco=''):
 
 
 def _by_rules(rows, given, leaf, add):
-    """One input for every value that a condition asks for, and one for anything else. The table says what comes of each."""
-    rules = [row for row in rows if row.get('rule')]
-    asked = {}
+    """One input for every branch of a condition, one for anything else, and one without each field that it asks for. The table says what comes of each."""
+    rules, asked, tried = [row for row in rows if row.get('rule')], {}, [{}]
     for row in rules:
         for branch in row['rule']['branches']:
-            asked.setdefault(branch['field'], []).append(branch)
-    for field, branches in list(asked.items())[:4]:
-        sample = given.get(field, MISSING)
-        tried = [sample]
-        values = [_fitting(branch, sample) for branch in branches] + [_refused('' if sample is MISSING else sample)]
-        for value in values:
-            if any(value is one or MISSING not in (value, one) and _text(value) == _text(one) for one in tried) or len(tried) > 5:
-                continue
-            tried.append(value)
-            at = lambda name: value if name == field else given.get(name, MISSING)
-            fields = {row['target_field']: next((b['then'] for b in row['rule']['branches'] if _holds(b, at(b['field']))), row['rule']['else']) for row in rules}
-            add(f'{leaf(field)} is missing' if value is MISSING else f'{leaf(field)} is {_text(value) or "empty"}', {field: value}, fields=fields)
+            for test in tests(branch):
+                asked.setdefault(test['field'], []).append(test)
+    value_of = lambda name: 200 if name == http_status.name() and name not in given else given.get(name, MISSING)
+    alike = lambda one, other: one is other or MISSING not in (one, other) and _text(one) == _text(other)
+    called = lambda name: 'HTTP status' if name == http_status.name() else leaf(name)
+
+    def attempt(changes):
+        changes = {name: value for name, value in changes.items() if not alike(value, value_of(name))}
+        if len(tried) > 14 or any(set(one) == set(changes) and all(alike(one[name], changes[name]) for name in one) for one in tried):
+            return
+        tried.append(changes)
+
+        def at(name):
+            value = changes.get(name, value_of(name))
+            return None if value is MISSING else value
+        fields = {}
+        for row in rules:
+            value, source = chosen(row['rule'], at)
+            if not source:
+                fields[row['target_field']] = value
+            elif not any(one.get(key) for one in [row['rule'], *row['rule']['branches']] for key in ('format', 'else_format')):
+                fields[row['target_field']] = '' if at(source) is None else at(source)
+        add(' and '.join(f'{called(name)} is missing' if value is MISSING else f'{called(name)} is {_text(value) or "empty"}' for name, value in changes.items()), changes, fields=fields)
+    for row in rules:
+        for branch in row['rule']['branches']:
+            wanted = [test for test in tests(branch) if not _holds(test, value_of(test['field']))]
+            attempt({test['field']: _fitting(test, value_of(test['field'])) for test in (wanted[:1] if branch.get('any') else wanted)})
+    for field, comparisons in list(asked.items())[:5]:
+        sample = value_of(field)
+        attempt({field: _refused('' if sample is MISSING else sample) if field != http_status.name() else 500})
+        if field != http_status.name() and any(test['operator'] in ('exists', 'not_exists') for test in comparisons):
+            attempt({field: MISSING})
     return set(asked)
 
 
@@ -379,7 +387,7 @@ def _run(part, one):
     tried = part.model_copy(update={'source': one.source, 'headers': one.headers, 'properties': one.properties, 'made': False})
     if tried.source.strip():
         whole, _ = correct_bare_references(part.template)
-        done = sculpt.render(whole, part.direction, tried.source, tried.headers, tried.properties, part.source_format, part.target_format)
+        done = sculpt.render(whole, part.direction, tried.source, tried.headers, http_status.bag(tried.properties, whole) if part.direction == 'RESPONSE' else tried.properties, part.source_format, part.target_format)
     else:
         done = {'status': 'failed', 'error': 'The input is empty.', 'output': '', 'note': ''}
     status, error, expect = done['status'], done['error'], one.expect or {}
@@ -388,7 +396,8 @@ def _run(part, one):
     ok, said, fixes = _judged(part, expect, status, error, done['output'], stopped, done['note'])
     if (ok is False or ok is None and status == 'failed') and not stopped:
         fixes = _fixes(part, tried, error if status == 'failed' else said, template_work._given(tried), str(expect.get('field') or '') if expect.get('kind') == 'missing' else '')
-    return {'id': one.id, 'status': 'stopped' if stopped else status, 'ok': ok, 'said': said, 'error': re.sub(r'^The saved sample', 'The input', error), 'output': done['output'], 'fixes': fixes[:3]}
+    return {'id': one.id, 'status': 'stopped' if stopped else status, 'ok': ok, 'said': said, 'error': re.sub(r'^The saved sample', 'The input', error), 'output': done['output'], 'fixes': fixes[:3],
+            'values': {name: None if value is None else _text(value) for name, value in list(template_work._written(done['output'], part.target_format).items())[:300]} if status == 'passed' else {}}
 
 
 def _judged(part, expect, status, error, output, stopped, note):
@@ -396,6 +405,8 @@ def _judged(part, expect, status, error, output, stopped, note):
     kind = expect.get('kind', '')
     if status == 'untested':
         return None, note or 'It could not be run.', []
+    if kind == 'own':
+        return _as_wanted(part, expect, status, error, output, stopped)
     if kind == 'stops':
         return bool(stopped), 'Stopped, as it should be' if stopped else 'It was not stopped' if status == 'passed' else _first(error), []
     if kind == 'missing' and status == 'failed' and (stopped or _blames(error, str(expect.get('field')).split('.')[-1])):
@@ -418,6 +429,32 @@ def _judged(part, expect, status, error, output, stopped, note):
         if different:
             return None, f'Works. Compared with the sample, {different[0]}' + (f', and {len(different) - 1} more' if len(different) > 1 else ''), []
     return True, 'Works', []
+
+
+def _as_wanted(part, expect, status, error, output, stopped):
+    """A test case that a person wrote: it says whether it works or stops, and what stands in the output."""
+    if expect.get('stops'):
+        said = str(expect.get('text') or '').strip()
+        if status != 'failed':
+            return False, 'It should stop, and it works', []
+        about = stopped or _first(error)
+        return (True, f'Stopped, as it should be: {about}', []) if said.lower() in (error + about).lower() else (False, f'It stops with another message: {about}', [])
+    if status == 'failed':
+        return False, f'Stopped by a check: {stopped}' if stopped else _first(error), []
+    made, wrong, checks = template_work._written(output, part.target_format), [], [one for one in expect.get('checks') or [] if isinstance(one, dict) and one.get('field')]
+    for one in checks[:200]:
+        name, operator, value = str(one['field']), one.get('operator') or 'eq', one.get('value')
+        is_ = made.get(name)
+        try:
+            check_test({'field': name, 'operator': operator, 'value': value})
+        except ValueError:
+            return False, f'The check of {spoken(name)} is not complete', []
+        fine = is_ in (None, '') if operator == 'eq' and value == '' else _alike(is_ or '', value) if operator == 'eq' else holds({'operator': operator, 'value': value}, is_)
+        if not fine:
+            wrong.append(f'{spoken(name)} is {is_ or ("empty" if name in made else "not in the output")}' + ('' if 'exists' in operator else f', and should be {SAYS[operator][3:] + " " if operator != "eq" else ""}{", ".join(map(_text, value)) if isinstance(value, list) else _text(value) or "empty"}'))
+    if wrong:
+        return False, '. '.join(wrong[:3]) + (f'. And {len(wrong) - 3} more' if len(wrong) > 3 else ''), []
+    return True, f'As it should be, {len(checks)} {"value" if len(checks) == 1 else "values"} checked' if checks else 'Works', []
 
 
 def _alike(made, value):

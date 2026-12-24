@@ -8,7 +8,7 @@ from lxml import etree
 from app.core.parallel import together
 from app.transformations.json_validation import strict_json
 from app.transformations.payload_generator import generate_payload
-from app.transformations import template_tools
+from app.transformations import http_status, template_tools
 from app.transformations.runtime_client import FreeMarkerRuntimeClient
 from app.transformations.workbench import leaves, normalize, path_name, xml_root
 
@@ -179,13 +179,14 @@ def test_side(part):
     if not NOT_CONTENT.sub('', template):
         result['note'] = 'The template only sets up variables, so it sends no body. There is nothing to test.'
         return result
-    sample, headers, properties = unwrap(part['source']) if side == 'request' else (part['source'], {}, {})
+    called = http_status.bag(part.get('properties'), template)
+    sample, headers, properties = unwrap(part['source']) if side == 'request' else (part['source'], {}, called)
     if _empty(sample, source_format):
         try:
             made = generate_payload(template, source_format, side.upper())['input_payload']
             # A request sample comes in Sculpt's structure; the renderer takes its parts separately.
             result['input'] = made if isinstance(made, str) else json.dumps(made, ensure_ascii=False, indent=2)
-            sample, headers, properties = unwrap(result['input']) if side == 'request' else (result['input'], {}, {})
+            sample, headers, properties = unwrap(result['input']) if side == 'request' else (result['input'], {}, called)
             result['note'] = 'No sample is saved with this template, so I made one from the fields it reads.'
         except (ValueError, KeyError, TypeError) as exc:
             if re.search(r'\$\{|<#(?:list|if)\b', template):

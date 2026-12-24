@@ -10,6 +10,7 @@ import re
 
 from lxml import etree
 
+from app.transformations import http_status
 from app.transformations.request_context import without
 from app.transformations.template_corrections import correct_bare_references
 from app.transformations.workbench import path_name
@@ -850,6 +851,8 @@ WHOLE = ((), ('request',), ('inputRequest',))
 def _source(path, direction):
     """The name the workbench uses for an input field, or None when it cannot be mapped."""
     parts = [_local(p) if isinstance(p, str) else p for p in path]
+    if direction != 'REQUEST' and len(parts) == 2 and parts[0] in PROPERTIES and parts[1] == http_status.key():
+        return http_status.name()
     if parts and parts[0] in HEADERS + PROPERTIES and not (direction != 'REQUEST' and parts[0] == 'header' and len(parts) > 1):  # Many partners put the result code in a header object of the reply.
         if direction != 'REQUEST' or len(parts) == 1:
             return None

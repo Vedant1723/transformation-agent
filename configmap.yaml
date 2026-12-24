@@ -24,6 +24,10 @@ data:
   JAVA_RUNTIME_TLS_VERIFY: "true"
   # Biller AI, from the Biller Onboarding Collection. {opco} becomes the lower-case country code, such as tz.
   # Token and x-channel-name come from the settings above. See docs/BILLER_AI.md.
+  # Stands in for the address of a partner whose document does not give one.
+  PARTNER_DUMMY_URL: "https://dummy.partner.example"
+  # The additional property that carries the HTTP status of the partner when Sculpt runs a response template.
+  HTTP_STATUS_PROPERTY: "httpStatusCode"
   ESB_BASE_URL: "https://apps.{opco}.uat.esb.k8s.africa.airtel.itm"
   ESB_PATH_BILLER_LIST: "/abps/billers"
   ESB_PATH_BILLER_CATEGORIES: "/arch-in/web/abps/biller-categories"

@@ -100,6 +100,8 @@ Addresses are only in configuration, never in the code. The UI lists any that ar
 | `ESB_SERVICE_ID`, `ESB_CHANNEL_NAME` | `x-service-id` and `x-channel-name` | `INGRESS_SERVICE_ID`, `INGRESS_CHANNEL_NAME` |
 | `ESB_APP_VERSION` | `x-app-version` | `1.0.0` |
 | `ESB_ALLOW_WRITES` | `true` or `false`. With `false` everything can be read and tried, the page says **Read only**, and nothing can be saved, created or replicated | on only when the host name has a test label such as `uat`, `dev`, `sit` or `qa` |
+| `PARTNER_DUMMY_URL` | Stands in for the domain of a partner whose document does not say it | `https://dummy.partner.example` |
+| `HTTP_STATUS_PROPERTY` | The additional property that carries the HTTP status of the partner in a response template. Without that property at run time, the other conditions decide | `httpStatusCode` |
 | `TEMPLATE_LEARNING_EVERY_HOURS` | How often the live templates of every country are read again to learn from them. The first time is within a minute of the start | `0`: only when a person starts it |
 
 | Path setting | Sent with it |
@@ -151,7 +153,7 @@ and what it writes for the sample. All paths are under `/transformation-agent/ap
 | `POST /open` | The same for any template text, with or without a sample |
 | `POST /build` | Templates for both sides from samples of the partner, or from anything pasted: JSON, XML, ISO lines, cURL with its reply, a template, a Sculpt record. Our side comes from a standard API (`preset`, or the one that fits), or from our own samples: `"ours": {"request": …, "response": …}` |
 | `POST /change` | One change, or several: `{"target": "status", "source": "result_code"}`, or in words, `send the date as 22/12/2026` |
-| `POST /test` | Tries a template with inputs. Without `inputs` it suggests those worth trying; with them it says what each gives (`runs`), whether that is as it should be, and what would put it right |
+| `POST /test` | Tries a template with inputs. Without `inputs` it suggests those worth trying; with them it says what each gives (`runs`), whether that is as it should be, and what would put it right. A test case of one's own says what it expects: `"expect": {"kind": "own", "checks": [{"field": "status", "operator": "eq", "value": "FAILED"}]}`, or `{"kind": "own", "stops": true, "text": "part of the message"}` |
 | `POST /approve` | Remembers how the fields are filled, for the next partner |
 | `POST /draft` | What saving to Sculpt would change, line by line. The answer goes to `/biller-ai/apply`, which saves it |
 | `POST /elsewhere` | The same change in the other countries of this partner, as a draft for each |

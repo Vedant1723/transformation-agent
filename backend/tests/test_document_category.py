@@ -181,7 +181,7 @@ ADDRESSES = {
     'URL: {{base_url}}/v2/pay': '{{base_url}}/v2/pay',
     'POST {baseUrl}/v2/pay': '{baseUrl}/v2/pay',
     'Endpoint: /v1/bill': '/v1/bill',
-    'End-point: v1/bill/check': 'v1/bill/check',
+    'End-point: v1/bill/check': '/v1/bill/check',
     'URL: https://api.example.test/v1/bill.': 'https://api.example.test/v1/bill',
     'Endpoint | api.example.test/pay': 'api.example.test/pay',
     'URL: <host>:8080/pay': '<host>:8080/pay',
@@ -202,7 +202,7 @@ ADDRESSES = {
 @pytest.mark.parametrize('line', ADDRESSES)
 def test_the_address_is_read_as_written(line):
     document = f'# Demo\n## Bill Enquiry\nReturns the bill details.\n{line}\nSample request\n{{"billNo": "1"}}\nSample response\n{{"code": "00"}}\n'
-    assert (parse_document('a.md', document.encode())['operations'][0]['url'] or None) == ADDRESSES[line]
+    assert (parse_document('a.md', document.encode())['operations'][0]['path'] or None) == ADDRESSES[line]
 
 
 @pytest.mark.parametrize('description, filled', [

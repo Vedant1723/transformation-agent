@@ -14,7 +14,8 @@ import json
 import re
 
 from app.transformations import billing_terms, conversions, template_reader as reader
-from app.transformations.business_conditions import OPERATORS, render as render_condition
+from app.transformations import http_status
+from app.transformations.business_conditions import OPERATORS, RULE, check, fields, render as render_condition, same_tests, tests
 from app.transformations.meaning import words
 from app.transformations.template_outline import MARKER, Row, _bare, absent, condition, default_of, outline
 from app.transformations.template_reader import Unreadable
@@ -33,6 +34,11 @@ def parts_of(name):
 def steps(name):
     """The way to a new field. items[].code, items[0].code and items.0.code are the same place."""
     return parts_of(re.sub(r'\[\s*(\d*)\s*\]', lambda found: f'.{found[1] or 0}', str(name).strip()).strip('.'))
+
+
+def _asked(rule):
+    field = rule['branches'][0]['field']
+    return 'the HTTP status' if field == http_status.name() else spoken(field)
 
 
 def spoken(name):
@@ -99,6 +105,8 @@ class Editor:
     def reference(self, name, at):
         """How the template at this place reads an input field: the shortest way through its own variables."""
         path = parts_of(name)
+        if self.direction != 'REQUEST' and name == http_status.name():
+            return http_status.expression()
         if self.given and name not in self.given and not any(n.startswith(name + '.') for n in self.given):
             raise Cannot(f'The input has no field {spoken(name)}.')
         env, metadata = self.scope(at), self.direction == 'REQUEST' and path[0] in ('headers', 'addProps')
@@ -365,15 +373,15 @@ class Editor:
     def set_rule(self, row, rule):
         before, target, path = row.rule, row.target, row.path
         self.write_rule(row, rule)
-        with_it = self.follow(target, before, rule) if before and set(words(path[-1])) & {'status', 'success'} else []
-        self.said.append(f'{spoken(target)} now depends on {spoken(rule["branches"][0]["field"])}' + (f', and {" and ".join(map(spoken, with_it))} with it' if with_it else ''))
+        plain = lambda one: not one.get('else_from') and not any(b.get('from') for b in one['branches'])
+        with_it = self.follow(target, before, rule) if before and plain(before) and plain(rule) and set(words(path[-1])) & {'status', 'success'} else []
+        self.said.append(f'{spoken(target)} now depends on {_asked(rule)}' + (f', and {" and ".join(map(spoken, with_it))} with it' if with_it else ''))
 
     def follow(self, target, before, rule):
         """Our code and message depend on the same conditions as our status. When those change, they go along: 200 stays where it says SUCCESS."""
-        asks = lambda one: [(b['field'], b['operator'], str(b.get('value', ''))) for b in one['branches']]
         says = lambda one: [str(b['then']) for b in one['branches']] + [str(one.get('else', ''))]
         moved = []
-        for name in [r.target for r in self.now.rows if r.rule and r.target != target and set(words(r.path[-1])) & {'code', 'message', 'description', 'text'} and asks(r.rule) == asks(before)]:
+        for name in [r.target for r in self.now.rows if r.rule and r.target != target and set(words(r.path[-1])) & {'code', 'message', 'description', 'text'} and same_tests(r.rule, before) and not r.rule.get('else_from') and not any(b.get('from') for b in r.rule['branches'])]:
             other = self.row(name)
             means = dict(zip(says(before), says(other.rule)))
             if not set(says(rule)) <= set(means):
@@ -387,8 +395,11 @@ class Editor:
 
     def write_rule(self, row, rule):
         branches, other = rule.get('branches') or [], rule.get('else', '')
-        if not 1 <= len(branches) <= 10 or any(b.get('operator') not in OPERATORS or not b.get('field') for b in branches):
-            raise Cannot('A rule needs one to ten conditions, each with a field and a comparison.')
+        rule = {**{k: v for k, v in rule.items() if k in RULE}, 'branches': branches, 'else': other}
+        try:
+            check(rule)
+        except ValueError as exc:
+            raise Cannot(str(exc)) from exc
         kind = self.kind(row)
 
         def constant(value):
@@ -397,10 +408,24 @@ class Editor:
             if kind in ('text', 'number', 'boolean'):
                 return 'null' if value is None else conversions.fixed(str(value), 'text')
             return conversions.fixed('' if value is None else str(value), kind)
-        paths = {b['field']: parts_of(b['field']) for b in branches}
+        for name in fields(rule):
+            self.wants(name)
+        paths = {t['field']: parts_of(t['field']) for b in branches for t in tests(b)}
         references = {path: self.reference(field, row.start) for field, path in paths.items()}
-        text = render_condition({'branches': branches, 'else': other}, references.__getitem__, constant, literal, self.source_format, paths)
+        text = render_condition(rule, references.__getitem__, constant, literal, self.source_format, paths, lambda name, conversion: self.written(row, name, conversion or None)[0], self.is_number)
+        if 'MMM' in text and 'locale' not in self.template:
+            raise Cannot('A date with the name of the month cannot be written in a condition. Choose another format.')
         self.settle(self.put(row.start, row.end, text), moved=(row.target,))
+
+    def wants(self, name):
+        """A field that the sample does not have yet can be asked for all the same: a condition is often about one that is not always there."""
+        if name not in self.given and not any(n.startswith(name + '.') for n in self.given) and re.fullmatch(r'[\w-]+(?:\.[\w-]+)*', name):
+            self.given[name] = None
+
+    def is_number(self, name):
+        """Does the input have a number here? A text of digits is none."""
+        value = self.given.get(name)
+        return isinstance(value, (int, float)) and not isinstance(value, bool) or self.direction != 'REQUEST' and name == http_status.name()
 
     # -------------------------------------------------------------- fields that come, go or get another name
 

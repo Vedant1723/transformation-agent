@@ -19,7 +19,7 @@ from app.knowledge.postgres_repository import PostgresKnowledgeRepository
 from app.knowledge.service import KnowledgeService
 from app.schemas.transformations import TransformationChatRequest
 from app.services import live_index, live_templates, naming, presets, samples, template_review, transformations
-from app.transformations import contracts, conversions, matching, roles, template_words
+from app.transformations import condition_ideas, contracts, conversions, http_status, matching, roles, template_words
 from app.transformations.meaning import kind_of, words
 from app.transformations.template_corrections import correct_bare_references
 from app.transformations.template_edit import Cannot, Editor, parts_of, shown_checks, steps
@@ -55,6 +55,8 @@ def _given(part):
     found = _named(part.source, part.source_format)
     if part.direction == 'REQUEST':
         found |= {path_name(path): value for path, value in leaves({k: v for k, v in (('headers', part.headers), ('addProps', part.properties)) if v}) if path}
+    elif http_status.used(part.template):
+        found[http_status.name()] = part.properties.get(http_status.key(), 200)
     return found
 
 
@@ -76,7 +78,7 @@ def run(part, opco=''):
             pass  # Below it is said why.
     side = part.direction.lower()
     source = sculpt.wrap(part.source, part.headers, part.properties, part.source_format) if side == 'request' and part.source.strip() else part.source
-    found = sculpt.test_side({'side': side, 'template': part.template, 'source': source, 'expected': '', 'sourceFormat': part.source_format, 'targetFormat': part.target_format, 'type': sculpt.kind_of(part.source_format, part.target_format)})
+    found = sculpt.test_side({'side': side, 'template': part.template, 'source': source, 'expected': '', 'properties': part.properties, 'sourceFormat': part.source_format, 'targetFormat': part.target_format, 'type': sculpt.kind_of(part.source_format, part.target_format)})
     if not part.source.strip() and found['input']:
         body, headers, properties = sculpt.unwrap(found['input']) if side == 'request' else (found['input'], {}, {})
         part = part.model_copy(update={'source': body, 'headers': headers, 'properties': properties, 'made': True})
@@ -119,13 +121,13 @@ def view(part, said=(), opco=''):
         note = part.notes.get(name)
         if note:
             # What generation said still holds while the field is filled the same way.
-            row.update({k: v for k, v in note.items() if k in ('confidence', 'reason', 'check', 'suggestions') and note.get('as') in (None, row['source_field'] or row['kind'])})
+            row.update({k: v for k, v in note.items() if k in ('confidence', 'reason', 'check', 'suggestions', 'added') and note.get('as') in (None, row['source_field'] or row['kind'])})
         if row['kind'] == 'field' and given and row['source_field'] not in given and not any(n.startswith(row['source_field'] + '.') for n in given):
             row['missing'] = True  # The sample has no such field, so the output shows nothing.
         if row.get('check') and row['kind'] == 'fixed' and given:
             # What fits best in the input as it is now, which may have been changed since.
             known = [source for source in row.get('suggestions') or [] if source in given]
-            pool = pool or {source: (parts_of(source), value) for source, value in given.items()}
+            pool = pool or {source: (parts_of(source), value) for source, value in given.items() if source != http_status.name()}
             row['suggestions'] = known or matching.suggestions(parts_of(name), wanted.get(name), pool)
         if row.get('check') and row['kind'] == 'fixed' and (bag := bag if bag is not None else _bag(part)):
             own = str(matching.leaf(parts_of(name)))
@@ -140,8 +142,10 @@ def view(part, said=(), opco=''):
     for row in rows:
         for name in [row['source_field'], *(row.get('reads') or [])]:
             used[name] = used.get(name, 0) + 1
-    sources = [{'name': name, 'value': _short(value), 'used': used.get(name, 0)} for name, value in given.items() if not re.search(r'\.[1-9]\d*(\.|$)', name)]
-    return {**part.model_dump(exclude={'notes'}), 'template': template, 'rows': rows, 'checks': checks, 'lists': lists, 'sources': sources, 'test': test, 'unreadable': problem, 'completed': len(completed), 'said': list(said), 'not_sent': absent,
+    sources = [{'name': name, 'value': _short(value), 'used': used.get(name, 0)} for name, value in given.items() if not re.search(r'\.[1-9]\d*(\.|$)', name) and name != http_status.name()]
+    if part.direction == 'RESPONSE' and rows:
+        sources.append({'name': http_status.name(), 'value': str(part.properties.get(http_status.key(), 200)), 'used': used.get(http_status.name(), 0), 'http': True})
+    return {**part.model_dump(exclude={'notes'}), 'template': template, 'rows': rows, 'checks': checks, 'lists': lists, 'sources': sources, 'test': test, 'unreadable': problem, 'completed': len(completed), 'said': list(said), 'ideas': condition_ideas.ideas(part.direction, rows, given, part.notes) if rows else [], 'not_sent': absent,
             'to_check': sum(bool(row.get('check')) for row in rows), 'notes': {name: note for name, note in part.notes.items() if name in sent}}
 
 
@@ -198,9 +202,34 @@ def _short(value):
 
 @traced('app.services.template_work.open_part', level=20)
 def open_part(part):
-    result = view(part)
+    result = view(_with_ideas(part.model_copy(update={'auto': False})) if part.auto else part)
     activity.step('template.opened', f"Opened a {part.direction.lower()} template: {len(result['rows'])} fields, " + (f"test {result['test']['status']}" if not result['unreadable'] else 'code only'))
     return result
+
+
+def _with_ideas(part):
+    """The part with the conditions that its document says. Each stays in the table with the sentence it comes from."""
+    added, notes = [], dict(part.notes)
+    if not any(one.get('sure') for note in notes.values() for one in note.get('ideas') or []):
+        return part
+    try:
+        editor = _editor(part)
+    except Unreadable:
+        return part
+    for name, note in part.notes.items():
+        for one in note.get('ideas') or []:
+            if not one.get('sure'):
+                continue
+            try:
+                editor.apply({'target': name, 'rule': one['rule']})
+            except (Cannot, Unreadable, ValueError, KeyError):
+                continue  # It is still offered on the page.
+            added.append(name)
+            notes[name] = {'confidence': 1, 'reason': one['why'], 'check': False, 'as': 'rule', 'added': True}
+            break
+    if added:
+        activity.step('template.conditions', f"Added {len(added)} {'condition' if len(added) == 1 else 'conditions'} that the document says")
+    return part.model_copy(update={'template': editor.template, 'notes': notes})
 
 
 @traced('app.services.template_work.change', level=20)

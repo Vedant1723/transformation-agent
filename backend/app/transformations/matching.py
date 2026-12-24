@@ -400,8 +400,5 @@ def outcome(name, value, tells):
 
 def in_words(rule):
     """SUCCESS when responseCode is 00, otherwise FAILED."""
-    says = {'eq': 'is', 'ne': 'is not', 'gt': 'is more than', 'gte': 'is at least', 'lt': 'is less than', 'lte': 'is at most', 'in': 'is one of', 'not_in': 'is none of', 'exists': 'is there', 'not_exists': 'is missing'}
-    show = lambda v: 'empty' if v in ('', None) else ', '.join(map(str, v)) if isinstance(v, list) else str(v).lower() if isinstance(v, bool) else str(v)
-    called = lambda name: re.sub(r'\{[^}]*\}', '', str(name)).split('.')[-1]
-    parts = [f"{show(b['then'])} when {called(b['field'])} {says[b['operator']]}{'' if 'exists' in b['operator'] else ' ' + show(b.get('value'))}" for b in rule['branches']]
-    return ', '.join(parts) + f", otherwise {show(rule['else'])}"
+    from app.transformations.business_conditions import in_words as said
+    return said(rule)

@@ -58,6 +58,12 @@ the way it is for every other API: by what is said about it, its name, its field
 A proxy in front of the service may refuse large requests with a 413 (ingress-nginx: over 1 MB). Documents can therefore also arrive in
 parts; see [Large documents](#large-documents).
 
+### The address
+
+`document_address.py` gives every API its whole `url`. The domain is taken from a base URL, a table of environments, or a sentence of the document; `domains` lists all
+of them, UAT first, and `path` keeps the address as the document writes it. When the document has no domain, `PARTNER_DUMMY_URL` stands in, with `dummyUrl: true` and
+the reason in `addressNote`. The page shows that, and one entry of the real domain changes every API of the document.
+
 ## Standard APIs
 
 The built-in formats are made-up examples. Save the real ones once, in the UI or with:
@@ -261,7 +267,7 @@ sent in parts, and the UI does this by itself:
 `GET /transformation-agent/ready` returns `data.api_level` (`backend/app/version.py`). The UI compares it with the level it needs and says so
 when the deployed backend is older. Level 1: documents in parts. Level 2: learning from live templates. Level 3: templates as a table, one search,
 what is worth a look, and the same change in other countries. Level 4: the control room, and putting a record back to how it was. Level 5: groups and lists in
-templates. Level 6: replicating several templates. Level 7: how an API of a document was recognised, and choices that are remembered. A backend without `api_level` is older than all of them. An older UI keeps working with a newer backend.
+templates. Level 6: replicating several templates. Level 7: how an API of a document was recognised, and choices that are remembered. Level 8: conditions that are found, test cases of one's own, and whole addresses. A backend without `api_level` is older than all of them. An older UI keeps working with a newer backend.
 
 ## Tests
 

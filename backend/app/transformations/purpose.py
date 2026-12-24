@@ -526,7 +526,7 @@ def settle(purpose, item):
     # "Site status" is information about something else; "check status" alone is asked after a payment.
     named = [w for w in name_words(item.get('name')) if w not in STATUS and w not in _NAME['read'] and w not in INFO]
     votes = Counter()
-    for found, points in (by_name(name_words(item.get('name'))), by_fields(item.get('request'), item.get('response'))[:2], by_address(item.get('method'), item.get('url'))):
+    for found, points in (by_name(name_words(item.get('name'))), by_fields(item.get('request'), item.get('response'))[:2], by_address(item.get('method'), as_written(item))):
         if found != LOOKUP or set(named) & (PARTY | ACCOUNT):
             votes[{LOOKUP: ACCOUNT_STATUS}.get(found, found)] += points
     if votes[ACCOUNT_STATUS] > votes[TXN_STATUS]:
@@ -550,6 +550,11 @@ def allowed(found, item):
     return found
 
 
+def as_written(item):
+    """The address as it stands in the document, without the domain that was put in front of it, or the dummy one: neither says what the API does."""
+    return item['path'] if item.get('path') is not None else item.get('url')
+
+
 # An address where a caller signs in. The token of a prepaid meter is none.
 _LOGIN = re.compile(r'(?i)^(?!.*(?:meter|vend|electric|prepaid|purchase|card)).*/(?:(?:access|auth|generate|get|create)?[-_]?token|login|log-in|sign-?in|oauth2?|auth(?:enticate|entication|orize)?)/?$')
 
@@ -558,7 +563,7 @@ def without_words(item, learned=None):
     """When the document says nothing about an API: (purpose or None, is it sure, why, the telling words) from its name, fields and address.
 
     learned: (purpose, points) of what people said about APIs like this one."""
-    name, fields, address = by_name(name_words(item.get('name'))), by_fields(item.get('request'), item.get('response')), by_address(item.get('method'), item.get('url'))
+    name, fields, address = by_name(name_words(item.get('name'))), by_fields(item.get('request'), item.get('response')), by_address(item.get('method'), as_written(item))
     if (item.get('request') or {}).get('format') == 'XML':
         address = (None, 0)  # All SOAP messages go to one address, so it says nothing about any of them.
     if len(re.findall(r'[A-Za-z]+', str(item.get('name') or ''))) >= 4:
@@ -567,7 +572,7 @@ def without_words(item, learned=None):
         if len(kinds) == 1 and certain and opens:
             name = next(iter(kinds)), 3
     votes, said = Counter(), {}
-    if _LOGIN.search(str(item.get('url') or '').split('?')[0]) and by_fields(item.get('request'), None)[0] != PAY:
+    if _LOGIN.search(str(as_written(item) or '').split('?')[0]) and by_fields(item.get('request'), None)[0] != PAY:
         return OTHER, True, ['address'], []  # It only opens the door, whatever the address calls the house.
     if str(item.get('method') or '').upper() == 'GET' and fields[0] == PAY and by_fields(item.get('request'), None)[0] != PAY:
         fields = (TXN_STATUS, 1, fields[2])  # The amount is in the answer only, so it tells about a payment that was made.

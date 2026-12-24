@@ -135,6 +135,8 @@ URL = re.compile(r'(?i)https?://[^\s"\'<>|]+')
 LABELLED_URL = re.compile(rf'(?i)\b(?:url|uri|end-?point|path|resource|address|route|link|location)\b[\w ()/]{{0,20}}?\s*(?:[:|=–-]|\bis\b)[-:>\s]*(?:({VERB})\b[\s:|]+)?'
                           r'(' + _BASE + r'[^\s"\'<>|]*|[\w.-]{2,}(?::\d+)?/[^\s"\'<>|]+)')
 IN_PROSE = re.compile(rf'\b({VERB})\b[^.\n]{{0,60}}?\s(?:to|on|at|against)\s+(?:the (?:url|address|end-?point|path)\s+)?(https?://[^\s"\'<>|]+|/[\w{{][^\s"\'<>|]*)', re.I)
+# "Endpoint: pay" and "API: /v1/pay": all that the line says is the path.
+ONE_WORD = re.compile(r'(?i)\W*(?:api )?(?:end-?point|path|resource|uri|api|api path|relative (?:url|path))\s*[:|=]\s*(/?[a-z][\w-]*(?:/[\w{}.-]+)*|/[\w{}./-]+)/?\W*')
 METHOD_ONLY = re.compile(rf'(?i)\b(?:method|verb|request type)\b\W{{0,6}}(?:type\W{{0,4}}|used\W{{0,4}}|is\W{{0,3}}|https?\W{{0,3}})?({VERB})\b')
 NOT_AN_API = re.compile(r'(?i)w3\.org|xmlsoap\.org|schemas\.|/xmlschema|example\.com/docs|github\.com|wikipedia|\.(?:png|jpe?g|gif|pdf|docx?|xsd|css|js)$')
 
@@ -556,6 +558,8 @@ class Sections:
         if link and NOT_AN_API.search(link):
             return
         item = self.current
+        if item is not None and re.match(r'/\w', link) and re.fullmatch(r'(?i)https?://[^/?#]+/?', item['url'] or '') and not (item['request'] or item['response']):
+            item['url'] = ''  # Only the domain was said until now. It is put in front of the path when all is read.
         if item is not None and link and item['url'] and not same_address(item['url'], link):
             if rank == 3 and item['rank'] == 3 and (item['request'] or item['response']):
                 # A second address after a sample is another API in the same section.
@@ -575,6 +579,10 @@ class Sections:
 
     def find_address(self, text, page):
         """The address in a line. A bare address counts only when the line says that it is one."""
+        word = ONE_WORD.fullmatch(text) if len(text) < 90 else None
+        if word and self.current is not None and (not self.current['url'] or re.fullmatch(r'(?i)https?://[^/?#]+/?', self.current['url'])):
+            self.address('', '/' + word[1].lstrip('/'), page, 2)
+            return True
         if '/' not in text and not METHOD_ONLY.search(text):
             return False
         found = ENDPOINT.search(text) or SMALL_ENDPOINT.search(text)
@@ -599,7 +607,8 @@ class Sections:
             self.address(alone[1], '', page, 2)
             return True
         bare = URL.search(text)
-        if bare and self.current is not None and not self.current['url'] and not re.match(r'(?i)\s*(?:\w+ )?base\b', text):
+        # In the introduction it is the address of all APIs, and document_address.py reads it there.
+        if bare and self.current is not None and self.current['base'] != self.document and not self.current['url'] and not re.match(r'(?i)\s*(?:\w+ )?base\b', text):
             self.address('', bare[0], page, 1)
         return False
 
@@ -771,7 +780,7 @@ class Sections:
             if value and re.match(r'[\w-]+\s*:', value):
                 self.header(*value.split(':', 1))
             return
-        if kind == 'name' and value.strip():
+        if kind == 'name' and value.strip() and not re.match(r'/\w', value.strip()):
             self.named(value, page)
             return
         if kind in ('request', 'response', 'error'):

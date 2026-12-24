@@ -10,7 +10,7 @@ from app.core.observability import exception_event, traced
 from app.schemas.onboarding import OnboardRequest
 from app.schemas.transformations import TransformationChatRequest, TransformationTestRequest
 from app.services import document_choices, presets, transformations, uploads
-from app.transformations import document_codes, document_formats, document_plan, matching, reply_outcome, request_gaps, structure
+from app.transformations import condition_ideas, document_codes, document_formats, document_plan, matching, reply_outcome, request_gaps, structure
 from app.transformations.document_parser import STATUS_NAMES, canonical, parse_document
 from app.transformations.payload_generator import generate_payload
 from app.transformations.workbench import leaves, normalize, path_name, xml_root
@@ -218,6 +218,19 @@ def rules_for(rows, fields, sample):
     return list(rules.values()), skipped
 
 
+CHECKS = {'required': '{} is required by the partner', 'length': '{} must be {} characters', 'min_length': '{} must be at least {} characters', 'max_length': '{} must be at most {} characters',
+          'enum': '{} must be one of {}', 'min': '{} must be at least {}', 'max': '{} must be at most {}'}
+
+
+def _why_stopped(rule):
+    """What a check says when it stops: the sentence of the document. A line of its field table is no sentence."""
+    if ' | ' not in rule['evidence']:
+        return f"{rule['field']}: {rule['evidence']}"[:200]
+    value = rule.get('value')
+    said = ', '.join(map(str, value)) if isinstance(value, list) else str(value).replace(',', ', ')
+    return CHECKS.get(rule['type'], '{} is not what the partner takes').format(label(rule['field']), said)[:200]
+
+
 def blank_when_missing(rows, skip=()):
     """A missing optional field must give a blank value, not a failed transformation."""
     return [{'field': row['source_field'], 'type': 'required', 'on_failure': 'fallback', 'fallback_value': ''}
@@ -320,7 +333,7 @@ def run_tests(data, context, source, failure, preset, user, db):
 def quoted(side):
     """The checks that the document plan has for a request, each with the words of the document, and blanks for what may be missing."""
     rules = [{'field': r['field'], 'type': r['type'], **({'value': r['value']} if r['value'] is not None else {}),
-              'message': f"{r['field']}: {r['evidence']}"[:200], 'on_failure': 'stop'} for r in side.get('rules') or []]
+              'message': _why_stopped(r), 'on_failure': 'stop'} for r in side.get('rules') or []]
     needed = {r['field'] for r in rules}
     return rules, [{'field': f, 'type': 'required', 'on_failure': 'fallback', 'fallback_value': ''} for f in side.get('optional') or [] if f not in needed]
 
@@ -534,6 +547,11 @@ def onboard(request: OnboardRequest, user, db):
             results[side] = build(direction, presets.copy_of(preset, side), partner, preset, None if other else failure, request, user, db)
             # What is worth asking the partner: a field that nothing of ours fills, a value that it gives us, and which answers mean success.
             rows, status = results[side]['result']['mappings'], (preset.get('status') or {}).get('field')
+            if side == 'request':
+                said = condition_ideas.from_document([field if isinstance(field, dict) else field.model_dump() for field in partner.fields or []], rows)
+                for row in rows:
+                    if row['target_field'] in said:
+                        row['ideas'] = said[row['target_field']]
             settled = results[side].pop('settled', False)  # The document says which answers are good ones.
             still += [r['target_field'] for r in rows if (not r['source_field'] and not r.get('rule') and (r.get('check') or not r.get('fixed')) if side == 'request' else r['target_field'] == status and r.get('check') and not settled)]
             if other:

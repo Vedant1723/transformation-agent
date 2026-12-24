@@ -23,11 +23,35 @@ Each entry controls one exact target leaf path. Branches run in order: the first
 
 Operators: `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `in`, `not_in`, `exists`, `not_exists`. `in`/`not_in` take a nonempty list in `value`. Existence checks omit `value`. Numeric ordering requires a JSON number; equality with a numeric value compares numerically, string equality compares text. Missing fields fall through except for `not_exists`. XML existence requires one matching element.
 
+`exists` means there and not empty.
+
+A branch can ask for more: `"also": [{"field": …, "operator": …, "value": …}]`, all of which have to be true, or with `"any": true` one of them.
+
+A branch writes a fixed value (`then`) or a field: `"from": "payer.phone"`, and `"format": "phone:+254"` to write it another way. The end is `else`, or `else_from` with `else_format`. This sends one field, and another one when it is missing:
+
+```json
+{"target": "phone", "branches": [{"field": "payer.phone", "operator": "exists", "from": "payer.phone"}], "else": "", "else_from": "payer.mobile"}
+```
+
+### The HTTP status of the partner
+
+In a response, `addProps.httpStatusCode` is the HTTP status. The answer itself does not have it, so it has to come with the additional properties of the call;
+`HTTP_STATUS_PROPERTY` is its name there. Every condition asks whether it is there first: where Sculpt does not pass it, the other conditions decide.
+
+```json
+{"target": "status", "branches": [{"field": "addProps.httpStatusCode", "operator": "gte", "value": 400, "then": "FAILED"}, {"field": "code", "operator": "eq", "value": "00", "then": "SUCCESS"}], "else": "FAILED"}
+```
+
+### Conditions that are found
+
+`condition_ideas.py` reads the descriptions in the partner's field table. “Default KES” and “Only sent when paymentMode is BANK” are added by themselves. “Required when
+paymentMode is CARD”, a second field of ours with the same meaning, and FAILED on an HTTP error are offered (`ideas` in the answers of the workbench).
+
 `then` and `else` are literal scalar values, not FTL or source expressions. JSON values must match the target sample type, or may be null. XML/ISO values are escaped as text; null becomes empty text. ISO remains textual field=value, with no embedded line breaks.
 
 Conditions override mapping output for their targets. Validation stop guards still execute. Mapping fallback rendering does not apply to condition-controlled targets. Keep existing validations for input checks; use conditions for business outputs.
 
-Up to 20 target rules, 10 branches per target. List rules use prototype paths such as `items.0.status` and `items.0.message` and execute per item. Cross-collection references are rejected. Nested arbitrary rule groups and custom expressions are not supported by this first contract.
+Up to 20 target rules, 10 branches per target. List rules use prototype paths such as `items.0.status` and `items.0.message` and execute per item. Cross-collection references are rejected. A branch is all “and” or all “or”; nested groups and custom expressions are not supported.
 
 Generated rules appear in `data.conditions` and are retained in generation history. This does not add automatic model training on conditions.
 

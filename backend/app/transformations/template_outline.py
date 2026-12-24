@@ -8,7 +8,7 @@ import re
 
 from lxml import etree
 
-from app.transformations import conversions, template_reader as reader
+from app.transformations import business_conditions, conversions, template_reader as reader
 from app.transformations.request_context import without
 from app.transformations.template_corrections import correct_bare_references
 from app.transformations.template_reader import AT, CLOSE, MARKER, OPEN, PLACE, TA, Unreadable
@@ -197,12 +197,15 @@ def _lines(written):
 
 # ------------------------------------------------------------------ reading a condition
 
-SIMPLE = re.compile(r'''^(?P<ref>[\w.@$\[\]"'-]+?)(?:!(?:""|\'\'|\(\s*""\s*\))?)?(?P<calls>(?:\?(?:string|trim|upper_case|lower_case|c|number))*)\s*(?P<op>==|!=|=|gte|gt|lte|lt)\s*(?:"(?P<a>[^"]*)"|'(?P<b>[^']*)'|(?P<c>-?\d+(?:\.\d+)?|true|false))$''')
-ONE_OF = re.compile(r'''^\[(?P<values>[^\]]*)\]\?seq_contains\(\s*(?P<ref>[\w.@$\[\]"'-]+?)(?:!"")?(?:\?(?:string|trim|upper_case|lower_case|c))*\s*\)$''')
-THERE = re.compile(r'^\(*(?P<ref>[\w.@$\[\]"\'-]+?)\)*(?:\?\?|\?has_content)$')
+SIMPLE = re.compile(r'''^(?P<ref>[\w.@$\[\]"'-]+?)(?:!(?!=)(?:""|\'\'|\(\s*""\s*\))?)?(?P<calls>(?:\?(?:string|trim|upper_case|lower_case|c|number|replace\(","\s*,\s*""\)))*)\s*(?P<op>==|!=|>=|<=|=|>|<|gte|gt|lte|lt)\s*(?:"(?P<a>[^"]*)"|'(?P<b>[^']*)'|(?P<c>-?\d+(?:\.\d+)?|true|false))$''')
+ONE_OF = re.compile(r'''^\[(?P<values>[^\]]*)\]\?seq_contains\(\s*(?P<ref>[\w.@$\[\]"'-]+?)(?:!"")?(?:\?(?:string|trim|upper_case|lower_case|c|replace\(","\s*,\s*""\)))*\s*\)$''')
+THERE = re.compile(r'^\(*(?P<ref>[\w.@$\[\]"\'-]+?)\)*(?:\?\?|(?:\?string)?(?:\?trim)?\)*\?has_content)$')
 # How a comparison of numbers makes sure that there is a number.
-NUMBER = re.compile(r'^\(*(?P<ref>[\w.@$\[\]"\'-]+?)\)*\?string\?matches\("\[\+-\]\?\([^"]*"\)$')
-OPS = {'==': 'eq', '=': 'eq', '!=': 'ne', 'gt': 'gt', 'gte': 'gte', 'lt': 'lt', 'lte': 'lte'}
+NUMBER = re.compile(r'^\(*(?P<ref>[\w.@$\[\]"\'-]+?)\)*\?(?:string|c)(?:\?replace\(",",\s*""\))?\?matches\("\[\+-\]\?\([^"]*"\)$')
+OPS = {'==': 'eq', '=': 'eq', '!=': 'ne', 'gt': 'gt', 'gte': 'gte', 'lt': 'lt', 'lte': 'lte', '>': 'gt', '>=': 'gte', '<': 'lt', '<=': 'lte'}
+# A field in brackets, with what stands in for it: ((body.code)!""), (body.amount!0), (body.amount?number).
+BRACKETS = re.compile(r'''(?<![\w?\])])\(\s*(?P<ref>[\w.@$\[\]"'-]+?)(?P<calls>(?:\?(?:string|trim|c|number))*)\s*(?:!(?P<other>""|\'\'|0|false)?)?\s*\)''')
+WHETHER = re.compile(r'^(?P<ref>[A-Za-z_]\w*(?:\.[\w@$]+|\[(?:\d+|"[^"]*")\])+)$')
 
 
 def _bare(code):
@@ -242,6 +245,15 @@ def _apart(code, sign):
     return [part.strip() for part in [*parts, code[start:]]]
 
 
+def _refused(operator, value):
+    """Whether 0 does not fulfil this comparison."""
+    try:
+        limit = float(value)
+    except ValueError:
+        return operator != 'ne'
+    return not {'eq': limit == 0, 'ne': limit != 0, 'gt': 0 > limit, 'gte': 0 >= limit, 'lt': 0 < limit, 'lte': 0 <= limit}[operator]
+
+
 def condition(code):
     """(reference, operator, value) of a simple comparison, or None."""
     code = _bare(code)
@@ -261,9 +273,18 @@ def condition(code):
         found, there = condition(rest[0]), {m['ref'] for m in said.values() if m}
         return found if found and there <= {found[0]} else None
     # (body.code!"") == "00" is body.code == "00" for a reader.
-    code = re.sub(r'''\(\s*([\w.@$\[\]"'-]+?)\s*(?:!(?:""|\'\')?)?\s*\)''', r'\1', code)
+    others = set()
+
+    def shorter(match):
+        others.add((match['other'] or '').strip('"\''))
+        return match['ref'] + match['calls']
+    for _ in range(3):
+        code = _bare(BRACKETS.sub(shorter, code))
     match = SIMPLE.match(code)
     if match:
+        value = next(v for v in (match['a'], match['b'], match['c']) if v is not None)
+        if '0' in others and not _refused(OPS[match['op']], value) or 'false' in others and (match['op'] not in ('=', '==') or value != 'true'):
+            return None  # A missing field counts as 0 there, and that fulfils it. Our conditions never do that.
         value = next(v for v in (match['a'], match['b'], match['c']) if v is not None)
         number = match['c'] is not None and re.fullmatch(r'-?\d+(\.\d+)?', value)
         return match['ref'], OPS[match['op']], (float(value) if '.' in value else int(value)) if number else value
@@ -274,23 +295,62 @@ def condition(code):
     if match:
         return match['ref'], 'exists', None
     match = re.match(r'^!\s*(.+)$', code, re.S)
+    there = condition(match[1]) if match and match[1].startswith('(') else None
+    if there and there[1] == 'exists':
+        return there[0], 'not_exists', None
     there = THERE.match(_bare(match[1])) if match else None
     if there:
         return there['ref'], 'not_exists', None
     # Only a list in brackets: !a == "b" would be about the a.
+    asked = re.sub(r'!false$', '', code)
+    if WHETHER.match(asked):
+        return asked, 'eq', 'true'  # <#if body.success>
+    if match and not others and WHETHER.match(match[1].strip()):
+        return match[1].strip(), 'eq', 'false'
     inner = ONE_OF.match(_bare(match[1])) if match else None
     return (inner['ref'], 'not_in', [a or b for a, b in re.findall(r'"([^"]*)"|\'([^\']*)\'', inner['values'])]) if inner else None
 
 
-def _rule(text, name_of):
-    """{branches, else} of <#if a == "00">SUCCESS<#else>FAILED</#if>, when it only chooses between fixed values. None otherwise."""
+def conditions(code):
+    """([(reference, operator, value), …], is one of them enough) of a condition that asks for one or more simple things, or None."""
+    one = condition(code)
+    if one:
+        return [one], False
+    code = _bare(code)
+    either, both = _apart(code, '||'), _apart(code, '&&')
+    if len(either) > 1 and len(both) > 1 and not all(part.startswith(('(', '!(')) for part in either):
+        return None
+    found = [condition(part) for part in (either if len(either) > 1 else both)]
+    if len(found) < 2 or not all(found):
+        return None
+    if len(either) == 1:
+        # a?? && a == "x" && b == "y": that a is there goes without saying.
+        compared = {ref for ref, operator, _ in found if operator != 'exists'}
+        found = [test for test in found if test[1] != 'exists' or test[0] not in compared]
+    return found, len(either) > 1
+
+
+CONSTANT = re.compile(r"""\s*(?:"[^"]*"|'[^']*'|[\d.]+)\s*""")
+FILLED = re.compile('\1(\\d+)\1')
+
+
+def _only_when_there(rule):
+    """“email when email is there, otherwise empty” is simply the field: that is what a missing one gives anyway."""
+    one = rule['branches'][0]
+    return len(rule['branches']) == 1 and one['operator'] == 'exists' and one.get('from') == one['field'] and not one.get('also') and not rule.get('else') and not rule.get('else_from')
+
+
+def _rule(text, name_of, reads=lambda code: None, fmt='JSON'):
+    """{branches, else} of <#if a == "00">SUCCESS<#else>FAILED</#if>, when it only chooses between fixed values and single fields. None otherwise.
+
+    reads(code): (field, format) of an expression that writes one field."""
     try:
         pieces = reader._pieces(text)
     except Unreadable:
         return None
-    if sum(piece[0] == 'open' and piece[1] == 'if' for piece in pieces) != 1 or any(piece[0] == 'out' and not re.fullmatch(r'''\s*(?:"[^"]*"|'[^']*'|[\d.]+)\s*''', piece[1]) for piece in pieces):
+    if sum(piece[0] == 'open' and piece[1] == 'if' for piece in pieces) != 1:
         return None
-    before, branches, inside, after, current = '', [], False, '', None
+    before, branches, inside, after, current, fields = '', [], False, '', None, []
     for piece in pieces:
         if piece[0] == 'open' and piece[1] in ('if', 'elseif', 'else'):
             current, inside = [piece[2] if piece[1] != 'else' else None, ''], True
@@ -298,7 +358,14 @@ def _rule(text, name_of):
         elif piece[0] == 'close':
             inside = False
         elif piece[0] in ('text', 'out'):
-            said = piece[1] if piece[0] == 'text' else reader._unquoted(piece[1].strip()) if piece[1].strip()[:1] in '"\'' else piece[1]
+            said = piece[1]
+            if piece[0] == 'out' and not CONSTANT.fullmatch(said):
+                fields.append(reads(said.strip()))
+                if not fields[-1]:
+                    return None
+                said = f'\1{len(fields) - 1}\1'
+            elif piece[0] == 'out':
+                said = reader._unquoted(said.strip()) if said.strip()[:1] in '"\'' else said
             if inside:
                 current[1] += said
             elif branches:
@@ -307,19 +374,39 @@ def _rule(text, name_of):
                 before += said
         else:
             return None
-    made, other = [], ''
-    for code, said in branches:
+
+    def gives(said, plain, source, form):
+        """What a branch writes: a fixed value, or one field and nothing else. None for a text around a field."""
         value = (before + said + after).strip()
+        field = FILLED.search(value)
+        if not field:
+            return {plain: literal_value(value) if value[:1] == '"' else re.sub('&(lt|gt|amp);', lambda m: {'lt': '<', 'gt': '>', 'amp': '&'}[m[1]], value) if fmt == 'XML' else value}
         value = value[1:-1] if len(value) > 1 and value[0] == value[-1] == '"' else value
-        if code is None:
-            other = value
-            continue
-        found = condition(code)
-        source = found and name_of(found[0])
-        if not source:
+        field = FILLED.search(value)
+        name, conversion = fields[int(field[1])]
+        around = value[:field.start()]
+        if value[field.end():] or around and not (re.fullmatch(r'\+?\d{1,5}|0', around) and str(conversion).startswith('phone:')):
             return None
-        made.append({'field': source, 'operator': found[1], **({'value': found[2]} if found[2] is not None else {}), 'then': value})
-    return {'branches': made, 'else': other} if made else None
+        if around:
+            rest = conversion[6:]
+            conversion = f'phone:{around}' + ('' if around.endswith(rest.lstrip('/')) and rest.lstrip('/') else rest)
+            if not conversions.valid(conversion):
+                return None
+        return {plain: '', source: name, **({form: conversion} if conversion else {})}
+    made, other = [], {'else': ''}
+    for code, said in branches:
+        written = gives(said, *(('else', 'else_from', 'else_format') if code is None else ('then', 'from', 'format')))
+        if written is None:
+            return None
+        if code is None:
+            other = written
+            continue
+        found = conditions(code)
+        asked = [{'field': name_of(ref), 'operator': operator, **({'value': value} if value is not None else {})} for ref, operator, value in found[0]] if found else []
+        if not asked or not all(test['field'] for test in asked):
+            return None
+        made.append({**asked[0], **({'also': asked[1:]} if asked[1:] else {}), **({'any': True} if found[1] else {}), **written})
+    return {'branches': made, **other} if made else None
 
 
 # ------------------------------------------------------------------ the conversions this app writes
@@ -516,7 +603,7 @@ def _finish(row, variants, result):
         row.start = row.end = None
         return
     # A condition around the whole value belongs to it: "code": <#if ok>"200"<#else>"400"</#if>.
-    left = row.key[1] if row.key and row.key[1] else None
+    left = row.key[1] if row.key and row.key[1] else row.key[0] if row.key and row.fmt in ('ISO', 'FORM') else None
     for name, _, first, last in result.blocks:
         if name in ('if', 'switch') and first <= row.start and last >= row.end and (first >= left if left is not None else row.fmt == 'XML' and first >= row.start):
             row.start, row.end = first, last
@@ -525,16 +612,26 @@ def _finish(row, variants, result):
     row.quoted = said[:1] in '"\''
     if row.how == 'fixed' and row.marks:
         row.how = 'made'  # At run time, from no input: the time, a counter, a text put together.
-    if row.how == 'conditional' or '<#if' in said and row.how in ('fixed', 'conditional', 'unknown'):
+    if row.how == 'conditional' or '<#if' in said and '<#else>' in said and (row.how in ('fixed', 'conditional', 'unknown') or row.how == 'changed' and len(variants) > 1):
         env = next((origin[3] for _, origin in row.marks if origin), result.env)
 
         def name_of(reference):
             value = reader._read(reference, env, result.free)
             return reader._source(value.paths[0], result.direction) if len(value.paths) == 1 else None
-        row.rule = _rule(said, name_of)
-        if row.rule:
+
+        def reads(code):
+            given = default_of(code)
+            if given and given[2] not in (None, '', 'null'):
+                return None  # It has a value of its own for when the field is missing.
+            name, conversion = name_of(code), format_of(code)
+            return (name, conversion) if name and conversion is not None else None
+        row.rule = _rule(said, name_of, reads, row.fmt)
+        if row.rule and _only_when_there(row.rule):
+            only = row.rule['branches'][0]
+            row.rule, row.how, row.source, row.format = None, 'changed', only['from'], only.get('format', '')
+        elif row.rule:
             row.how = 'conditional'
-            row.sources = list(dict.fromkeys([b['field'] for b in row.rule['branches']] + row.sources))
+            row.sources = list(dict.fromkeys(business_conditions.fields(row.rule) + row.sources))
     elif row.how in ('direct', 'changed') and len(row.marks) == 1 and row.marks[0][1]:
         code = row.marks[0][1][2]
         around = MARKER.sub('', row.text).strip('"\'')
@@ -603,7 +700,7 @@ def describe(outlined, names=None):
         item = {'target_field': row.target, 'source_field': '', 'kind': 'code', 'confidence': 1, 'reason': 'In the template', 'line': outlined.template.count('\n', 0, row.start) + 1 if row.start is not None else None}
         around = MARKER.sub('\0', row.text)
         if row.how == 'conditional':
-            item.update(kind='rule' if row.rule else 'code', rule=row.rule and {'target': row.target, 'branches': [{**b, 'field': names(b['field'])} for b in row.rule['branches']], 'else': row.rule['else']}, reads=[names(s) for s in row.sources])
+            item.update(kind='rule' if row.rule else 'code', rule=row.rule and {'target': row.target, **business_conditions.renamed(row.rule, names)}, reads=[names(s) for s in row.sources])
         elif row.how == 'empty':
             item.update(kind='empty', source_field='=' + row.text)
         elif row.how == 'fixed':

@@ -480,11 +480,11 @@ def shown(item, basis, text):
     document = plain(text)
     fields_said = purpose.by_fields(item.get('request'), item.get('response'))[2]
     name = re.sub(r'\s\(\d{1,3}\)$', '', item['name'])
-    for one in ([name] if 'name' in basis else []) + fields_said + [name, item.get('url') or '']:
+    for one in ([name] if 'name' in basis else []) + fields_said + [name, purpose.as_written(item) or '']:
         if one and in_document(redact_text(one), document):
             return plain(redact_text(one))
     # Words that were made from the address: the address itself is in the document.
-    path = re.sub(r'^\w+://[^/]+', '', item.get('url') or '').split('?')[0]
+    path = re.sub(r'^\w+://[^/]+', '', purpose.as_written(item) or '').split('?')[0]
     return path if len(path) > 1 and in_document(path, document) else None
 
 
