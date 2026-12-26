@@ -21,10 +21,12 @@ from app.schemas.transformations import TransformationChatRequest
 from app.services import live_index, live_templates, naming, presets, samples, template_questions, template_review, transformations
 from app.transformations import condition_ideas, contracts, conversions, http_status, matching, roles, template_words
 from app.transformations.meaning import kind_of, words
+from app.transformations.request_gaps import WHO_CALLS
 from app.transformations.template_corrections import correct_bare_references
 from app.transformations.template_edit import Cannot, Editor, Named, literal, parts_of, shown_checks, steps
 from app.transformations.template_outline import describe, moment_of, written_in
 from app.transformations.template_reader import PLAIN_TEXT, Unreadable, fields_in
+from app.transformations.understanding import NOT_US, OWN_ACCOUNT
 from app.transformations.workbench import leaves, normalize, path_name
 
 CODE_ONLY = 'This template can only be changed in the code'
@@ -136,7 +138,10 @@ def view(part, said=(), opco=''):
             own = str(matching.leaf(parts_of(name)))
             # What every biller needs has our own name; anything else keeps the partner's.
             ours = {'account': 'accountNumber', 'customer name': 'customerName'}.get(roles.role(parts_of(name), wanted.get(name))[0])
-            row['ask'] = f"addProps.{own}" if matching.SECRETS.search(own) else f"{bag}.{ours if ours and f'{bag}.{ours}' not in given else own}"  # Nothing we send is this. It can be asked from the customer, and then it is one more field of our request.
+            steady = any(said in (row.get('reason') or '') for said in (OWN_ACCOUNT, WHO_CALLS, NOT_US))
+            if steady:
+                row['suggestions'] = []  # Our account at the partner, our login or our network: nothing of the customer fits, and the customer is not asked for it.
+            row['ask'] = f"addProps.{own}" if steady or matching.SECRETS.search(own) else f"{bag}.{ours if ours and f'{bag}.{ours}' not in given else own}"  # Nothing we send is this. It can be asked from the customer, and then it is one more field of our request.
         if name in wanted or row['kind'] == 'field':
             row['choices'] = conversions.choices(given.get(row['source_field'], wanted.get(name)), parts_of(name), row.get('format') or '')
     sent = {row['target_field'] for row in rows}

@@ -90,7 +90,14 @@ def _role(name, value):
     return part if sure else ''
 
 
-def _second(rows, given):
+def _most(source, checks):
+    """The most characters that a check allows for a field, or None."""
+    leaf = re.escape(source.split('.')[-1])
+    found = [int(float(one[1])) for check in checks if (one := re.search(rf'\b{leaf}\b[^|&]*\?length\s*(?:gt|&gt;|>)\s*(\d+(?:\.0)?)', check['condition']))]
+    return min(found) if found else None
+
+
+def _second(rows, given, checks=()):
     """The input has another field that means the same as the one that is sent."""
     taken = {row['source_field'] for row in rows if row['kind'] == 'field'}
     parts = {name: _role(name, value) for name, value in given.items() if not name.startswith(('headers.', 'addProps.')) and '.0' not in name and value not in (None, '')}
@@ -101,7 +108,8 @@ def _second(rows, given):
         if not own or own in ('date', 'amount', 'status', 'code', 'currency') or row.get('format_label') == 'changed by the template' or matching.SECRETS.search(row['target_field']):
             continue
         others = [name for name, part in parts.items() if part == own and name not in taken and not roles.clash(tuple(name.split('.')), tuple(row['source_field'].split('.')))]
-        if len(others) == 1:
+        most = _most(row['source_field'], checks)
+        if len(others) == 1 and (most is None or len(str(given[others[0]])) <= most):  # One that is too long for the partner cannot step in.
             rule = {'branches': [{'field': row['source_field'], 'operator': 'exists', 'from': row['source_field'], **({'format': row['format']} if row.get('format') else {})}], 'else': '', 'else_from': others[0]}
             found.append({'title': '', 'why': f'{others[0].split(".")[-1]} {STEPS_IN}', 'changes': [{'target': row['target_field'], 'rule': rule}]})
     return found
@@ -141,6 +149,6 @@ def ideas(direction, rows, given, notes, checks=()):
             elif not row.get('rule') and row['kind'] == 'field':
                 found.append({'title': '', 'why': one['why'], 'changes': [{'target': row['target_field'], 'rule': one['rule']}]})
                 seen.add(row['target_field'])
-    more = _second(rows, given) if direction == 'REQUEST' else _by_http(rows, given)
+    more = _second(rows, given, checks) if direction == 'REQUEST' else _by_http(rows, given)
     found += [one for one in more if not any(change['target'] in seen for change in one['changes'])]
     return [{'id': str(at), **one, 'targets': [change['target'] for change in one['changes']], 'text': business_conditions.in_words(one['changes'][0]['rule'])} for at, one in enumerate(found[:12])] + [{'id': f'check{at}', **one} for at, one in enumerate(guards[:12])]

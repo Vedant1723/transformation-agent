@@ -505,7 +505,7 @@ def build(direction, ours, partner, preset, failure, request, user, db):
                 changes['conditions'].append(value)
                 ruled.add(name)
                 continue
-            reasons[name] = decided[1] if name == status and decided else f'The document says: “{documented["evidence"]}”' if name == status and documented and certain else known.why if name == status and known.why else reply_outcome.FOLLOWS
+            reasons[name] = decided[1] if name == status and decided else f'The document says: “{cell_of(documented["evidence"])}”' if name == status and documented and certain else known.why if name == status and known.why else reply_outcome.FOLLOWS
             # Where the document has a word for "still going on", a person has to say what that means for a field of ours that only knows good and bad.
             waits = known.why and len(value['branches']) < 2 and reply_outcome.PENDING.search(known.why.split(': ', 1)[1])
             branch = value['branches'][0]
@@ -601,6 +601,12 @@ def build(direction, ours, partner, preset, failure, request, user, db):
         if whole:
             row.update(check=True, reason=f'{whole} was added to our request: the partner needs this list, and we send none')
     return built | {'settled': not sent and bool(known.why)}
+
+
+def cell_of(line):
+    """What a line of a table says, without its name, its type and the lines between: “PAID or FAILED”."""
+    cells = [cell.strip() for cell in line.split(' | ') if cell.strip()]
+    return max(cells, key=len) if len(cells) > 2 else line
 
 
 def fitting(payload, rules):

@@ -14,6 +14,7 @@ from app.transformations.document_payloads import canonical
 from app.transformations.field_reader import tokens
 from app.transformations.languages import english
 from app.transformations.meaning import PLACEHOLDERS, kind_of, read_date, words
+from app.transformations.request_gaps import WHO_CALLS
 from app.transformations.structure import party
 from app.transformations.workbench import leaves
 
@@ -230,6 +231,7 @@ _OURSELVES = {'funding', 'merchant', 'master', 'aggregator', 'partner', 'vendor'
 _OF_OURS = {'partner', 'vendor', 'aggregator', 'merchant', 'operator', 'mno', 'telco', 'agent', 'originator', 'initiator', 'institution', 'caller', 'partenaire', 'parceiro'}
 _OWN_ACCOUNT = re.compile(r"(?i)\bsource (?:bank |wallet )?account\b|\b(?:send|sent|pay|paid|transfer\w*|taken|drawn) (?:the )?(?:funds?|money|amount)? ?from\b|\bfrom which\b.{0,30}\b(?:funds?|money|amount|payment)\b|\b(?:your|our) (?:own )?(?:\w+ )?account\b|\b(?:float|settlement|nostro|pool|trust|operating|collection|disbursement|merchant'?s?|partner'?s?|vendor'?s?|agent'?s?|aggregator'?s?) (?:float |bank |own )?(?:account|wallet|till)\b|\bcompte (?:source|[àa] d[ée]biter|du marchand|du partenaire)\b|\bconta (?:de origem|do parceiro|do comerciante)\b")
 OTHER_WAY = 'Its example, {}, is another way to pay than ours'
+NOT_US = 'None of these is Airtel'
 OWN_ACCOUNT = 'This looks like an account of ours at the partner, and not like the one of the customer. Enter it: it is the same for every payment'
 # What a customer types in, or what is his: any value can be in it, so it never fits a closed list of values.
 _FREE = {'phone', 'receiver phone', 'account', 'amount', 'amount due', 'total with fee', 'reference', 'customer name', 'first name', 'last name', 'note', 'date', 'email', 'biller'}
@@ -364,7 +366,7 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
             settled.add(name)
             continue
         if not ours_in and listed(sense) and (part_of.get(source) in ('channel', 'biller', 'kind of transaction') or sense.part in ('operator', 'channel', 'payment method')):
-            row.update(source_field='', reason=f'{sense.quote() if sense.told else "It lists networks"}. None of these is Airtel', confidence=0, check=True)
+            row.update(source_field='', reason=f'{sense.quote() if sense.told else "It lists networks"}. {NOT_US}', confidence=0, check=True)
             for key in ('suggestions', 'fixed'):
                 row.pop(key, None)
             settled.add(name)
@@ -665,9 +667,9 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
         elif part == 'caller':
             if wrong or not source:
                 if example:
-                    give(f'={example}', 'airtel' not in str(example).lower(), '' if 'airtel' in str(example).lower() else 'This says who calls the partner. It gives you the value once, and it is the same for every customer')
+                    give(f'={example}', 'airtel' not in str(example).lower(), '' if 'airtel' in str(example).lower() else WHO_CALLS)
                 else:
-                    ask('This says who calls the partner. It gives you the value once, and it is the same for every customer')
+                    ask(WHO_CALLS)
         elif part in ('payment method', 'operator', 'kind of transaction', 'language', 'status we send', 'kind of account', 'channel'):
             own = (mine.get(part) or [''])[0]
             if part == 'kind of account' and own and sense.codes:

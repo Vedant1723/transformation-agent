@@ -7,7 +7,7 @@ import pytest
 
 import generation_exam as exam
 from app.main import CONTEXT_PATH
-from app.transformations import conversions, document_formats, document_plan, field_reader, field_sense, purpose, roles
+from app.transformations import condition_ideas, conversions, document_formats, document_plan, field_reader, field_sense, purpose, roles
 from app.transformations.meaning import kind_of
 from test_generation_acceptance import client  # noqa: F401 - the fixture
 from test_generation_exam import flat, written
@@ -233,7 +233,7 @@ def test_what_says_that_it_worked(client, good, bad, works, fails):  # noqa: F81
 def test_a_payment_that_is_still_going_on_is_a_question(made):
     answer = [('id', 'String', 1, 'Id of the payout', 'P1'), ('status', 'String', 1, 'REQUESTED, SUBMITTED, COMPLETED or FAILED', 'COMPLETED')]
     _, rows = made(BASICS, side='response', answer=answer)
-    assert rows['status']['check'] and rows['status']['reason'].endswith('REQUESTED and SUBMITTED mean that it is still going on. Here they count as FAILED')
+    assert rows['status']['check'] and rows['status']['reason'] == ('The document says: “REQUESTED, SUBMITTED, COMPLETED or FAILED”. REQUESTED and SUBMITTED mean that it is still going on. Here they count as FAILED')
     _, rows = made(BASICS, side='response', answer=[answer[0], ('status', 'String', 1, 'COMPLETED or FAILED', 'COMPLETED')])
     assert not rows['status'].get('check')
 
@@ -296,3 +296,25 @@ def test_school_fees_are_what_is_paid(made):
 @pytest.mark.parametrize('name,kind', [('payerNumber', 'phone'), ('numero_payeur', 'phone'), ('phoneNumber', 'phone'), ('meterNo', 'digits'), ('customerNumber', 'digits')])
 def test_a_number_that_starts_with_a_zero(name, kind):
     assert kind_of('0733123456', (name,)) == kind
+
+
+@pytest.mark.parametrize('name,says,example', [('tillAccount', 'Account number of the partner that is debited', '900100'), ('Channel', 'mtn-ke, vodafone-ke or tigo-ke', 'mtn-ke')])
+def test_the_customer_is_not_asked_for_what_is_ours(client, name, says, example):  # noqa: F811
+    fields = [*BASICS, (name, 'String', 1, says, example), ('zoneName', 'String', 1, 'Zone that the customer lives in', 'North')]
+    doc = exam.document('Umoja Billing', 'Post payment', 'Posts a payment of a bill.', 'https://uat.umoja.example/pay', fields, ANSWER, {'code': '00', 'text': 'Posted'}, None)
+    read = client.post(API + 'documents', json={'filename': 'umoja.md', 'content': base64.b64encode(doc.encode()).decode()}).json()['data']['operations'][0]
+    built = client.post(API + 'onboard', json={'preset': 'ProcessTxn', 'plan': read['plan'], 'request': read['request'], 'response': read['response']}).json()['data']['request']
+    notes = {row['target_field']: {'confidence': row['confidence'], 'reason': row['reason'], 'check': bool(row['check']), 'suggestions': row.get('suggestions') or []} for row in built['result']['mappings']}
+    view = client.post(CONTEXT_PATH + '/api/v2/workbench/open', headers={'x-auuid': 'b0123456'}, json={
+        'direction': 'REQUEST', 'source_format': 'JSON', 'target_format': 'JSON', 'template': built['result']['template'], 'source': json.dumps(built['source']), 'headers': {}, 'properties': {}, 'target': json.dumps(built['target']), 'notes': notes, 'auto': True}).json()['data']
+    row = next(one for one in view['rows'] if one['target_field'] == name)
+    assert row['check'] and row['ask'] == f'addProps.{name}' and not row['suggestions']
+    assert next(one for one in view['rows'] if one['target_field'] == 'zoneName')['source_field'] == 'orderDetails.zoneName'  # Only the customer knows this one.
+
+
+@pytest.mark.parametrize('says,offered', [('Unique reference of the payment, max 20 characters', False), ('Unique reference of the payment, max 40 characters', True)])
+def test_a_second_reference_is_offered_when_it_fits(says, offered):
+    rows = [{'target_field': 'reference', 'source_field': 'txn.externalId', 'kind': 'field'}]
+    checks = [{'message': '', 'line': 1, 'condition': f"!(body.request.txn.externalId)?? || ((body.request.txn.externalId?string?length gt {says.split()[-2]}.0))"}]
+    found = condition_ideas.ideas('REQUEST', rows, {'txn.externalId': 'AT26X0099', 'txn.ref': exam.PAY['txn.ref']}, {}, checks)
+    assert bool(found) is offered
