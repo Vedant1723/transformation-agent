@@ -11,7 +11,7 @@ from urllib.parse import parse_qsl
 from lxml import etree
 
 from app.core.observability import traced
-from app.transformations import document_address, document_codes, document_curl, document_iso, document_kind, document_names, document_specs as specs
+from app.transformations import document_address, document_codes, document_curl, document_iso, document_kind, document_links, document_names, document_specs as specs
 from app.transformations.document_payloads import (STATUS_NAMES, balanced, canonical, find_payloads, looks_failed, looks_like_response,  # noqa: F401 - the module's public names
                                                    new_operation, ocr_repair, parse_json)
 from app.transformations.document_reader import read
@@ -330,6 +330,11 @@ def as_text(name, blocks, sheet=False):
     """The APIs in a document that people read, and the text that the plan may quote."""
     longer = len(blocks) > MAX_BLOCKS
     blocks = blocks[:MAX_BLOCKS]
+    for block in blocks:
+        # Whole addresses, before anything looks for one.
+        block.text = document_links.plain(document_links.closed(block.text))
+        block.rows = [[document_links.plain(document_links.closed(cell)) if cell else cell for cell in row] for row in block.rows]
+    blocks = document_links.over_pages(blocks)
     operations, problems, heading, preamble = Sections(blocks).read()
     if longer:
         problems.append('This document is very long, so only its beginning was read. Upload the pages that describe the APIs.')
@@ -351,7 +356,7 @@ def as_text(name, blocks, sheet=False):
     # Sections that gave nothing; one that only holds, say, the authentication line was used.
     left_out = [section['name'] for section, lines in zip(others, used) if section.get('text') and not lines]
     general = said(preamble) + [line for lines in used for line in lines]
-    return {'operations': operations, 'problems': problems, 'title': heading, 'left_out': left_out, 'lines': [line for block in blocks for line in document_address.lines_of(block)],
+    return {'operations': operations, 'problems': problems, 'title': heading, 'left_out': left_out, 'lines': [line for block in blocks for line in document_address.lines_of(block)], 'links': document_address.links_of(blocks),
             'text': general + [line for item in operations for block in item.get('text') or [] for line in useful(block)]}
 
 
@@ -391,7 +396,7 @@ def as_contract(name, kind, text):
         if isinstance(data.get('item'), list) or isinstance(data.get('requests'), list) and data.get('name'):
             return result(specs.from_postman(data), info.get('name') or data.get('name'))
         if isinstance(data.get('paths'), dict):
-            return result(specs.from_openapi(data), info.get('title'))
+            return {**result(specs.from_openapi(data), info.get('title')), 'lines': [f'{kind} server URL: {url}'.strip() for kind, url in specs.places_of(data)]}
         if data.get('_type') == 'export' or str(data.get('type') or '').startswith('collection.insomnia'):
             called_ = next((r.get('name') for r in data.get('resources') or [] if isinstance(r, dict) and r.get('_type') == 'workspace'), None)
             return result(specs.from_insomnia(data), data.get('name') or called_)
@@ -509,7 +514,7 @@ def parse_document(filename, data):
     if re.fullmatch(r'(?i)(?:curls?|pasted)\.txt', filename):
         partner = next(filter(None, (host_name(item['url']) for item in operations)), partner)
     text = '\n'.join(line for part in found if part['operations'] or len(documents) > 1 for line in part['text'])
-    domains = document_address.complete(operations, [line for part in found for line in part.get('lines') or []])
+    domains = document_address.complete(operations, *([line for part in found for line in part.get(kind) or []] for kind in ('lines', 'links')))
     return {'partner': re.sub(r'\s+', ' ', partner).strip(' -–:')[:60] or filename.rsplit('.', 1)[0][:60],
             'filename': filename, 'kind': documents[0][1] if len(documents) == 1 else 'archive', 'operations': copy.deepcopy(operations), 'warnings': list(dict.fromkeys(problems)), 'text': redact_text(text[:MOST_TEXT]),
             'domains': domains, 'leftOut': [name for part in found for name in part['left_out']][:40]}

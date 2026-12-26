@@ -5,6 +5,7 @@ Only text, headings and tables are taken out; macros, objects and formatting are
 import re
 import struct
 
+from app.transformations import document_links
 from app.transformations.document_reader import MAX_CELL, Block, grid
 
 FREE = 0xFFFFFFFA  # Sector numbers from here on have a special meaning.
@@ -150,7 +151,7 @@ def read_doc(storage):
     def settings_at(position):
         found = bisect_right(starts, position) - 1
         return ends[found][2:] if found >= 0 and ends[found][0] <= position < ends[found][1] else (0, {})
-    blocks, out, cells, rows, gap, fields = [], [], [], [], False, []
+    blocks, out, cells, rows, gap, fields, uris = [], [], [], [], False, [], []
 
     def table_done():
         if rows:
@@ -165,13 +166,16 @@ def read_doc(storage):
         for offset, char in enumerate(text):
             # A field holds its instruction, then what is shown: \x13 HYPERLINK ... \x14 text \x15.
             if char == '\x13':
-                fields.append(True)
+                fields.append(['', None])
             elif char == '\x14' and fields:
-                fields[-1] = False
+                fields[-1][1] = len(out)
             elif char == '\x15' and fields:
-                fields.pop()
-            elif any(fields):
-                continue
+                code, begin = fields.pop()
+                said = re.search(r'HYPERLINK\s+"([^"]+)"', code)
+                if said and begin is not None and begin <= len(out):
+                    out[begin:] = [document_links.mark(''.join(out[begin:]), said[1], uris)]
+            elif any(begin is None for _, begin in fields):
+                fields[-1][0] += char
             elif char in '\r\x07\x0c':
                 style, settings = settings_at(where + offset * wide)
                 written = ''.join(out)
@@ -201,7 +205,7 @@ def read_doc(storage):
     table_done()
     if ''.join(out).strip():
         blocks.append(Block('text', ''.join(out)))
-    return blocks
+    return document_links.resolved(blocks, uris)
 
 
 # ---------------------------------------------------------------- Excel 97-2003

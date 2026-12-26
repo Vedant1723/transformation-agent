@@ -430,6 +430,8 @@ def _language(words):
 def english(text):
     """The text with the words that matter in English. English text comes back as it is, only without accents."""
     plain = re.sub(r"(?i)\b(codes?|messages?|parametres?|donnees|statut|libelle) (?:de |d'|du )?retour\b", r'response \1', re.sub(r'(?i)\ben[- ]?tetes?\b', 'headers', bare(text)))
+    # Words for an address that no English text has.
+    plain = re.sub(r"(?i)\bpoints? d'acces\b|\bpontos? de acesso\b", 'endpoint', re.sub(r"(?i)\b(?:adresse|url|endereco) (?:de )?base\b", 'base url', plain))
     if len(plain) > 4000:
         return plain
     # "Réponse (400 Bad Request)" is French: the words after an HTTP status are always English.

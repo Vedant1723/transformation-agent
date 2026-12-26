@@ -6,6 +6,7 @@ from html import unescape
 import lxml.html
 from lxml import etree
 
+from app.transformations import document_links
 from app.transformations.document_reader import MAX_CELL, Block, archive, column, grid, part
 
 CODE_CLASS = re.compile(r'(?i)syntaxhighlighter|code-?(?:block|panel|content|sample|box)|codehilite|highlight-source|codemirror|\bhljs\b|\bprism\b|\bcode\b')
@@ -45,7 +46,7 @@ def read_html(text):
         root = lxml.html.document_fromstring(text, parser=lxml.html.HTMLParser(recover=True, no_network=True, huge_tree=False, remove_comments=True))
     except (etree.ParserError, etree.XMLSyntaxError, ValueError) as exc:
         raise ValueError('This web page could not be read. Save it again, or as a PDF.') from exc
-    blocks, line, state = [], [], {'gap': True, 'strong': True}
+    blocks, line, state, uris = [], [], {'gap': True, 'strong': True}, []
 
     def flush(gap=False):
         written = re.sub(r'\s+', ' ', ''.join(line)).strip()
@@ -89,7 +90,10 @@ def read_html(text):
                 if isinstance(child.tag, str) and child.tag not in SKIP:
                     if (child.tag == 'br' or child.tag in BLOCKS or child.tag in ('pre', 'textarea')) and out and out[-1].strip():
                         out.append('\n')
+                    begin = len(out)
                     walk(child, keep)
+                    if child.tag == 'a' and child.get('href'):
+                        out[begin:] = [document_links.mark(''.join(out[begin:]), child.get('href'), uris)]
                     if (child.tag in BLOCKS or child.tag in ('pre', 'textarea')) and out and not out[-1].endswith('\n'):
                         out.append('\n')
                 out.append(tidy(child.tail or ''))
@@ -173,16 +177,19 @@ def read_html(text):
             if text and text.strip():
                 state['strong'] = state['strong'] and bold
             line.append(text or '')
+        begin, seen = len(line), len(blocks)
         add(node.text)
         for child in node:
             walk(child, bold)
             add(child.tail)
+        if tag == 'a' and node.get('href') and len(blocks) == seen:
+            line[begin:] = [document_links.mark(''.join(line[begin:]), node.get('href'), uris)]
         if own:
             flush(gap=tag in ('p', 'div', 'section', 'article', 'ul', 'ol'))
     body = root.find('body')
     walk(body if body is not None else root)
     flush()
-    return blocks
+    return document_links.resolved(blocks, uris)
 
 
 # ---------------------------------------------------------------- Markdown and plain text
@@ -190,8 +197,10 @@ def read_html(text):
 ENTITY = re.compile(r'(?i)&(?:[a-z]{2,10}\d{0,2}|#\d{1,6}|#x[0-9a-f]{1,5});')
 
 
-def unmark(text):
-    """Markdown without its marks: **Description**: `code` [name](address). Names such as customer_id stay as they are."""
+def unmark(text, uris=None):
+    """Markdown without its marks: **Description**: `code` [name](address). Names such as customer_id stay as they are.
+
+    uris: where the addresses of links go, for document_links.resolved."""
     if len(text) > 20_000:
         return text  # A line that long is data, and nobody marked it up.
     text = re.sub(r'(?i)<br\s{0,9}/?>', '\n', text)
@@ -200,17 +209,17 @@ def unmark(text):
         kept = ('&amp;', '&lt;', '&gt;') if re.search(r'</\w', text) else ()
         text = ENTITY.sub(lambda m: m[0] if m[0].lower() in kept else unescape(m[0]).replace('\xa0', ' '), text)
     text = re.sub(r'!\[([^\]]{0,400})\]\([^)]{0,2000}\)', r'\1', text)
-    text = re.sub(r'\[([^\]]{1,400})\]\((?:[^()\s]|\([^()]{0,400}\)){0,2000}(?:\s+"[^"]{0,400}")?\)', r'\1', text)
+    text = re.sub(r'\[([^\]]{1,400})\]\(((?:[^()\s]|\([^()]{0,400}\)){0,2000})(?:\s+"[^"]{0,400}")?\)', lambda m: m[1] if uris is None else document_links.mark(m[1], m[2], uris), text)
     text = re.sub(r'(\*\*|__)(?=\S)(.{1,1000}?)(?<=\S)\1', r'\2', text)
     text = re.sub(r'(?<![\w*])\*(?=[^\s*])([^*\n]{1,1000}?)(?<=[^\s*])\*(?![\w*])', r'\1', text)
     text = re.sub(r'(`{1,9})(.{1,1000}?)\1', r'\2', text)
     return re.sub(r'\\([\\`*_{}\[\]()#+.!|<>~-])', r'\1', text)
 
 
-def pipes(line):
+def pipes(line, uris=None):
     """The cells of a Markdown table row."""
     inner = re.sub(r'^\s*\||(?<!\\)\|\s*$', '', line)
-    return [unmark(cell).strip() for cell in re.split(r'(?<!\\)\|', inner)]
+    return [unmark(cell, uris).strip() for cell in re.split(r'(?<!\\)\|', inner)]
 
 
 RULE = re.compile(r'\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*')
@@ -251,7 +260,8 @@ def read_text(text, marked=True):
     """marked: the text may be Markdown. Plain text is read the same way, since people paste one into the other."""
     lines = text.split('\n')
     marked = marked or bool(re.search(r'(?m)^\s{0,3}(?:```|~~~|#{1,6}\s+\S|\|.+\|\s*\n\s*\|[\s:|-]+\|)', text))
-    clean = unmark if marked else (lambda t: t)
+    uris = []
+    clean = (lambda t: unmark(t, uris)) if marked else (lambda t: t)
     blocks, at, gap = [], 0, True
     # The settings that some generators write above the first line.
     if lines and lines[0].strip() == '---' and '---' in [l.strip() for l in lines[1:40]]:
@@ -292,7 +302,7 @@ def read_text(text, marked=True):
             rows = []
             while at < len(lines) and '|' in lines[at] and lines[at].strip():
                 if not (RULE.fullmatch(lines[at]) or re.fullmatch(r'[\s|+=-]+', lines[at])):
-                    rows.append(pipes(lines[at]))
+                    rows.append(pipes(lines[at], uris))
                 at += 1
             if rows:
                 blocks.append(Block('table', rows=rows, gap=gap))
@@ -314,7 +324,7 @@ def read_text(text, marked=True):
         if shown.strip():
             blocks.append(Block('text', shown, strong=strong, gap=gap))
         at, gap = at + 1, False
-    return blocks
+    return document_links.resolved(blocks, uris)
 
 
 def read_http(text):
@@ -421,7 +431,7 @@ def read_rtf(data):
             blocks.append(Block('heading' if heading else 'text', written, level=level if heading else None, strong=bool(marks) and all(marks) and len(written) < 200 and not heading, gap=gap))
         gap = not written.strip()
         marks.clear()
-    row = []
+    row, uris, fields = [], [], []
     for token in re.finditer(r"\\'([0-9a-fA-F]{2})|\\([a-zA-Z]+)(-?\d+)? ?|\\([^a-zA-Z])|([{}])|([^\\{}\r\n]+)|[\r\n]+", text):
         hexa, word, number, symbol, brace, plain = token.groups()
         if skip_chars and (hexa or plain):
@@ -440,6 +450,12 @@ def read_rtf(data):
         elif brace == '}':
             if stack:
                 state = stack.pop()
+            if fields and len(stack) < fields[-1][2]:
+                # The field ends: what it does, and since when its words are shown.
+                code, begin, _ = fields.pop()
+                said = re.search(r'HYPERLINK\s+"([^"]+)"', code)
+                if said and begin is not None and begin <= len(out):
+                    out[begin:] = [document_links.mark(''.join(out[begin:]), said[1], uris)]
         elif symbol:
             if symbol == '*':
                 state['skip'] = True
@@ -450,6 +466,12 @@ def read_rtf(data):
             elif symbol == '_':
                 put('-')
         elif word:
+            if word == 'field':
+                fields.append(['', None, len(stack)])
+            elif word == 'fldrslt' and fields:
+                fields[-1][1] = len(out)
+            elif word == 'fldinst':
+                state['code'] = True
             if word in _IGNORED:
                 state['skip'] = True
             elif word == 'u' and number:
@@ -482,12 +504,14 @@ def read_rtf(data):
             elif word in _CHARS:
                 put(_CHARS[word])
         elif plain:
+            if state.get('code') and fields:
+                fields[-1][0] += plain
             put(plain)
     bytes_out()
     state['table'] = False
     paragraph()
     table_done()
-    return blocks
+    return document_links.resolved(blocks, uris)
 
 
 # ---------------------------------------------------------------- OpenDocument (LibreOffice)
@@ -497,7 +521,7 @@ TEXT, TABLE, STYLE, FO, OFFICE = (f'{{{ODF}{n}:1.0}}' for n in ('text', 'table',
 
 
 def read_odf(data):
-    root = part(archive(data), 'content.xml')
+    root, uris = part(archive(data), 'content.xml'), []
     bold = {s.get(STYLE + 'name') for s in root.iter(STYLE + 'style') if any(p.get(FO + 'font-weight') == 'bold' for p in s.iter(STYLE + 'text-properties'))}
 
     def words(node):
@@ -514,7 +538,7 @@ def read_odf(data):
             elif isinstance(child.tag, str):
                 if child.tag == TEXT + 'p' and out and ''.join(out).strip():
                     out.append('\n')
-                out.append(words(child))
+                out.append(document_links.mark(words(child), child.get('{http://www.w3.org/1999/xlink}href') or '', uris) if child.tag == TEXT + 'a' else words(child))
             out.append(child.tail or '')
         return ''.join(out)
 
@@ -546,7 +570,7 @@ def read_odf(data):
                     numbered.append((at, cells))
                 at += int(row.get(TABLE + 'number-rows-repeated') or 1) - 1
             blocks += grid(table.get(TABLE + 'name'), numbered)
-        return blocks
+        return document_links.resolved(blocks, uris)
 
     def walk(parent):
         nonlocal gap
@@ -569,7 +593,7 @@ def read_odf(data):
     if text is None:
         text = root.find(f'{OFFICE}body')
     walk(text if text is not None else root)
-    return [b for b in blocks if b.kind != 'table' or b.rows]
+    return document_links.resolved([b for b in blocks if b.kind != 'table' or b.rows], uris)
 
 
 __all__ = ['column', 'decode', 'read_csv', 'read_html', 'read_odf', 'read_rtf', 'read_text']

@@ -6,7 +6,7 @@ Nothing is made up: what cannot be placed is left out.
 """
 import re
 
-from app.transformations import document_codes, document_curl, document_formats, document_iso
+from app.transformations import document_codes, document_curl, document_formats, document_iso, document_links
 from app.transformations.document_dots import LABEL
 from app.transformations.document_payloads import QUOTES, canonical, find_payloads, looks_failed, looks_like_response, names_of, new_operation, pairs_of
 from app.transformations.languages import english
@@ -126,25 +126,25 @@ def number_of(text):
 
 # An address, a path, or either behind a placeholder: "https://host/pay", "/v2/pay", "{baseUrl}/v2/pay", "{{base_url}}/v2/pay", "<host>/v2/pay".
 _BASE = r'(?:https?://|\{\{?[\w .-]{1,40}\}?\}(?=[/:])|<[\w .-]{1,40}>(?=[/:])|\[[\w .-]{1,40}\](?=[/:])|/(?=[\w{:]))'
-_REST = r'(?:<\w{1,40}>|[^\s"\'<>|])*'
+_REST = r'(?:<(?:[\w-]{1,40}|[\w-]+ (?:ip|port|address|name|url|host|id|number))>|[^\s"\'<>|])*'
 ENDPOINT = re.compile(rf'\b({VERB})\b[\s:|`*]+(' + _BASE + _REST + r'|\{{1,2}[\w.-]*(?:url|uri|endpoint|callback)[\w.-]*\}{1,2}(?=\s|$))')
 SMALL_ENDPOINT = re.compile(rf'(?i)^\W*({VERB})\b[\s:|`*]+(' + _BASE + _REST + ')')
 TURNED = re.compile(rf'(https?://[^\s"\'<>|]+|(?<![\w.])/[\w{{][^\s"\'<>|]*)\s*[(\[|–:-]*\s*(?:method\s*[:=-]?\s*)?({VERB})\b')
-URL = re.compile(r'(?i)https?://[^\s"\'<>|]+')
+URL = re.compile(r'(?i)https?://' + _REST[:-1] + '+')
 # After "URL:" or "Endpoint:" the address may also be a bare path: "URL: v2/invoices/details", "Endpoint | api.example.com/pay".
-LABELLED_URL = re.compile(rf'(?i)\b(?:url|uri|end-?point|path|resource|address|route|link|location)\b[\w ()/]{{0,20}}?\s*(?:[:|=–-]|\bis\b)[-:>\s]*(?:({VERB})\b[\s:|]+)?'
-                          r'(' + _BASE + r'[^\s"\'<>|]*|[\w.-]{2,}(?::\d+)?/[^\s"\'<>|]+)')
+LABELLED_URL = re.compile(rf'(?i)\b(?:url|uri|end-?\s?points?|path|resource|address|route|link|location|wsdl)\b[\w ()/]{{0,20}}?\s*(?:[:|=–-]|\bis\b)[-:>\s]*(?:({VERB})\b[\s:|]+)?'
+                          r'(' + _BASE + _REST + r'|[\w.-]{2,}(?::\d+)?/[^\s"\'<>|]+)')
 IN_PROSE = re.compile(rf'\b({VERB})\b[^.\n]{{0,60}}?\s(?:to|on|at|against)\s+(?:the (?:url|address|end-?point|path)\s+)?(https?://[^\s"\'<>|]+|/[\w{{][^\s"\'<>|]*)', re.I)
 # "Endpoint: pay" and "API: /v1/pay": all that the line says is the path.
-ONE_WORD = re.compile(r'(?i)\W*(?:api )?(?:end-?point|path|resource|uri|api|api path|relative (?:url|path))\s*[:|=]\s*(/?[a-z][\w-]*(?:/[\w{}.-]+)*|/[\w{}./-]+)/?\W*')
+ONE_WORD = re.compile(r'(?i)\W*(?:api )?(?:end-?\s?point|path|resource|uri|api|api path|relative (?:url|path))\s*[:|=]\s*(/?[a-z][\w-]*(?:/[\w{}.-]+)*|/[\w{}./-]+)/?\W*')
 METHOD_ONLY = re.compile(rf'(?i)\b(?:method|verb|request type)\b\W{{0,6}}(?:type\W{{0,4}}|used\W{{0,4}}|is\W{{0,3}}|https?\W{{0,3}})?({VERB})\b')
 NOT_AN_API = re.compile(r'(?i)w3\.org|xmlsoap\.org|schemas\.|/xmlschema|example\.com/docs|github\.com|wikipedia|\.(?:png|jpe?g|gif|pdf|docx?|xsd|css|js)$')
 
 
 def clean_address(link):
-    link = link.rstrip('.,;*`')
+    link = link.rstrip('.,;:*`')
     while link.endswith((')', ']', '}')) and link.count(link[-1]) > link.count({')': '(', ']': '[', '}': '{'}[link[-1]]):
-        link = link[:-1].rstrip('.,;')
+        link = link[:-1].rstrip('.,;:*`')
     return link
 
 
@@ -166,6 +166,24 @@ def one_api(one, other):
     """Whether two commands call the same API: ?page=2 and ?sort=name are the same list, ?action=topup and ?action=status are two."""
     chosen = [{name.lower(): value.lower() for name, value in _CHOOSES.findall(url)} for url in (one, other)]
     return route(one) == route(other) and all(chosen[0].get(name) == chosen[1].get(name) for name in {*chosen[0], *chosen[1]})
+
+
+def in_english(line):
+    """A line with the words in front of its address in English: "Point d'accès : /paiement" is "endpoint : /paiement"."""
+    found = re.search(r'(?i)https?://|(?<![\w<])/(?=\w)|\{\{?\w', line)
+    return english(line[:found.start()]) + line[found.start():] if found and found.start() else line
+
+
+def across(rows):
+    """A table with a column for each API as one with a row for each, or None: "| Validation | Payment", "Method | POST | POST", "URL | https://... | https://..."."""
+    wide = max(len(row) for row in rows)
+    if wide < 3 or label_kind(rows[0][0]) in ('url', 'method', 'request', 'response'):
+        return None
+    names = [title(re.sub(r'\s+', ' ', cell)) for cell in rows[0][1:]]
+    links = next((row[1:] for row in rows[1:] if label_kind(row[0]) == 'url'), [])
+    if len({cell for cell in links if re.match(_BASE, cell.strip())}) < 2 or len(set(names)) < len(names) or any(not name or label_kind(name) or is_generic(name) or document_links.environment(name) for name in names):
+        return None
+    return [list(column) for column in zip(*(row + [''] * (wide - len(row)) for row in rows))]
 
 
 def same_address(one, other):
@@ -509,7 +527,7 @@ class Sections:
 
     def start(self, name, page=None, level=None, number=None, base=None, **more):
         item = new_operation(name or f'Operation {len(self.operations) + 1}', page)
-        item.update(base=base or name or '', level=level, number=number, part_of=None, text=[], open_tables=[], rank=0, unnamed=not name, **more)
+        item.update(base=base or name or '', level=level, number=number, part_of=None, text=[], open_tables=[], rank=0, unnamed=not name, environment='', others=[], **more)
         self.operations.append(item)
         self.current = item
         self.forget()
@@ -552,14 +570,22 @@ class Sections:
             return  # A sentence between a label and its sample changes nothing.
         self.role, self.failed, self.label, self.used, self.in_headers = role, failed, label, False, False
 
-    def address(self, method, link, page, rank):
-        """rank: 3 a method with its address, 2 a labelled address, 1 one that a sentence mentions."""
+    def address(self, method, link, page, rank, environment=''):
+        """rank: 3 a method with its address, 2 a labelled address, 1 one that a sentence mentions. environment: 'UAT', 'Production' or ''."""
         link = clean_address(link or '')
         if link and NOT_AN_API.search(link):
             return
-        item = self.current
+        item, whole = self.current, re.compile(r'(?i)https?://')
         if item is not None and re.match(r'/\w', link) and re.fullmatch(r'(?i)https?://[^/?#]+/?', item['url'] or '') and not (item['request'] or item['response']):
-            item['url'] = ''  # Only the domain was said until now. It is put in front of the path when all is read.
+            item['domain'], item['url'] = item['url'], ''  # Only the domain was said until now. It is put in front of the path when all is read.
+        if item is not None and whole.match(link) and whole.match(item['url']) and environment != item['environment'] and link != item['url'] and (same_address(item['url'], link) or route(item['url']).split('/')[-1] == route(link).split('/')[-1]):
+            # The same API at two places, one for testing and one for production.
+            if document_links.better(environment, item['environment']):
+                item['url'], link = link, item['url']
+                item['environment'], environment = environment, item['environment']
+            item['others'].append((environment, link))
+            item['method'], item['rank'] = item['method'] or method.upper(), max(rank, item['rank'])
+            return
         if item is not None and link and item['url'] and not same_address(item['url'], link):
             if rank == 3 and item['rank'] == 3 and (item['request'] or item['response']):
                 # A second address after a sample is another API in the same section.
@@ -573,12 +599,22 @@ class Sections:
             item = self.start(self.pending or f'{method} {re.sub(r"^https?://[^/]+", "", link)}'.strip()[:90], page, level=item['level'])
         item = item or self.open(page)
         if link and (not item['url'] or link.startswith('http') and not item['url'].startswith('http') and not re.match(r'[{<\[]', item['url']) and rank >= item['rank']):
-            item['url'], item['rank'] = link, max(rank, item['rank'])
+            if item['url'] and re.fullmatch(r'(?i)https?://[^/?#]+/?', link):
+                item['domain'] = link  # The path came first, and now the domain.
+                return
+            item['url'], item['rank'], item['environment'] = link, max(rank, item['rank']), environment
         if method and not item['method']:
             item['method'] = method.upper()
 
     def find_address(self, text, page):
         """The address in a line. A bare address counts only when the line says that it is one."""
+        text, environment, others = document_links.one_of(in_english(text))
+        found = self.find_one(text, page, environment)
+        if others and self.current is not None and self.current['url'] and any(same_address(self.current['url'], link) for _, link in others):
+            self.current['others'] += [one for one in others if one not in self.current['others']]
+        return found
+
+    def find_one(self, text, page, environment):
         word = ONE_WORD.fullmatch(text) if len(text) < 90 else None
         if word and self.current is not None and (not self.current['url'] or re.fullmatch(r'(?i)https?://[^/?#]+/?', self.current['url'])):
             self.address('', '/' + word[1].lstrip('/'), page, 2)
@@ -587,20 +623,20 @@ class Sections:
             return False
         found = ENDPOINT.search(text) or SMALL_ENDPOINT.search(text)
         if found:
-            self.address(found[1], found[2], page, 3)
+            self.address(found[1], found[2], page, 3, environment)
             return True
         labelled = LABELLED_URL.search(text)
         if labelled and not re.match(r'(?i)\s*(?:\w+ )?base\b', text):
             turned = re.search(rf'[(\[\s]({VERB})\b\W*$', text)
-            self.address(labelled[1] or (turned[1] if turned else ''), labelled[2], page, 3 if labelled[1] else 2)
+            self.address(labelled[1] or (turned[1] if turned else ''), labelled[2], page, 3 if labelled[1] else 2, environment)
             return True
         turned = TURNED.search(text)
         if turned:
-            self.address(turned[2], turned[1], page, 3)
+            self.address(turned[2], turned[1], page, 3, environment)
             return True
         prose = IN_PROSE.search(text)
         if prose:
-            self.address(prose[1], prose[2], page, 2)
+            self.address(prose[1], prose[2], page, 2, environment)
             return True
         alone = METHOD_ONLY.search(text)
         if alone:
@@ -608,8 +644,10 @@ class Sections:
             return True
         bare = URL.search(text)
         # In the introduction it is the address of all APIs, and document_address.py reads it there.
-        if bare and self.current is not None and self.current['base'] != self.document and not self.current['url'] and not re.match(r'(?i)\s*(?:\w+ )?base\b', text):
-            self.address('', bare[0], page, 1)
+        if bare and self.current is not None and self.current['base'] != self.document and not re.match(r'(?i)\s*(?:\w+ )?base\b', text):
+            said = key(title(document_links.without(text[:bare.start()] + bare[0])))
+            if self.names.get(said, self.current) is self.current:  # Else it stands in a list, behind the name of another API.
+                self.address('', bare[0], page, 1, environment)
         return False
 
     def sample(self, fmt, payload, repairs, page):
@@ -678,7 +716,7 @@ class Sections:
                     if header[1].lower() == 'host' and item['url'].startswith('/'):
                         # The message does not say whether it is http or https, so the scheme is given only when the document does.
                         host = header[2].strip()
-                        item['url'] = next((f'{scheme}://' for scheme in ('https', 'http') if any(f'{scheme}://{host}' in b.text for b in self.blocks)), '') + host + item['url']
+                        item['url'] = next((f'{scheme}://' for scheme in ('https', 'http') if any(re.search(rf'(?<!["\'=]){scheme}://{re.escape(host)}', b.text) for b in self.blocks)), '') + host + item['url']
                     elif header[1].lower() != 'host':
                         self.header(header[1], header[2])
                 return True
@@ -808,12 +846,6 @@ class Sections:
             if pieces:
                 # A tag that a printed page breaks over two lines is one tag again.
                 before = pieces[-1].rstrip()
-                if not tag and page is not None and re.search(r'https?://[^\s"<>]{25,}$', before) and re.fullmatch(r'[\w./?=&%{}:-]{1,80}', line.strip()) and not re.match(r'\s*[{}]?\s*$|\s*https?:', line) \
-                        and not label_kind(line) and not re.fullmatch(VERB, line.strip()):
-                    # An address that runs over the edge of the printed page.
-                    pieces[-1] = before + line.strip()
-                    total = sum(map(len, pieces)) if len(pieces) < 50 else total + len(line)
-                    continue
                 glue = '\n' if not tag else ' ' if re.search(r'''["'?]$|<[\w:.-]+$''', before) and re.match(r'\s*[\w:.-]+\s*=|\s*\??/?>', line) else ''
                 if tag:
                     pieces[-1], line = before, line.lstrip()
@@ -934,9 +966,13 @@ class Sections:
                 return
             else:
                 name = f'{method} {link}'[:90]
+        beside = URL.search(name) if not found else None
+        if beside:
+            # "Account Validation (https://...)": a name, and where the API is.
+            name = title(document_links.without(name), 300) or name
         name = name[:90]
         if not found and label_kind(name) in ('url', 'method') and item is not None:
-            self.line(name, page)
+            self.line(text if beside else name, page)
             self.keep(text)
             return
         generic, part = is_generic(name) and not NUMBERED_API.fullmatch(without_role(name)), bool(PART.fullmatch(english(name).strip()))
@@ -953,7 +989,7 @@ class Sections:
             if ends:
                 self.start(name, page, level, number, part=True)
             else:
-                self.line(name, page)
+                self.line(text if beside else name, page)
             self.keep(text)
             return
         self.document = self.document or name
@@ -964,14 +1000,15 @@ class Sections:
         parent = item
         while parent is not None and not self.deeper(level, number, parent):
             parent = parent['part_of']
-        if known is not None and bare == name and known['part_of'] is not None and known['part_of'] is not parent and parent is not None:
-            known = None  # "Limits" below every API is a part of each of them.
+        if known is not None and bare == name and known['part_of'] is not None and known['part_of'] is not parent and parent is not None and not re.match(r'(?i)(?:appendi|annex)', parent['name']):
+            known = None  # "Limits" below every API is a part of each of them. In an appendix it is the API itself.
         if parent is not None and parent.get('took') and found and name == f'{method} {link}'[:90]:
             # The heading above names a group of addresses, not only the first one.
             parent['name'], parent['took'] = parent['took'], None
         if known is not None and (known is not item or bare != name or found):
             # “Payment request” and “Payment response” are two halves of one API, also when the samples come in an appendix.
             self.current = known
+            known['level'], known['number'] = level, number
             self.forget()
             self.pending = ''
             if bare != name and known['name'] != bare and without_role(known['name']) == bare:
@@ -985,8 +1022,11 @@ class Sections:
                 self.side(said)
         if found:
             self.address(method, link, page, 3)
-        else:
-            self.find_address(text, page) if re.search(r'https?://|\s/\w', text) else None
+        elif beside:
+            _, environment, _ = document_links.one_of(text)
+            self.address('', beside[0], page, 2, environment)
+        elif re.search(r'\s/\w', text):
+            self.find_address(text, page)
         self.keep(text)
 
     def titles(self):
@@ -1051,10 +1091,17 @@ class Sections:
         samples = any(SAMPLE.search(cell) for row in rows for cell in row)
         top, first = [label_kind(c) for c in rows[0]], [label_kind(r[0]) for r in rows]
         header = columns(rows[0])
-        across = {k for k in top if k in CARD}
-        if len(rows) >= 2 and len(across) >= 2 and not ('codes' in top and 'name' not in top) and not ({'type', 'required', 'length'} & set(header)) and (across & {'url', 'request', 'response'} or {'method', 'name'} <= across) and wide >= 2:
-            if across <= {'request', 'response', 'error', 'headers'}:
+        turned = across(rows) if not samples else None
+        if turned:
+            self.overview(turned, ['name'] + [label_kind(cell) for cell in turned[0][1:]], page)
+            return
+        held = {k for k in top if k in CARD}
+        if len(rows) >= 2 and len(held) >= 2 and not ('codes' in top and 'name' not in top) and not ({'type', 'required', 'length'} & set(header) and not {'method', 'url'} <= held) and (held & {'url', 'request', 'response'} or {'method', 'name'} <= held) and wide >= 2:
+            if held <= {'request', 'response', 'error', 'headers'}:
                 self.beside(rows, top, page)
+            elif len(rows) == 2 and not held & {'name', 'about'} and self.current is not None and not self.current['url']:
+                # One row without a name is about the API that the section describes.
+                self.card([list(pair) for pair, kind in zip(zip(*rows), top) if kind], page)
             else:
                 self.overview(rows, top, page)
             return
@@ -1173,6 +1220,15 @@ class Sections:
                 self.run.append((value, page))
                 self.flush()
                 continue
+            if kind == 'url' and len(re.findall(r'(?i)https?://', value)) > 1:
+                # One for testing and one for production: with the environment in the cell or above the column.
+                for index, cell in enumerate(row[1:], 1):
+                    above = rows[0][index] if index < len(rows[0]) and rows[0] is not row and document_links.environment(rows[0][index]) else ''
+                    for line in filter(str.strip, cell.split('\n')):
+                        self.line(f'{above} {row[0].strip()}: {line}'.strip(), page)
+                self.expect = None
+                self.keep(row_text(row))
+                continue
             if kind == 'url' and '\n' in value and re.match(_BASE + '|www', value) and not re.search(r'[^\S\n]', value):
                 value = value.replace('\n', '')  # A long address that the cell breaks.
             if kind == 'url' and value and not re.match(_BASE, value) and re.match(r'[\w.-]+(?::\d+)?/|[\w-]+$', value) and ' ' not in value.strip():
@@ -1262,6 +1318,11 @@ class Sections:
     def join_parts(self):
         """Headings below an API that are no APIs themselves, such as "Special cases", give it what they hold."""
         filled = lambda o: bool(o['request'] or o['response'] or o['errorResponse'])
+
+        def alike(one, two):
+            """Two requests with the same fields are two examples of one API."""
+            a, b = (names_of(o['request']['payload'], o['request']['format']) for o in (one, two))
+            return len(a & b) >= .75 * len(a | b)
         whole = lambda o: bool(o['request'] and o['response'])
         children = {}
         for item in self.operations:
@@ -1284,6 +1345,12 @@ class Sections:
         for item in reversed(self.operations):
             parts = [c for c in children.get(id(item), []) if id(c) not in gone]
             if not parts:
+                continue
+            homeless = [c for c in parts if c['request'] and not c['url']]
+            if item['url'] and not filled(item) and len(homeless) >= 2 and not all(alike(homeless[0], c) for c in homeless[1:]):
+                # One address above several APIs is where all of them are.
+                for part in homeless:
+                    part['url'], part['method'], part['environment'], part['others'], part['inherited'] = item['url'], part['method'] or item['method'], item['environment'], list(item['others']), True
                 continue
             asks = [c for c in parts if c['request'] and not c['response'] and not c['url']]
             answers = [c for c in parts if (c['response'] or c['errorResponse']) and not c['request'] and not c['url']]

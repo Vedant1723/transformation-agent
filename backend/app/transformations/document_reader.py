@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 from lxml import etree
 
-from app.transformations import ocr
+from app.transformations import document_links, ocr
 
 MAX_BYTES = 10_000_000
 MAX_UNPACKED = 60_000_000
@@ -39,6 +39,24 @@ class Block:
     strong: bool = False          # printed in bold as a whole
     gap: bool = False             # an empty line comes before it
     scanned: bool = False         # read by OCR from a scanned page
+    links: list = field(default_factory=list)  # [(words, address)] of links that the text does not show
+
+
+def with_headers(blocks, headers):
+    """Blocks with what the header or footer of every page says about the address, right below the title."""
+    if headers:
+        at = 1 if blocks and blocks[0].kind == 'heading' else 0
+        blocks[at:at] = [Block('text', text, page=blocks[0].page if blocks else None, gap=True) for text in dict.fromkeys(headers)]
+    return blocks
+
+
+def targets_of(package, name):
+    """{id: target} of the links and pictures of a part of an Office file."""
+    folder, _, file = name.rpartition('/')
+    try:
+        return {r.get('Id'): r.get('Target') for r in part(package, f'{folder}/_rels/{file}.rels')}
+    except (KeyError, ValueError, etree.XMLSyntaxError):
+        return {}
 
 
 def xml(data):
@@ -96,10 +114,7 @@ def read_docx(data):
     body = part(package, 'word/document.xml').find(WORD + 'body')
     if body is None:
         raise ValueError('This Office file is missing its main content. Save it again and retry.')
-    try:
-        links = {r.get('Id'): r.get('Target') for r in part(package, 'word/_rels/document.xml.rels')}
-    except (KeyError, ValueError, etree.XMLSyntaxError):
-        links = {}
+    links, uris = targets_of(package, 'word/document.xml'), []
     styles, pictures = word_styles(package), ocr.Allowance()
 
     def picture(node):
@@ -119,12 +134,39 @@ def read_docx(data):
 
     def words(node):
         """The text of a paragraph or cell. Text boxes count once: Word writes them twice, for old and new readers."""
-        out = []
+        out, fields = [], []
+        def link(begin, uri):
+            shown = ''.join(out[begin:])
+            out[begin:] = [document_links.mark(shown, uri, uris)]
         def walk(item):
             for child in item:
                 tag = child.tag
                 if tag == WORD + 't':
                     out.append(child.text or '')
+                elif tag == WORD + 'hyperlink' and links.get(child.get(RELATION + 'id')):
+                    begin = len(out)
+                    walk(child)
+                    link(begin, links[child.get(RELATION + 'id')])
+                elif tag == WORD + 'fldSimple':
+                    begin, said = len(out), re.search(r'HYPERLINK\s+"([^"]+)"', child.get(WORD + 'instr') or '')
+                    walk(child)
+                    if said:
+                        link(begin, said[1])
+                elif tag == WORD + 'fldChar':
+                    # A link as a field: what it does, and then the words that are shown for it.
+                    step = child.get(WORD + 'fldCharType')
+                    if step == 'begin':
+                        fields.append(['', None])
+                    elif fields and step == 'separate':
+                        fields[-1][1] = len(out)
+                    elif fields and step == 'end':
+                        code, begin = fields.pop()
+                        said = re.search(r'HYPERLINK\s+"([^"]+)"', code)
+                        if said and begin is not None:
+                            link(begin, said[1])
+                elif tag == WORD + 'instrText':
+                    if fields:
+                        fields[-1][0] += child.text or ''
                 elif tag == WORD + 'tab':
                     out.append('\t')
                 elif tag in (WORD + 'br', WORD + 'cr'):
@@ -191,7 +233,7 @@ def read_docx(data):
                 text = words(node)
                 if text.strip() and not contents:
                     # A "heading" with a whole sample or paragraph in it is a style that was applied by mistake.
-                    heading = level is not None and len(text) < 200 and not re.search(r'[{<]', text)
+                    heading = level is not None and len(text) < 200 and not re.search(r'[{<]', document_links.without(text))
                     blocks.append(Block('heading' if heading else 'text', text, level=level if heading else None, strong=not heading and len(text) < 200 and bold(node), gap=gap))
                 gap = not text.strip()
                 seen = picture(node)
@@ -207,7 +249,15 @@ def read_docx(data):
             elif node.tag in (WORD + 'ins', WORD + 'smartTag', WORD + 'customXml'):
                 walk(node)
     walk(body)
-    return blocks
+    said = []
+    for name in package.namelist():
+        if re.fullmatch(r'word/(?:header|footer)\d*\.xml', name):
+            try:
+                lines = [words(node).strip() for node in part(package, name).iter(WORD + 'p')]
+            except (ValueError, etree.XMLSyntaxError):
+                continue
+            said += [line for line in (block.text for block in document_links.resolved([Block('text', line) for line in lines], uris)) if document_links.says_address(line)]
+    return with_headers(document_links.resolved(blocks, uris), said)
 
 
 # ---------------------------------------------------------------- Excel
@@ -299,6 +349,13 @@ def read_xlsx(data):
         path = target.lstrip('/') if target.startswith('/') else 'xl/' + target
         if path not in names or sheet.get('state') == 'veryHidden':
             continue
+        # {'B3': address} of the cells with a link.
+        behind, places, uris = {}, targets_of(package, path), []
+        if any(re.match(r'(?i)https?:', place or '') for place in places.values()):
+            for found in re.findall(rb'<(?:\w+:)?hyperlink\b[^>]{1,2000}>', package.read(path)):
+                cell, place = re.search(rb'\bref="([A-Z]+\d+)', found), re.search(rb':id="([^"]+)"', found)
+                if cell and place:
+                    behind[cell[1].decode()] = places.get(place[1].decode())
         def rows():
             last = 0
             for number, row in enumerate(sheet_rows(package, path)):
@@ -322,9 +379,10 @@ def read_xlsx(data):
                             text = shared[int(text)]
                         elif cell.get('t') == 'b':
                             text = 'true' if text == '1' else 'false'
-                    cells.append(text.strip()[:MAX_CELL])
+                    text = text.strip()[:MAX_CELL]
+                    cells.append(document_links.mark(text, behind[cell.get('r')], uris) if cell.get('r') in behind else text)
                 yield last, cells
-        blocks += grid(sheet.get('name'), rows())
+        blocks += document_links.resolved(grid(sheet.get('name'), rows()), uris)
     return blocks
 
 
@@ -335,14 +393,22 @@ def read_pptx(data):
     names = set(package.namelist())
     targets = {r.get('Id'): r.get('Target') for r in part(package, 'ppt/_rels/presentation.xml.rels')}
     order = [targets.get(s.get(RELATION + 'id'), '') for s in part(package, 'ppt/presentation.xml').iter(SLIDE + 'sldId')]
+    places, uris = {}, []
+
+    def shown(run):
+        if run.tag == DRAWING + 'br':
+            return '\n'
+        link = run.getparent().find(f'{DRAWING}rPr/{DRAWING}hlinkClick') if run.getparent() is not None else None
+        return document_links.mark(run.text or '', places.get(link.get(RELATION + 'id')) or '', uris) if link is not None else run.text or ''
+
     def words(node):
-        return '\n'.join(''.join('\n' if t.tag == DRAWING + 'br' else t.text or '' for t in line.iter(DRAWING + 't', DRAWING + 'br')) for line in node.iter(DRAWING + 'p'))
+        return '\n'.join(''.join(shown(run) for run in line.iter(DRAWING + 't', DRAWING + 'br')) for line in node.iter(DRAWING + 'p'))
     blocks = []
     for number, target in enumerate(order, 1):
         path = 'ppt/' + target.lstrip('/').removeprefix('ppt/')
         if path not in names:
             continue
-        shapes = []
+        places, shapes = targets_of(package, path), []
         for shape in part(package, path).iter(SLIDE + 'sp', SLIDE + 'graphicFrame'):
             place = next(iter(shape.iter(DRAWING + 'off')), None)
             at = (int(place.get('y') or 0), int(place.get('x') or 0)) if place is not None else (0, 0)
@@ -361,7 +427,7 @@ def read_pptx(data):
                     blocks.append(Block('heading', re.sub(r'\s+', ' ', text).strip(), page=number, level=1))
                 else:
                     blocks += [Block('text', line, page=number, gap=i == 0) for i, line in enumerate(text.splitlines()) if line.strip()]
-    return blocks
+    return document_links.resolved(blocks, uris)
 
 
 # ---------------------------------------------------------------- PDF
@@ -524,22 +590,52 @@ def mended(blocks):
     return out
 
 
+def links_on(page):
+    """The links of a page to somewhere else, with the place of each."""
+    try:
+        return [{key: link[key] for key in ('uri', 'x0', 'x1', 'top', 'bottom')} for link in page.hyperlinks if isinstance(link.get('uri'), str)][:500]
+    except Exception:  # A link that is written wrong is no reason to refuse a document.
+        return []
+
+
+def whole_cells(page, table, links):
+    """The rows of a table, with addresses in one piece, and the links that stay behind their words."""
+    rows, kept = [[cell or '' for cell in row] for row in table.extract()], []
+    named = [document_links.about_address(cell) for cell in rows[0]] if rows else []
+    for y, row in enumerate(table.rows):
+        for x, box in enumerate(row.cells):
+            if box is None or y >= len(rows) or x >= len(rows[y]) or not rows[y][x].strip():
+                continue
+            here = [link for link in links if link['x0'] < box[2] and link['x1'] > box[0] and link['top'] < box[3] and link['bottom'] > box[1]]
+            if not here and not ('\n' in rows[y][x] and re.search(r'://|\.\w+[/:]|/[\w{}-]+/|www\.', rows[y][x])):
+                continue
+            lines = page.within_bbox((max(box[0] - 1, page.bbox[0]), max(box[1] - 1, page.bbox[1]), min(box[2] + 1, page.bbox[2]), min(box[3] + 1, page.bbox[3])), strict=False).extract_text_lines(return_chars=True)
+            whole, more = document_links.printed(lines, here, (box[0], box[2]), named[x] if y and x < len(named) and named[x] else x > 0 and document_links.about_address(rows[y][x - 1]))
+            if whole:
+                rows[y][x] = '\n'.join(line['text'] for line in whole)
+                # "Account Validation" with a link behind it: the first words of the row say what it is, when the link itself does not.
+                kept += [(words, uri) for words, uri in more]
+    return rows, kept
+
+
 def read_pdf(data):
     import pdfplumber
     from pdfplumber.utils.exceptions import PdfminerException
 
     from app.transformations.document_payloads import ocr_repair
-    from app.transformations.document_sections import label_kind
+    from app.transformations.document_sections import is_generic, label_kind
     try:
         document = pdfplumber.open(io.BytesIO(data))
     except (PdfminerException, ValueError, KeyError, TypeError) as exc:
         raise ValueError('This PDF is damaged or password protected. Save it again without a password.') from exc
-    pages, pictures, scanned, unread, carry, cut = [], ocr.Allowance(), 0, 0, None, ''
+    pages, pictures, scanned, unread, carry, cut, behind = [], ocr.Allowance(), 0, 0, None, '', {}
 
     def lines_of(area):
         found = []
-        for line in area.extract_text_lines(return_chars=True):
-            chars = line['chars']
+        printed, kept = document_links.printed([{**line, 'width': width} for line in area.extract_text_lines(return_chars=True)], links)
+        behind.setdefault(number, []).extend(kept)
+        for line in printed:
+            chars = document_links.glyphs(line['chars'])
             size = sorted(c['size'] for c in chars)[len(chars) // 2]
             bold = sum('bold' in c['fontname'].lower() for c in chars) > len(chars) / 2
             mono = bool(re.search(r'(?i)courier|mono|consol|menlo', chars[0]['fontname']))
@@ -568,9 +664,13 @@ def read_pdf(data):
             if number > MAX_PAGES or number > 1 and time.monotonic() > until:
                 cut = f'Only the first {number - 1} of {len(document.pages)} pages were read. Upload the pages that describe the other APIs on their own.'
                 break
-            width, height = page.width, page.height
+            width, height, whole = page.width, page.height, page
+            hidden = document_links.unseen(page.chars)
+            if hidden:
+                page = page.filter(lambda item, hidden=hidden: id(item) not in hidden)
             # Drawings with thousands of lines are no tables, and looking for one in them takes minutes.
             tables = page.find_tables() if len(page.edges) < 6000 else []
+            links = links_on(page)
 
             def outside(item):
                 x, y = (item['x0'] + item['x1']) / 2, (item['top'] + item['bottom']) / 2
@@ -595,11 +695,13 @@ def read_pdf(data):
                 for low, high in zip([-1] + tops, tops + [height + 1]):
                     lines += [l for l in left if low - 4 <= l[0] < high - 4] + [l for l in right if low - 4 <= l[0] < high - 4]
                 pages.append((number, height, [(height / 2 if kind == 'table' else top, kind, value) for top, kind, value in with_tables(lines)]))
-                page.close()
+                whole.close()
                 continue
             items = with_tables(lines_of(rest))
             for table in tables:
-                items.append((table.bbox[1], 'table', [[cell or '' for cell in row] for row in table.extract()]))
+                rows, kept = whole_cells(page, table, links)
+                behind.setdefault(number, []).extend(kept)
+                items.append((table.bbox[1], 'table', rows))
             printed = sum(len(value[0]) for _, kind, value in items if kind == 'line') + sum(len(c) for _, kind, value in items if kind == 'table' for row in value for c in row)
             for picture in page.images:
                 # Pictures inside a table are part of the table; tiny ones are icons.
@@ -625,7 +727,7 @@ def read_pdf(data):
                     text = ocr.read(png.getvalue())
                 items.append((box[1], 'image', text))
             pages.append((number, height, sorted(items, key=lambda item: item[0])))
-            page.close()
+            whole.close()
     # Samples are often printed smaller than the prose, so they must not define the body size.
     sizes = Counter(value[1] for _, _, items in pages for _, kind, value in items if kind == 'line' and not value[3] for _ in value[0]) or \
         Counter(value[1] for _, _, items in pages for _, kind, value in items if kind == 'line' for _ in value[0])
@@ -644,10 +746,14 @@ def read_pdf(data):
 
     def is_heading(value):
         text, size, bold, mono = value[:4]
+        if '://' in text:
+            # "Account Validation (https://...)" is a heading, "Endpoint: https://..." is none.
+            name = document_links.without(text)
+            text = text if label_kind(name) or is_generic(name) or document_links.environment(name) or not re.search(r'[A-Za-zÀ-ÿ]{3}', name) else name
         return not mono and len(text) < 90 and not re.search(r'[{}<>"]|://|[.;,]\s*$', text) and (size > body * 1.08 or (bold and not re.search(r'[:;,]', text)))
     # The larger the print, the higher the heading.
     ranks = sorted({value[1] for _, _, items in pages for _, kind, value in items if kind == 'line' and is_heading(value) and value[1] > body * 1.08}, reverse=True)
-    blocks, above, below = [], None, 0
+    blocks, above, below, said = [], None, 0, []
     for number, height, items in pages:
         for top, kind, value in items:
             if kind != 'line':
@@ -678,6 +784,8 @@ def read_pdf(data):
             text, size, bold, mono, reach = value[:5]
             printed = PAGE_NUMBER.fullmatch(text)
             if edge(top, height) and (printed or running(text, top, mono) and repeated[running(text, top, mono)] > 1) or printed and top > height * .85 and not mono and abs(int(printed[1]) - number) <= 1:
+                if document_links.says_address(text):
+                    said.append(text)
                 continue
             heading = is_heading(value)
             if heading and above and above[:3] == (number, size, bold) and 0 < top - above[3] < size * 1.7 and (above[4] > .75 or size > body * 1.3 and re.match(r'[a-zà-ÿ]', text)) and not re.match(r'\s*\d+(?:\.\d+)*[.)]?\s', text):
@@ -696,6 +804,11 @@ def read_pdf(data):
             blocks.append(Block('heading' if heading else 'text', text, page=number, level=level))
     if scanned:
         blocks = mended(blocks)
+    for number, kept in behind.items():
+        first = next((block for block in blocks if block.page == number), None)
+        if kept and first is not None:
+            first.links = kept
+    blocks = with_headers(blocks, said)
     if cut:
         blocks.append(Block('note', cut))
     if unread:

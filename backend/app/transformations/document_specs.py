@@ -9,7 +9,7 @@ from xml.sax.saxutils import escape
 
 from lxml import etree
 
-from app.transformations import document_formats
+from app.transformations import document_formats, document_links
 from app.transformations.document_payloads import find_payloads, looks_failed, looks_like_response, new_operation
 from app.transformations.document_reader import xml
 from app.transformations.document_sections import VERB, is_generic, title
@@ -250,7 +250,7 @@ def from_openapi(data):
         if isinstance(payload, list) and payload and isinstance(payload[0], dict) or isinstance(payload, dict) and payload:
             return {'format': 'JSON', 'payload': payload, 'page': None, **({'built': True} if schema else {})}, fields
         return None, []
-    operations = []
+    operations, common = [], places_of(data)
     for path, methods in (data.get('paths') or {}).items():
         methods = resolve(methods) if isinstance(methods, dict) else {}
         shared = [resolve(p) for p in methods.get('parameters') or []]
@@ -260,10 +260,8 @@ def from_openapi(data):
             called = str(spec.get('summary') or spec.get('operationId') or f'{method.upper()} {path}').strip().split('\n')[0]
             item = new_operation(called[:90].strip(' .') or f'{method.upper()} {path}'[:90])
             item['text'] = [str(spec[k]) for k in ('summary', 'description') if spec.get(k)]
-            server = next((s.get('url', '') for s in spec.get('servers') or data.get('servers') or [] if isinstance(s, dict)), '')
-            if not server and data.get('host'):  # Swagger 2.0
-                server = f"{(data.get('schemes') or ['https'])[0]}://{data['host']}{data.get('basePath') or ''}"
-            item['method'], item['url'] = method.upper(), server.rstrip('/') + str(path)
+            places = places_of(spec) or common
+            item['method'], item['url'] = method.upper(), (places[0][1] if places else '') + str(path)
             own = [resolve(p) for p in spec.get('parameters') or []]
             parameters = own + [p for p in shared if (p.get('name'), p.get('in')) not in {(q.get('name'), q.get('in')) for q in own}]
             content = resolve(spec.get('requestBody')) or next((p for p in parameters if p.get('in') == 'body'), {})
@@ -284,6 +282,25 @@ def from_openapi(data):
                     item['errorResponse'] = record
             operations.append(item)
     return operations
+
+
+def places_of(data):
+    """[(environment, address)] of the servers in an OpenAPI file, the one to test with first. What runs on the computer of the writer comes last."""
+    if data.get('host') and not data.get('servers'):  # Swagger 2.0
+        schemes = data.get('schemes') if isinstance(data.get('schemes'), list) and data.get('schemes') else ['https']
+        servers = [{'url': f"{'https' if 'https' in schemes else schemes[0]}://{data['host']}{data.get('basePath') or ''}"}]
+    else:
+        servers = [server for server in data.get('servers') or [] if isinstance(server, dict)] if isinstance(data.get('servers'), list) else []
+    found = []
+    for server in servers:
+        url = str(server.get('url') or '')
+        for name, held in (server.get('variables') or {}).items() if isinstance(server.get('variables'), dict) else ():
+            # https://{environment}.partner.com with the values sandbox and api.
+            values = [held.get('default'), *(held.get('enum') if isinstance(held.get('enum'), list) else [])] if isinstance(held, dict) else []
+            url = url.replace('{' + str(name) + '}', str(next((value for value in values if document_links.environment(str(value)) == 'UAT'), values[0] if values else '') or ''))
+        found.append((document_links.environment(str(server.get('description') or ''), url), url.rstrip('/')))
+    here = re.compile(r'(?i)https?://(?:localhost|127\.|0\.0\.0\.0|\[?::1|host\.docker)')
+    return sorted(found, key=lambda one: (bool(here.match(one[1])), not one[1].lower().startswith('http'), {'UAT': 0, '': 1, 'Production': 2}[one[0]]))
 
 
 def schema_sample(schema, fields, resolve=lambda node: node if isinstance(node, dict) else {}, path='', depth=0, required=False, inside=()):
@@ -710,7 +727,8 @@ def from_wsdl(text):
         return used
     find = lambda parent, name: [n for n in parent if local(n) == name]
     messages = {m.get('name'): m for m in find(root, 'message')}
-    address = next((n.get('location') for n in root.iter() if local(n) == 'address' and n.get('location')), '')
+    addresses = [n.get('location') for n in root.iter() if local(n) == 'address' and n.get('location')]
+    address = next((one for one in addresses if not re.match(r'(?i)https?://(?:localhost|127\.)', one)), (addresses or [''])[0])
     actions, styles = {}, {}
     for binding in find(root, 'binding'):
         style = next((n.get('style') for n in binding if local(n) == 'binding'), None)
