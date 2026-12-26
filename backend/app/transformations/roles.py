@@ -27,8 +27,8 @@ SYSTEMS = {'gateway', 'aggregator', 'wallet', 'airtel', 'vendor', 'telco', 'mno'
 AROUND_EVENT = {'external', 'our', 'original', 'client', 'system', 'thirdparty', 'third', 'party', 'merchant', 'partner', 'operator', 'biller', 'psp'}
 OTHER_AMOUNT = {'fee', 'tax', 'due', 'outstanding', 'balance', 'discount', 'minimum', 'maximum', 'min', 'max', 'before', 'after', 'previous', 'new', 'old', 'limit', 'penalty', 'opening', 'closing', 'available', 'credit', 'debit', 'commission', 'bonus', 'refund',
                 'subsidy', 'arrear', 'unit', 'count', 'rate', 'month', 'word'}
-# Never what is paid, not even as the only amount of a request.
-NEVER_PAID = {'discount', 'fee', 'tax', 'vat', 'tip', 'commission', 'levy', 'penalty', 'surcharge', 'change', 'limit', 'maximum', 'minimum', 'rate', 'unit'}
+# Never what is paid, not even as the only amount of a request. School fees and taxes are.
+NEVER_PAID = {'discount', 'tip', 'commission', 'surcharge', 'change', 'limit', 'maximum', 'minimum', 'rate', 'unit'}
 SOFT_AMOUNT = {'premium', 'deposit', 'repayment', 'installment', 'instalment', 'principal', 'price', 'cost', 'total', 'fee', 'rent', 'contribution', 'topup', 'recharge', 'subscription', 'stake', 'fare', 'load', 'cash', 'tendered', 'tithe', 'offering', 'donation', 'pledge', 'levy', 'duty'}
 # Dates that are about something else than this payment.
 LATER = {'due', 'expiry', 'birth', 'start', 'end', 'begin', 'valid', 'last', 'next', 'previous', 'original', 'order', 'created', 'updated', 'issue', 'issued', 'statement', 'delivery', 'travel', 'departure', 'arrival', 'reading', 'installation', 'registration', 'contract', 'policy',

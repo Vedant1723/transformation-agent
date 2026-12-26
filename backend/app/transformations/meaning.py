@@ -262,6 +262,8 @@ def is_time(path):
 
 
 # With one of these in its name, a long number is a number that somebody was given, and no moment or phone.
+# The number of who pays is the one of a phone: payerNumber, numero_payeur.
+_PAYS = {'payer', 'sender', 'receiver', 'recipient', 'caller', 'debtor', 'depositor', 'payeur'}
 _NUMBERED = {'number', 'id', 'reference', 'code', 'serial', 'account', 'receipt', 'token', 'control', 'trace', 'stan', 'rrn', 'key', 'amount', 'balance', 'total', 'meter', 'card', 'policy', 'bill', 'transaction', 'customer', 'subscriber', 'student'}
 
 
@@ -288,7 +290,7 @@ def kind_of(value, path=()):
     if re.fullmatch(r'(?i)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}', text):
         return 'id'
     # A meter number can look like 0412 883 746 as well. With a plus, or in a field that is about no such number, it is a phone.
-    if re.fullmatch(r'(?:\+|00)[1-9]\d{9,13}', text) or re.fullmatch(r'0[1-9]\d{7,9}', text) and not _NUMBERED & set(named) or {'phone', 'contact'} & set(named) and re.fullmatch(r'\+?\d[\d\s-]{6,16}\d', text):
+    if re.fullmatch(r'(?:\+|00)[1-9]\d{9,13}', text) or re.fullmatch(r'0[1-9]\d{7,9}', text) and (not _NUMBERED & set(named) or _PAYS & set(named)) or {'phone', 'contact'} & set(named) and re.fullmatch(r'\+?\d[\d\s-]{6,16}\d', text):
         return 'phone'
     if re.fullmatch(r'2[2-6]\d[1-9]\d{7,8}', text) and not _NUMBERED & set(named):
         return 'phone'  # An African country code without a plus.

@@ -8,6 +8,7 @@ import pytest
 import generation_exam as exam
 from app.main import CONTEXT_PATH
 from app.transformations import conversions, document_formats, document_plan, field_reader, field_sense, purpose, roles
+from app.transformations.meaning import kind_of
 from test_generation_acceptance import client  # noqa: F401 - the fixture
 from test_generation_exam import flat, written
 
@@ -285,3 +286,13 @@ def test_headers_and_settings_are_no_message(client, text, fields):  # noqa: F81
     assert set(api['request']['payload']) == fields
     if text is HEADERS:
         assert [one['name'] for one in api['headers']] == ['Authorization', 'Content-Type'] and set(api['response']['payload']) == {'success', 'message', 'receipt'}
+
+
+def test_school_fees_are_what_is_paid(made):
+    sent = made([('pupilNo', 'String', 1, 'Number of the pupil', '7731'), ('feeAmount', 'Number', 1, '', 1500), ('payerNumber', 'String', 1, '', '0733000111')])
+    assert sent['feeAmount'][1]['source_field'] == 'payer.txnAmount.total' and sent['payerNumber'][1]['source_field'] == 'payer.account.details.msisdn'
+
+
+@pytest.mark.parametrize('name,kind', [('payerNumber', 'phone'), ('numero_payeur', 'phone'), ('phoneNumber', 'phone'), ('meterNo', 'digits'), ('customerNumber', 'digits')])
+def test_a_number_that_starts_with_a_zero(name, kind):
+    assert kind_of('0733123456', (name,)) == kind
