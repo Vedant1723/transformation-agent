@@ -132,6 +132,12 @@ def _add(ours, place, name, value):
     return '.'.join((*place, name))
 
 
+def add(ours, name, value):
+    """Puts a field that a template of this kind reads into our request, by its whole name."""
+    *place, leaf = name.split('.')
+    return _add(ours, place, leaf, value)
+
+
 def _leaf(name):
     return re.sub(r'\{[^}]*\}', '', name).split('.')[-1]
 

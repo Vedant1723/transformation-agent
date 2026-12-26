@@ -8,6 +8,7 @@ says enough. The words that decided are quoted beside it.
 import re
 
 from app.transformations import billing_terms, conversions, document_codes, document_formats, field_sense, matching, places, roles
+from app.transformations.document_payloads import canonical
 from app.transformations.field_reader import tokens
 from app.transformations.languages import english
 from app.transformations.meaning import kind_of, read_date, words
@@ -31,8 +32,9 @@ def path_of(name):
     return tuple(int(p) if p.isdigit() else p for p in re.sub(r'\{[^}]*\}', '', name).split('.'))
 
 
-def read(fields, values, made=(), side='request'):
-    """{field: Sense} for the fields of one message: with the line that a table has for them, or by their name alone. fields: those lines; made: the fields whose sample value is nobody's."""
+def read(fields, values, made=(), side='request', by=None):
+    """{field: Sense} for the fields of one message: with the line that a table has for them, or by their name alone. fields: those lines; made: the fields whose sample value is nobody's;
+    by: a reader that was taught more."""
     lines = {}
     for one in fields:
         if one.get('path') and (one['path'] not in lines or not lines[one['path']].get('description')):
@@ -41,7 +43,7 @@ def read(fields, values, made=(), side='request'):
     for name, value in values.items():
         line = lines.get(name) or {}
         shown = '' if name in made else value if value not in (None, '') else line.get('example') or ''
-        found[name] = field_sense.of(path_of(name), line, shown, side)
+        found[name] = field_sense.of(path_of(name), line, shown, side, by)
     return found
 
 
@@ -201,11 +203,11 @@ def _translated(name, our_field, value, codes):
     return {'target': name, 'branches': [{'field': our_field, 'operator': 'eq', 'value': str(value), 'then': mine}, *rest], 'else': mine} if rest else {'target': name, 'constant': mine}
 
 
-def request(rows, senses, ours, values, preset, about='', country='', lengths=None):
+def request(rows, senses, ours, values, preset, about='', country='', lengths=None, keep=()):
     """What the document says decides over what the names suggested. Changes rows in place and gives ({field: conversion}, [conditions], the fields that are settled, the ones that must be asked for).
 
     rows: {partner field: mapping row}; senses: read(); ours, values: {our field: value} and {partner field: value} of the samples; about: what the API does;
-    country: the one that the document or the page names; lengths: {partner field: the most characters it takes}."""
+    country: the one that the document or the page names; lengths: {partner field: the most characters it takes}; keep: the fields that people filled before, which stay as they are."""
     mine, lengths = holders(ours), lengths or {}
     part_of = {name: part for part, names in mine.items() for name in names}
     flat = {'.'.join(map(str, path)): value for path, value in leaves(ours)}
@@ -218,7 +220,7 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
     for name, row in rows.items():
         sense = senses.get(name)
         source = str(row.get('source_field') or '')
-        if not sense or row.get('rule') or re.search(r'\.\d+(\.|$)', source):
+        if not sense or name in keep or row.get('rule') or re.search(r'\.\d+(\.|$)', source):
             continue
         part, leaf = sense.part, str(path_of(name)[-1])
         example = values.get(name) if values.get(name) not in ('', None) else ''
@@ -246,6 +248,14 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
             settled.add(name)
             if form:
                 formats[name] = form
+
+        def stays():
+            """What fills it is right. Where the document is plain about that, nobody has to look at it any more."""
+            settled.add(name)
+            if row.get('check') and sense.chance >= READ:
+                row.update(reason=sense.quote(), confidence=.95 if sure else .8, check=not sure)
+                if sure:
+                    row.pop('suggestions', None)
 
         def ask(why=''):
             row.update(source_field='', reason=why or sense.quote(), check=True)
@@ -300,6 +310,9 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
         if sense.chance < least or flag and part not in ('switch',):
             continue
         filled = bool(source) and source[0] not in '=@'
+        if part == 'something else' and filled and sense.told and sense.chance >= .85 and not row.get('check') and canonical(leaf) != canonical(source.split('.')[-1]):
+            row.update(check=True, confidence=.8, reason=f'{sense.quote()}. Is that what {source} holds?')  # The name fits, and nothing in its description does.
+            continue
         fits = filled and same(part_of.get(source, ''), part)
         wrong = filled and contradicts(sense, source, part_of)
 
@@ -310,7 +323,7 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
             form = field_sense.phone_form(sense.text, example, country)
             turned = field_sense.phone_conversion(form, flat.get(field), country) if form else ''
             if fits and not turned and turned is not None:
-                settled.add(name)
+                stays()
                 continue
             if turned is None:
                 give(field, True, f'{sense.quote()}. {NO_CODE}')
@@ -330,14 +343,14 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
                 form = ''  # The smallest unit of a currency without cents is the franc or the shilling itself.
                 if not fits:
                     give(field, not sure)
-                settled.add(name)
+                stays()
                 continue
             if form == 'times:100' and re.fullmatch(r'\d+\.\d*[1-9]\d*', str(example)):
                 give(field, True, f'{sense.quote()}. Its example, {example}, is not written that way', form)
             elif form and form != 'decimals:2' and (not money or money in places.WHOLE):
                 give(field, True, f'{sense.quote()}, {WHOLE_UNITS.format(money)}' if money else sense.quote(), form)
             elif fits and not form:
-                settled.add(name)
+                stays()
             else:
                 give(field, not sure or part == 'total with fee' and not any(senses[other].part == 'fee' and senses[other].default is not None for other in senses), '', form)
         elif part == 'currency':
@@ -345,7 +358,7 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
             if field and (form or not fits):
                 give(field, not sure, '', form)
             elif field:
-                settled.add(name)
+                stays()
         elif part == 'country' and re.search(r'(?i)originat|nationalit|citizen|birth|\bborn|residen|\bissu|naissance|nascimento', f'{name} {sense.text}'):
             if wrong or not source:
                 ask()  # Of somebody or something else than the payment.
@@ -355,13 +368,15 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
             if field and (form or not fits):
                 give(field, not sure or other, '', form)
             elif field:
-                settled.add(name)
+                settled.add(name) if other else stays()
             elif country and form in ('', 'lower', *('country:' + one for one in places.FORMS)):
                 give('=' + (places.table(form.partition(':')[2]).get(country) or places.COUNTRIES[country][places.FORMS[form.partition(':')[2]]] if form.startswith('country:') else country.lower() if form else country))
         elif part == 'account':
             field = ours_for('account')
             if field and (wrong or not source):
                 give(field, not sure)
+            elif fits:
+                stays()
             elif not field and not source and sure:
                 asked[name] = part  # The customer types it in. It is one more field of our request.
         elif part == 'reference':
@@ -369,7 +384,7 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
             most = lengths.get(name)
             if not options or fits and not (most and len(str(flat.get(source) or '')) > most):
                 if fits:
-                    settled.add(name)
+                    stays()
                 continue
             fitting = [one for one in options if not most or len(str(flat.get(one) or '')) <= most]
             if fitting and (wrong or not filled or fits):
@@ -393,7 +408,7 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
                     read_as = before.replace("'Z'", 'XXX') if pattern.startswith('epoch') or pattern.endswith(('XXX', "'Z'")) else read_date(now, True)[1]
                     if before != pattern:
                         formats[name] = f'date:{read_as}>{pattern}'
-                settled.add(name)
+                stays() if fits and (name in formats or shown or example == '') else settled.add(name)
             elif wrong or not source:
                 give('@now:' + (pattern or (conversions.pattern_of(example, path_of(name)) if example else "yyyy-MM-dd'T'HH:mm:ss")), not sure or not (pattern or example), matching.SENT_AT)
         elif part in ('customer name', 'first name', 'last name'):
@@ -405,6 +420,8 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
                     give('@text:{' + mine['first name'][0] + '} {' + mine['last name'][0] + '}', not sure)
                 elif wrong:
                     ask()
+            elif fits:
+                stays()
         elif part == 'note':
             field, most = ours_for('note'), lengths.get(name)
             if field and (not fits or most):
@@ -502,7 +519,7 @@ _STATE_WORDS = (('ACTIVE', {'active', 'open', 'enabled', 'valid', 'normal', 'goo
                 ('CLOSED', {'closed', 'close', 'terminated', 'cancelled', 'canceled', 'deleted', 'ended', 'expired', 'ferme', 'encerrada', 'resilie', 'written'}), ('INACTIVE', {'inactive', 'dormant', 'disabled', 'inactif', 'inactiva', 'deactivated', 'unused'}), ('PENDING', {'pending', 'new', 'awaiting', 'waiting', 'attente', 'pendente', 'processing', 'draft'}))
 
 
-def _wanted(name, value):
+def part_of_answer(name, value):
     """What a field of our own answer asks for, in the words of the reader."""
     path = path_of(name)
     named = set(words(path[-1]))
@@ -573,8 +590,14 @@ def _own_reference(senses, fresh, good, preset):
         told = senses[ranked[0][3]].told
         alone = len(ranked) == 1 or ranked[0][:3] < ranked[1][:3] and (told or ranked[0][4] - ranked[1][4] >= .3 or ranked[0][0] < ranked[1][0])
         return (ranked[0][3], ranked[0][4] >= READ or len(ranked) == 1 and ranked[0][4] >= .5 or told and ranked[0][4] >= .6) if alone else ('', False)
+    if preset['id'] != 'ProcessTxn':
+        return '', False
     # Nothing is called a reference, and one number is left: the number of the permit, the ticket or the document that was made.
-    return (left[0], senses[left[0]].told and bool(set(tokens(senses[left[0]].text)) & {'id', 'number', 'reference', 'code'})) if len(left) == 1 and preset['id'] == 'ProcessTxn' else ('', False)
+    if len(left) == 1:
+        return left[0], senses[left[0]].told and bool(set(tokens(senses[left[0]].text)) & {'id', 'number', 'reference', 'code'})
+    # A word that nobody knows, with a value such as DK-551 that no other field has.
+    left = left or [name for name in fresh if name in senses and (senses[name].chance < .5 or senses[name].part in ('something else', 'container')) and re.fullmatch(r'(?=.*\d)(?=.*[A-Za-z])[\w/.-]{4,40}', str(good.get(name) or ''))]
+    return (left[0] if len(left) == 1 else ''), False
 
 
 def _state(name, sense, value):
@@ -591,11 +614,11 @@ def _state(name, sense, value):
     return None if plain or len(turn) < 2 else turn
 
 
-def answer(rows, good, bad, senses, ours, preset, known, status_rule, ruled=()):
+def answer(rows, good, bad, senses, ours, preset, known, status_rule, ruled=(), keep=()):
     """What the document says about the fields of an answer, over what their names suggested. Changes rows in place.
 
     rows: {our field: mapping row}; good, bad: {partner field: value} of the two samples; senses: read() of both; ours: {our field: value}; known: a reply_outcome.Known;
-    status_rule: the condition that sets our status; ruled: our fields that a condition sets. Gives ({our field: conversion}, {our field: (condition, why, is it certain)})."""
+    status_rule: the condition that sets our status; ruled: our fields that a condition sets; keep: the ones that people filled before. Gives ({our field: conversion}, {our field: (condition, why, is it certain)})."""
     formats, rules = {}, {}
     status = (preset.get('status') or {}).get('field')
     part_of = {name: sense.part for name, sense in senses.items()}
@@ -609,8 +632,8 @@ def answer(rows, good, bad, senses, ours, preset, known, status_rule, ruled=()):
             formats[name] = form
 
     for name, value in ours.items():
-        row, part = rows.get(name), _wanted(name, value)
-        if row is None or name == status or not part or _in_list(name):
+        row, part = rows.get(name), part_of_answer(name, value)
+        if row is None or name == status or name in keep or not part or _in_list(name):
             continue
         source = str(row.get('source_field') or '')
         filled = bool(source) and source[0] not in '=@' and name not in ruled

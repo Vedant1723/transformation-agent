@@ -148,18 +148,78 @@ def features(path, text='', value='', kind='', side='request', known=None):
     return found
 
 
+# A lesson is about the words of one description. What comes with any field, such as its type or its example, is not changed by it.
+_LEARNS = ('h:', 'H:', 'c:', 'x:', 'b:', 't:', 'n:', 'N:', 'request|H:', 'response|H:', 'request|N:', 'response|N:')
+
+
 class Reader:
     def __init__(self, data):
         self.names, self.sides, self.weights = data['names'], data['sides'], data['weights']
         self.known, self.heat = set(data['known']), data.get('heat', 1.0)
+        self.extra, self.called = {}, {}
 
     def scores(self, found, side):
         total = [0.0] * len(self.names)
+        part = self.called.get((side, next((key[2:] for key in found if key.startswith('N:')), None))) if self.called else None
         for key, much in found.items():
+            if part and '?' in key:
+                continue  # Words that nobody knows say nothing against a name that the live templates know.
             for at, weight in self.weights.get(key, ()):
                 total[at] += weight * much
+            for at, weight in self.extra.get(key, {}).items():
+                total[at] += weight * much
+        if part in self.names:
+            total[self.names.index(part)] += 3
         allowed = self.sides[side]
         return {self.names[i]: total[i] for i in allowed}
+
+    def taught(self, lessons, called=None):
+        """A reader that also knows these lessons: [{side, name, words, part}], and the names that live templates use: {(side, words of a name): part}.
+
+        A word that was unknown gets its meaning from a lesson, wherever it stands. The words that everybody uses keep theirs: there only the whole
+        phrase is learned, so that nothing else changes. Each lesson is gone through in small steps until it is read right."""
+        other = Reader.__new__(Reader)
+        other.__dict__.update(self.__dict__, extra={}, called=dict(called or {}))
+        lessons = [one for one in lessons if one['part'] in self.names]
+        if not lessons:
+            return other
+        other.known = self.known | {word for one in lessons for word in tokens(one['words']) if len(word) > 2}
+        at_of = {name: i for i, name in enumerate(self.names)}
+        seen = []
+        for one in lessons:
+            side = one['side']
+            if at_of[one['part']] in self.sides[side]:
+                found = features((one['name'],), one['words'], '', '', side, other.known)
+                learns = {}
+                for key, much in found.items():
+                    if key.startswith(_LEARNS):
+                        said = key.split(':', 1)[1].split('_')
+                        new, single = any(word not in self.known for word in said), len(said) == 1 and '|' not in key
+                        learns[key] = much * ((1.0 if new else .1) if single else (.25 if new else 1.0))
+                        if new and single and key[0] in 'hct':
+                            for place in 'hcrt':
+                                learns.setdefault(f'{place}:{said[0]}', much)
+                seen.append((side, one['part'], found, learns))
+        for _ in range(3):
+            settled = True
+            for side, part, found, learns in seen:
+                for _ in range(25):
+                    scores = other.scores(found, side)
+                    top = max(scores.values())
+                    chance = {name: math.exp((score - top) * self.heat) for name, score in scores.items()}
+                    whole = sum(chance.values())
+                    if chance[part] / whole >= .95:
+                        break
+                    settled = False
+                    for name, much in chance.items():
+                        gap = (name == part) - much / whole
+                        if abs(gap) > .02:
+                            for key, value in learns.items():
+                                there = other.extra.setdefault(key, {})
+                                there[at_of[name]] = there.get(at_of[name], 0.0) + .7 * gap * value
+            if settled:
+                break
+        return other
 
     def read(self, path, text='', value='', kind='', side='request'):
         """[(what it is, how likely)], the likeliest first."""
@@ -173,7 +233,7 @@ class Reader:
         """The words that say most that it is what read() answers."""
         found = features(path, text, value, kind, side, self.known)
         best = self.names.index(self.read(path, text, value, kind, side)[0][0])
-        votes = sorted(((dict(self.weights.get(key, ())).get(best, 0.0) * much, key) for key, much in found.items() if key != 'bias'), reverse=True)
+        votes = sorted((((dict(self.weights.get(key, ())).get(best, 0.0) + self.extra.get(key, {}).get(best, 0.0)) * much, key) for key, much in found.items() if key != 'bias'), reverse=True)
         return [key.split(':', 1)[1].replace('_', ' ') for vote, key in votes[:most] if vote > 0]
 
 

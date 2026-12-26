@@ -819,9 +819,18 @@ def remember(part, user, db):
     KnowledgeService(PostgresKnowledgeRepository(db)).learn_from_feedback(
         KnowledgeType.TRANSFORMATION_PATTERN, context.pop('key'),
         {'mappings': mappings, 'validations': [], 'conditions': conditions, 'filters': [], 'formats': {row['target_field']: row['format'] for row in rows if row.get('format')}}, user.id,
-        metadata={**context, 'feedback_at': datetime.now(timezone.utc).isoformat(), 'status': 'confirmed', 'from': 'template'})
+        metadata={**context, 'feedback_at': datetime.now(timezone.utc).isoformat(), 'status': 'confirmed', 'from': 'template', 'shown': _as_shown(part, mappings)})
+    from app.services import field_lessons
+    field_lessons.learn(part.direction, mappings, user, db)
     activity.step('learning.saved', f"Remembered how {len(mappings)} fields of a {part.direction.lower()} are filled")
     return True
+
+
+def _as_shown(part, mappings):
+    """The fixed values that are the ones of the partner's sample. For another API with the same fields they are the ones of its own sample."""
+    wanted = _named(part.target, part.target_format)
+    said = lambda value: str(value).lower() if isinstance(value, bool) else str(value)
+    return sorted(name for name, source in mappings.items() if source[:1] == '=' and wanted.get(name) not in (None, '') and said(wanted[name]) == source[1:])
 
 
 def kinds(value):

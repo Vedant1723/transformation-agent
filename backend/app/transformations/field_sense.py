@@ -289,10 +289,10 @@ def certain(sense, value, path=()):
     return sense.chance >= .7 and {'phone': 'phone', 'receiver phone': 'phone', 'date': 'date', 'currency': 'currency', 'amount': 'number', 'email': 'email'}.get(sense.part) == kind != ''
 
 
-def of(path, row, value='', side='request'):
-    """The Sense of a field. row: its line of the field table: name, description, type, enum."""
+def of(path, row, value='', side='request', by=None):
+    """The Sense of a field. row: its line of the field table: name, description, type, enum; by: a reader that was taught more."""
     text = str(row.get('description') or '')
-    ranked = tuple(reader().read(path, text, value, row.get('type') or '', side))
+    ranked = tuple((by or reader()).read(path, text, value, row.get('type') or '', side))
     if ranked[0][1] < .9 and document_formats.date_pattern(text) and len(re.sub(r"(?i)[ymdhs:./\-\s'tz]|format|time|date", '', text)) <= 6:
         ranked = (('date', .95), *(pair for pair in ranked if pair[0] != 'date'))  # “MMDDYYHHMMSS” and nothing else.
     for whole, alike in FAMILIES[side]:

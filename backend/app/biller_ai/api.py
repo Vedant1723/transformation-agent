@@ -2,7 +2,7 @@
 import re
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
@@ -251,14 +251,17 @@ def known_names(user: UserModel = Depends(get_current_user), db: Session = Depen
 
 
 class TryRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
+    name: str = Field(default='', max_length=120)
     side: Literal['request', 'response'] = 'request'
+    text: str = Field(default='', max_length=600, description='What the document of the partner says about the field.')
 
 
 @router.post('/knowledge/try')
 def try_name(request: TryRequest, user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
-    """What a partner's field name would be matched with, and why."""
-    return {'success': True, 'data': knowledge.attempt(db, user, request.name, request.side)}
+    """What a partner's field would be filled with, by its name or by what a document says about it, and why."""
+    if not request.name.strip() and not request.text.strip():
+        raise HTTPException(422, 'Enter the name of a field, or what the document says about it.')
+    return {'success': True, 'data': knowledge.attempt(db, user, request.name, request.side, request.text)}
 
 
 @router.post('/template-open')

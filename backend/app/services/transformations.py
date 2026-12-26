@@ -318,6 +318,8 @@ def confirm_pattern(request: TransformationChatRequest,
                           if row['target_field'] not in controlled},
              'validations': data['validations'], 'conditions': data['conditions'], 'filters': data['filters'], 'formats': data['formats']}, current_user.id,
             metadata={**memory_context(request),'feedback_at':datetime.now(timezone.utc).isoformat(),'status':'confirmed'})
+        from app.services import field_lessons
+        field_lessons.learn(request.direction.upper(), {row['target_field']: row['source_field'] for row in data['mappings'] if row['target_field'] not in controlled}, current_user, db)
     except (ValueError, TypeError) as exc:
         _log_exception('app.services.transformations:163', handled=True)
         raise HTTPException(422, str(exc)) from exc
