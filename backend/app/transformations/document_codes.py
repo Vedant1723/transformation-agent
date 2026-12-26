@@ -17,6 +17,9 @@ HTTP = {'200', '201', '202', '204', '302', '400', '401', '402', '403', '404', '4
 
 def says_good(text):
     said = english(str(text or '')).lower()
+    # “Success, but the member is in arrears”: it worked, and there is something to add.
+    first, but, more = re.match(r'(.*?)[\s,;.]*(\b(?:but|although|with (?:a )?(?:warnings?|remarks?|notes?))\b)?((?(2).*))$', said, re.S).groups()
+    said = first if but and re.match(r'success|ok\b|approved|accepted|posted|processed', first.strip()) and not re.search(r'\b(?:not|pending|fail\w*|never|reject\w*|declin\w*)\b', more) else said
     return bool(set(re.findall(r'[a-z]+', said)) & GOOD) and not BAD.search(said)
 
 

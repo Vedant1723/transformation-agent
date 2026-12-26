@@ -467,10 +467,59 @@ def result_code(item, success, failure, preset, document_lines, codes=()):
     others = [l for l in document_lines if held in l and called in l.lower() and says(l, True)]
     tiers = ([l for l in mine if not sample(l)], [l for l in others if not sample(l)], mine, others)
     said = next((tier for tier in tiers if tier), None)
+    every = document_codes.success(described.get(branch['field']) or {}, codes)
+    if every and len(every[0]) > 1 and str(branch['value']) in every[0] and all(document_codes.fits(value, described.get(branch['field']) or {}) for value in every[0]):
+        # The document has more than one code for success: “010 Success, but the member is in arrears”.
+        condition = {**condition, 'branches': [{**branch, 'operator': 'in', 'value': every[0]}]}
+        said = said or [every[1]]
     if not said:
         return None
     best = sorted(said, key=lambda line: (not re.search(re.escape(name), line, re.I), len(line)))[0]
     return {**condition, 'evidence': quote(best)}
+
+
+# “cust is the customer number that is printed on the card”, “rd says why”: a field that is described in a sentence and in no table.
+_TOLD_OF = (r'(?:is|are|holds?|contains?|must\s+be|should\s+be|will\s+be|can\s+be|may\s+be|means?|says?|tells?|gives?|carries|identifies|represents|shows?|indicates|has|have|comes?|est|sont|contient|indique|é|são|cont[ée]m|indica|=|:|-|–|—)')
+
+
+def from_sentences(item):
+    """Gives the fields of an operation the descriptions that stand in the sentences of the document, where no table has one."""
+    lines = [plain(line) for text in item.get('text') or [] for line in str(text).splitlines() if plain(line)]
+    if not lines:
+        return
+    for side in ('request', 'response', 'errorResponse'):
+        record = item.get(side)
+        if not record or record.get('payload') is None or isinstance(record['payload'], list):
+            continue
+        rows = record.setdefault('fields', []) or []
+        record['fields'] = rows
+        known = {row.get('path') for row in rows if row.get('description')}
+        named = {}
+        for name, path in fields(record['payload'], record['format']).items():
+            named.setdefault(local_name(str(next((p for p in reversed(path) if not isinstance(p, int)), ''))), []).append(name)
+        for leaf, names in named.items():
+            if len(names) != 1 or names[0] in known or len(leaf) < 2 or not re.fullmatch(r'[\w-]+', leaf):
+                continue
+            quoted = r'["\'“”‘’`*]{0,2}'
+            # A word such as amount is only a field where the line begins with it.
+            begins = re.compile(rf'^\W*(?:(?:the\s+)?(?:field|parameter|element|value|tag)\s+)?{quoted}{re.escape(leaf)}{quoted}\s*(?:\([^)]{{0,30}}\)\s*)?(?P<how>{_TOLD_OF})\s+(?P<said>.+)$')
+            inside = re.compile(rf'(?:,|;|\.|\band|\bet|\be)\s+{quoted}{re.escape(leaf)}{quoted}\s+(?P<how>{_TOLD_OF})\s+(?P<said>[^.;]+)')
+            unusual = bool(re.search(r'[a-z][A-Z]|_|\d', leaf)) or leaf.lower() not in _ENGLISH
+            for at, line in enumerate(lines):
+                match = begins.match(line) or (inside.search(line) if unusual else None)
+                if not match or line.lstrip()[:1] in '{<"[' or ' | ' in line or re.match(r'^\W*[\w-]+\s*[:=]\s*["\d{\[]', line):
+                    continue
+                how, said = match['how'].lower(), match['said'].strip()
+                said = f'{how} {said}' if how in ('says', 'say', 'tells', 'tell', 'must be', 'should be') or re.match(r'must|should', how) else said
+                row = next((one for one in rows if one.get('path') == names[0]), None)
+                if row is None:
+                    row = {'name': names[0], 'path': names[0]}
+                    rows.append(row)
+                row.update(description=said[:300], evidence=line)
+                break
+
+
+_ENGLISH = set('amount account number name date time status state message code reference phone currency type value total description reason result response request customer id token channel country note text balance user password signature email address service product price quantity unit month year data body header error success data items list order payment transaction receipt fee tax'.split())
 
 
 # ---------------------------------------------------------------- the plan
@@ -500,6 +549,7 @@ def build(document, presets, learned=None):
     every_call = functools.cache(lambda pattern: next((quote(s) for s in general if pattern.search(s)), None))
     purposes = {key: preset_purpose(p) for key, p in presets.items()}
     for item in document['operations']:
+        from_sentences(item)
         own = {**item, 'text': [redact_text(t) for t in dict.fromkeys(item.get('text') or [])]}
         said = learned(item) if learned else None
         found = understand(own, None if not said or said['sure'] else (said['purpose'], 1 if said['purpose'] == purpose.OTHER else 2))

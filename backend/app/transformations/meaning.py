@@ -287,7 +287,8 @@ def kind_of(value, path=()):
         return 'address'
     if re.fullmatch(r'(?i)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}', text):
         return 'id'
-    if re.fullmatch(r'(?:\+|00)[1-9]\d{9,13}|0[1-9]\d{7,9}', text) or {'phone', 'contact'} & set(named) and re.fullmatch(r'\+?\d[\d\s-]{6,16}\d', text):
+    # A meter number can look like 0412 883 746 as well. With a plus, or in a field that is about no such number, it is a phone.
+    if re.fullmatch(r'(?:\+|00)[1-9]\d{9,13}', text) or re.fullmatch(r'0[1-9]\d{7,9}', text) and not _NUMBERED & set(named) or {'phone', 'contact'} & set(named) and re.fullmatch(r'\+?\d[\d\s-]{6,16}\d', text):
         return 'phone'
     if re.fullmatch(r'2[2-6]\d[1-9]\d{7,8}', text) and not _NUMBERED & set(named):
         return 'phone'  # An African country code without a plus.

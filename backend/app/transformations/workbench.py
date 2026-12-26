@@ -545,7 +545,10 @@ def generate(request, learned=None, similar=(), model=None, live=(), learned_for
                 if request.target.format.upper()=='JSON':
                     return constant(value)
                 return constant('' if value is None else str(value).lower() if isinstance(value,bool) else value)
-            return render_conditions(business_rules[path],source_expression,branch_constant,literal,request.source.format.upper(),paths)
+            def branch_field(field, conversion):
+                origin = paths[field]
+                return conversions.place(source_expression(origin), encode.kind, conversion or '', False, present('', origin), origin[0] in computed)
+            return render_conditions(business_rules[path],source_expression,branch_constant,literal,request.source.format.upper(),paths,branch_field)
         rules_here = [r for r in rules if r.get('on_failure', 'stop') == 'fallback' and sources[r['field']][0] == mapped[path]]
         # Asked for when it is missing, a value needs no other protection against that.
         original = encode(source_expression(mapped[path]), path, not rules_here)
@@ -621,6 +624,7 @@ def generate(request, learned=None, similar=(), model=None, live=(), learned_for
             if work and computed[origin[0]][0] == 'text':
                 return spelled(origin[0], 'text' if kind in ('number', 'boolean') else kind)
             return conversions.place(expr, kind, converted.get(path, ''), not protect or not work and (key_field(path) or key_field(origin)), present(expr, origin), work)
+        write.kind = kind
         return write
 
     def spelled(chosen, kind):

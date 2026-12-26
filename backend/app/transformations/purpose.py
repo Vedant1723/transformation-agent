@@ -183,6 +183,8 @@ ACTIONS = [(weight, kind, re.compile(pattern)) for weight, kind, pattern in (
     (3, UNDO, r'\b(?:revers(?:e|es|ed|ing|al|als)|refund\w*|void(?:s|ing)?|cancel\w* ' + _FEW + r'(?:payment|transaction|ticket|order|transfer|purchase|booking|remittance|deposit|withdrawal|collection|top-?up|recharge|payout|disbursement|sale|voucher|cash-?out|vend|contribution|donation|instal?lment|mandate|checkout|debit|credit|(?:auto[ -]?)?renew\w*?|subscription)s?|charge-?backs?|rolls? back|money back|pay(?:s|ing)? back(?! (?:a|the|his|her|their) loan))\b'),
     (4, OTHER, r"\b(?:sends?|posts?|calls?|notif\w*|delivers?|forwards?) [^.;]{0,80}\b(?:to|on|at) (?:the |your |our |a )?(?:[\w']+ ){0,3}?(?:callback|webhook|notification)(?: url| address| end-?point)?\b"),
     (3, PAY, r'\b(?:notif\w*|inform(?:s|ing)?|advis(?:e|es|ing)|report(?:s|ing)?)\b[^.;]{0,60}?\b(?:paid|settled|' + _PAYMENT + r'|(?:payment|transaction) status)'),
+    # "Tells the insurer that a customer paid" brings the news of a payment; "tells whether it was paid" asks for it.
+    (3, PAY, r"\btell(?:s|ing)? (?!(?:you|us|me|the (?:caller|client|partner|user|operator))\b|whether|if|what|which|how|when|where|that)(?:[\w'’-]+ ){1,4}?that\b[^.;]{0,60}?\b(?:paid|settled|" + _PAYMENT + r")"),
     (3, PAY, r'\b(?:mark(?:s|ing)?|updat\w*|set(?:s|ting)?|chang\w*)\b[^.;]{0,60}?\b(?:paid|settled|(?:payment|transaction) status)'),
     (2, PAY, r"\b(?:pays?(?: out| for)?|paying|buys?|buying|purchas\w*|debits?|debiting|credit(?:s|ing)? (?:the|a|an|\w+['’]s?)|top(?:s|ping)?[ -]?ups?|recharg\w*|vend(?:s|ing)?|transfers?|transferring|"
              r"settl\w*|disburs\w*|withdraws?|withdrawing|withdrawals?|deposit\w*|remit(?:s|ting|tances?)?|redeem\w*|renew\w*|donat(?:es?|ing|ions?)|contribut(?:es?|ing|ions?)|repay\w*|loads? (?:money|funds|cash|airtime|value|credit|a prepaid)|loading (?:money|funds|cash|airtime|value|credit)|"
@@ -543,11 +545,21 @@ def allowed(found, item):
     named = by_name(words)
     if found == PAY and named == (UNDO, 2):
         return UNDO
+    if found == ACCOUNT_STATUS and named[0] != ACCOUNT_STATUS and _tells_what_is_due(item.get('response')):
+        return LOOKUP  # “The state of a loan” is a name and what is owed, and not whether it is active.
     if found == LOOKUP and named[0] == OTHER and set(words) & (_NAME['auth'] | {'otp', 'password', 'token', 'tokens'}) and words[0] not in _NAME['read']:
         return OTHER  # A login checks who somebody is, and may give back their details.
     if method == 'GET' and found in (PAY, CREATE) and by_fields(item.get('request'), None)[0] != found and not set(words[:1]) & (_NAME['pay'] - _VAGUE | _NAME['create']):
         return TXN_STATUS if found == PAY and set(words) & TXN and words[-1] not in BILL else LOOKUP
     return found
+
+
+def _tells_what_is_due(response):
+    """Does an answer hold what a customer owes, and no state of his account?"""
+    from app.transformations.meaning import words
+    found = [(set(words(str(next((p for p in reversed(path) if not isinstance(p, int)), '')))), value) for path, value in _leaves(response)]
+    return any(mine & {'due', 'outstanding', 'arrear', 'payable'} and not mine & {'date'} for mine, _ in found) and not any(
+        mine & {'status', 'state'} and mine & (PARTY | ACCOUNT) or STATE_VALUE.fullmatch(str(value).strip()) for mine, value in found)
 
 
 def as_written(item):

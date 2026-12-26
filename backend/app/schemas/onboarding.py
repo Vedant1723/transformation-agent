@@ -84,6 +84,7 @@ class OnboardRequest(BaseModel):
     run_tests: bool = True
     # This operation's part of the document plan. What it is sure of is followed; what it leaves open is matched, and marked where that is not certain.
     plan: dict[str, Any] | None = None
+    country: str | None = Field(default=None, pattern=r'^[A-Z]{2}$', description='The country that the template is for, such as UG. Used for the country code of a phone number where the document names none.')
 
 
 class DocumentChoice(BaseModel):

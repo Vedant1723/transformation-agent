@@ -36,6 +36,7 @@ class Known:
     made: set = field(default_factory=set)      # The fields whose sample value is nobody's: 0 and false of a sample that was built from a field table.
     asked: bool = False                         # Our request is known, so that a number which it does not have is the partner's own.
     why: str = ''                               # What the document says about the state that was used, for the person who looks at it.
+    decided: dict | None = None                 # The rule for our status, where the document leaves no doubt.
 
 
 def _path(name):
@@ -138,6 +139,8 @@ def _of_the_call(name):
 
 def main_rule(rule, good, bad, status, preset, known):
     """(the rule for our status, is it certain). rule: what a result code gives, or None."""
+    if known.decided:
+        return known.decided, True
     yes, no = status['success'], status['failure']
     decide = lambda branch, other: {'target': status['field'], 'branches': [branch], 'else': other}
     filled = lambda name: decide({'field': name, 'operator': 'ne', 'value': '', 'then': yes}, no)

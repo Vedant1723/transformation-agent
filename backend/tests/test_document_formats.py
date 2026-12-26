@@ -49,7 +49,8 @@ def test_who_calls_is_no_question_for_the_customer(client):  # noqa: F811
                          packageCode=('Package that is bought', {}), paymentMethod=('Payment method', {'enum': ['CASH', 'CARD', 'MOBILE_MONEY']}))
     assert [rows[name]['source_field'] for name in ('token', 'partnerId', 'action')] == ['', '', ''] and {'token', 'partnerId', 'action'} <= set(data['open'])
     assert rows['paymentMethod']['source_field'] == '=MOBILE_MONEY' and rows['packageCode']['source_field'] == 'orderDetails.packageCode'
-    assert all(rows[name]['check'] for name in ('token', 'partnerId', 'action', 'paymentMethod', 'packageCode'))
+    assert all(rows[name]['check'] for name in ('token', 'partnerId', 'action', 'packageCode'))
+    assert not rows['paymentMethod']['check']  # Of cash, card and mobile money only the last one can be ours.
 
 
 def test_the_time_of_a_message(client):  # noqa: F811

@@ -227,7 +227,7 @@ def test_what_only_a_failed_answer_has(client):  # noqa: F811
     good = {'tariffs': [{'code': 'A', 'price': 5}]}
     data = onboard(client, 'LookupDetails', response=good, failed={'error': {'code': 'E1', 'message': 'Not found'}})
     assert status_of(data) == ('FAILED when code is not empty, otherwise SUCCESS', True)
-    assert data['response']['source'] == {**good, 'error': {'code': ''}} and '“code” is only in the failed answer' in data['response']['result']['warnings'][-1]
+    assert data['response']['source'] == {**good, 'error': {'code': '', 'message': ''}} and '“code” is only in the failed answer' in data['response']['result']['warnings'][-1]
     envelope = lambda body: f'<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Header/><s:Body>{body}</s:Body></s:Envelope>'
     data = onboard(client, 'LookupDetails', response=envelope('<answer><ids><id>77</id></ids></answer>'), failed=envelope('<s:Fault><faultcode>s:Server</faultcode><faultstring>Down</faultstring></s:Fault>'))
     assert status_of(data)[0] == 'FAILED when faultcode is not empty, otherwise SUCCESS' and 'Fault' in data['response']['source']

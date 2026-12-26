@@ -102,7 +102,7 @@ def by_name(path):
         return 'account', True
     if mine & {'merchant', 'partner', 'biller'} and mine <= {'merchant', 'partner', 'biller', 'service', 'id', 'key', 'code'}:
         return 'biller code', False
-    if thing and (ids or 'account' in mine or mine <= THING) and not mine & (NO_ID | {'balance', 'limit', 'total'}) and not {'utility', 'code'} <= mine:
+    if thing and (ids - {'value'} or 'account' in mine or mine <= THING) and not mine & (NO_ID | {'balance', 'limit', 'total'}) and not {'utility', 'code'} <= mine:
         return 'account', True
     if mine <= IDS:
         # reference, id or number alone: what is around it says whose.

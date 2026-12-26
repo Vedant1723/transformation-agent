@@ -6,7 +6,7 @@ EXAMPLE = re.compile(r'(?i)(?:\be\.?\s?g\b\.?|\bfor example|\bexamples?\b|\bsamp
                      rf'(?:["“\'`‘](?P<quoted>[^"”\'`’]{{1,80}})["”\'`’]|(?P<bare>{_DATE}|[^\s,;)"”]{{2,60}}))')
 PATTERN = re.compile(r"(?<![A-Za-z])(?P<a>[Yy]{4}|[Yy]{2}|[Dd]{2}|[Mm]{2,3})(?P<s>[-/. ]?)(?P<b>[Mm]{2,3}|[Dd]{2})(?P=s)(?P<c>[Yy]{4}|[Yy]{2}|[Dd]{2})"
                      r"(?:(?P<gap> ?'?T'? ?| |)[Hh]{2}(?P<t>:?)[Mm]{2}(?P<sec>(?P=t)[Ss]{2})?(?P<ms>\.[Ss]{3})?)?(?P<zone>'?Z'?|XXX)?(?![A-Za-z])")
-CENTS = re.compile(r'(?i)(?<!not )(?<!never )(?<!than )\b(?:in|as|of|to)\s+(?:the\s+)?(?:cents?|kobo|pesewas?|ngwee|centimes?|centavos?|minor\s+(?:currency\s+)?units?|(?:smallest|lowest)\s+(?:currency\s+)?(?:units?|denomination)(?:\s+of\s+the\s+currency)?)\b|'
+CENTS = re.compile(r'(?i)(?<!not )(?<!never )(?<!than )\b(?:in|as|of|to)\s+(?:the\s+)?(?:cents?|kobo|pesewas?|ngwee|thebe|tambala|lisente|butut|santim|piast(?:er|re)s?|paise|centimes?|centavos?|c[êe]ntimos?|minor\s+(?:currency\s+)?units?|(?:smallest|lowest)\s+(?:currency\s+)?(?:units?|denomination)(?:\s+of\s+the\s+currency)?)\b|'
                    r'\b(?:two|2)\s+implied\s+decimals?\b|\bmultipl\w+\s+by\s+100\b|\ben\s+centimes\b|\bem\s+c[êe]ntimos\b')
 INTERNATIONAL = re.compile(r'(?i)\binternational\s+format\b|\b(?:with|including|incl\.?|starting with|prefixed (?:with|by)|preceded by|avec|com)\s+(?:the\s+|l.|o\s+)?(?:country\s+code|indicatif|c[óo]digo do pa[íi]s)\b|\bE\.?\s?164\b|\bformat\s+international\b')
 
@@ -35,11 +35,18 @@ def date_pattern(text):
         if found['gap'] is not None and found['t'] is not None:
             written += ("'T'" if 'T' in found['gap'] else ' ' if ' ' in found['gap'] else '') + f"HH{found['t']}mm" + (f"{found['t']}ss" if found['sec'] else '') + ('.SSS' if found['ms'] else '')
         return written + ("'Z'" if found['zone'] and 'Z' in found['zone'] else 'XXX' if found['zone'] else '')
-    return ''
+    clock = re.search(r"(?<![A-Za-z])[Hh]{2}(:?)[Mm]{2}((?:\1)[Ss]{2})?(?![A-Za-z])", text)  # Only the time of day.
+    return f"HH{clock[1]}mm" + (f'{clock[1]}ss' if clock[2] else '') if clock else ''
+
+
+# GHS 1.00 is sent as 100; 10.50 becomes 1050; 1 pula = 100 thebe.
+_AS = re.compile(r'(?i)(?<![\w.,])(?:[A-Z]{3}\s*)?(\d+(?:\.\d{1,2})?)(?:\s*[A-Z]{3})?\s*(?:=|->|→|is|are|as|becomes?|must be|should be|(?:is\s+|are\s+)?(?:sent|written|given|passed|represented|expressed|entered)\s+(?:as|like)|means)\s*["“\']?(\d+)(?![\w.]*\d)')
 
 
 def in_cents(text):
-    return bool(CENTS.search(str(text or '')))
+    """Is this amount a hundred times the one in the currency: in cents, in thebe, or shown by an example such as 10.50 = 1050?"""
+    text = str(text or '')
+    return bool(CENTS.search(text)) or any(float(one) and abs(float(other) - 100 * float(one)) < .001 for one, other in _AS.findall(text))
 
 
 def with_country_code(text):

@@ -99,14 +99,21 @@ def _called(parts):
     return (inside, alone) if vague else (alone, inside)
 
 
-def with_lists(ours, partner, fmt):
+def _is_payment(name, senses):
+    """Is each item of this list a payment? A partner that takes several at once gets ours as the only one. Its lines of an order are another thing."""
+    parts = {sense.part for field, sense in senses.items() if sense.chance >= .6 and field.startswith(f'{name}.0.')}
+    return 'amount' in parts and bool(parts & {'account', 'reference', 'phone', 'receiver phone'}) and 'count' not in parts and not (
+        {sense.part for field, sense in senses.items() if sense.chance >= .6 and '.0.' not in field} >= {'amount', 'account'})
+
+
+def with_lists(ours, partner, fmt, senses=None):
     """(our request, the paths that were added): lists that the partner needs, such as the products of an order, where ours has none."""
     if fmt != 'JSON' or not isinstance(partner, dict):
         return ours, []
     ours, added = copy.deepcopy(ours), []
     inside = {canonical(str(path[-1])) for path, _ in leaves(ours) if any(isinstance(p, int) for p in path)}
     for name, value in partner.items():
-        if isinstance(value, list) and value and all(isinstance(one, dict) for one in value) and not inside & {canonical(str(key)) for key in value[0]}:
+        if isinstance(value, list) and value and all(isinstance(one, dict) for one in value) and not _is_payment(name, senses or {}) and not inside & {canonical(str(key)) for key in value[0]}:
             shown = _filled(value)
             where = shown and _add(ours, _place(ours, (name,)), _name(name), shown)
             if where:
@@ -146,11 +153,13 @@ def _of_every_call(name, row, rule, text, number=False):
     return True
 
 
-def fill(rows, ours, fields, values, preset, said=(), made=()):
+def fill(rows, ours, fields, values, preset, said=(), made=(), asked=None, reads=None):
     """(our request, the paths that were added to it). rows are changed in place.
 
     rows: {partner field: mapping row} of the first matching; fields: the partner's field table; values: its sample; said: what the plan is sure of;
-    made: the fields whose value in the sample is nobody's, such as 0 for "a number"."""
+    made: the fields whose value in the sample is nobody's, such as 0 for "a number"; asked: {partner field: what it is} for what nothing of ours can be, by its description;
+    reads: {partner field: what it is} where the description leaves no doubt."""
+    asked, reads = asked or {}, reads or {}
     ours, added = copy.deepcopy(ours), []
     described, rules = {f.path: f.description or '' for f in fields if f.path}, {f.path: f for f in fields if f.path}
     number = {name for name, value in values.items() if isinstance(value, (int, float)) and not isinstance(value, bool)} | {name for name, rule in rules.items() if rule.type == 'number'}
@@ -174,11 +183,11 @@ def fill(rows, ours, fields, values, preset, said=(), made=()):
                 before.add(name)
     telling = lambda name: canonical(described.get(name) or '') not in ('', canonical(_leaf(name)))  # "Meter number" for meterNumber says nothing more.
     for name, row in rows.items():
-        if name in said or name in before or not telling(name) or isinstance(values.get(name), bool) or in_list(name) or row.get('rule') or not (open_one(row) or row.get('fixed') or row.get('check')) or matching.SECRETS.search(name.split('.')[-1]):
+        if name in said or name in before or name in asked or not telling(name) or isinstance(values.get(name), bool) or in_list(name) or row.get('rule') or not (open_one(row) or row.get('fixed') or row.get('check')) or matching.SECRETS.search(name.split('.')[-1]):
             continue
         part, sure = roles.by_description(described[name])
         quoted = f'The document says: “{described[name].strip().rstrip(".")[:120]}”'
-        if not sure:
+        if not sure or reads.get(name) and reads[name] != part:
             continue
         if row.get('source_field') in holders.values() and holders.get(part) == row['source_field']:
             give(name, row['source_field'], quoted)
@@ -192,7 +201,7 @@ def fill(rows, ours, fields, values, preset, said=(), made=()):
         # Who calls has something to prove it. A login without that is the one of the customer.
         logins = [name for name, row in rows.items() if name not in said and not secret and (row.get('fixed') or open_one(row)) and named(name) & {'login', 'user', 'username'}]
         left = logins if len(logins) == 1 else [
-            name for name, row in rows.items() if name not in said and not in_list(name) and not isinstance(values.get(name), bool) and open_one(row) and part_of(name)[0] in ('', key) and not (isinstance(values.get(name), (int, float)) and values[name] < 1000) and ' ' not in str(values.get(name) or '').strip()
+            name for name, row in rows.items() if name not in said and name not in asked and not in_list(name) and not isinstance(values.get(name), bool) and open_one(row) and part_of(name)[0] in ('', key) and not (isinstance(values.get(name), (int, float)) and values[name] < 1000) and ' ' not in str(values.get(name) or '').strip()
             and not named(name) & (roles.NO_ID | CALLS | {'date', 'from', 'to'}) and not (name in number and re.search(r'[^s]s$', _leaf(name)))]
         if len(left) == 1:
             if key not in holders and key == 'account':
@@ -209,10 +218,15 @@ def fill(rows, ours, fields, values, preset, said=(), made=()):
             continue
         parts = path_of(name)
         searched = preset == 'LookupDetails' and set(roles.words(parts[-1])) == {'date'}  # The date of a journey, and not of the message.
-        if not values.get(name) and not twice and not searched and _of_every_call(name, row, rules.get(name), described.get(name), name in number):
+        if name not in asked and not values.get(name) and not twice and not searched and _of_every_call(name, row, rules.get(name), described.get(name), name in number):
             continue
-        for called in _called(parts):
+        own = ('accountNumber',) if asked.get(name) == 'account' and [one for one in asked if asked[one] == 'account'] == [name] else ()
+        for called in (*own, *_called(parts)):
             where = _add(ours, _place(ours, parts, preset), called, shown(name, called))
+            if where and called in own:
+                added.append(where)
+                give(name, where, f'The document says: “{described[name].strip().rstrip(".")[:120]}”', False)
+                break
             if where:
                 added.append(where)
                 give(name, where, f'The document says: “{described[name].strip().rstrip(".")[:120]}”. So {where} was added to our request' if name in before or billing_terms.from_before(described.get(name)) else

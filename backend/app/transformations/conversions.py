@@ -7,6 +7,7 @@ import json
 import re
 from urllib.parse import quote
 
+from app.transformations import places
 from app.transformations.meaning import CLOCK, DATES, PLAIN_DATES, is_time, kind_of, read_date, when, words
 
 AS_IS = 'none'
@@ -185,6 +186,8 @@ def valid(conversion):
         return re.fullmatch(r'[1-9]\d{0,3}', rest) is not None
     if kind == 'minor':
         return re.fullmatch(r'[1-9]|1\d', rest) is not None
+    if kind in ('currency', 'country'):
+        return rest == 'number' or kind == 'country' and rest in places.FORMS
     return False
 
 
@@ -223,6 +226,10 @@ def write(conversion, expr, number=False):
         return f'({amount} * 100)?string({_quote("0" * int(rest))})'
     if kind == 'max':
         return f'{said}[0..*{rest}]'
+    if kind in ('currency', 'country'):
+        # {"UGX": "800", …}[body.currency]: what the partner has for each of ours.
+        pairs = places.table('currency' if kind == 'currency' else rest)
+        return '{' + ', '.join(f'{_quote(ours)}: {_quote(theirs)}' for ours, theirs in pairs.items()) + '}[' + said + '?upper_case]'
     return {'upper': f'{said}?upper_case', 'lower': f'{said}?lower_case', 'trim': f'{said}?trim', 'plain': f'{said}?replace(",", "")',
             'first': f'{said}?trim?keep_before(" ")', 'rest': f'{said}?trim?keep_after(" ")'}[kind]
 
@@ -284,6 +291,9 @@ def label(conversion, value=None):
         return f'in cents, {rest} digits'
     if kind == 'max':
         return f'the first {rest} characters'
+    if kind in ('currency', 'country'):
+        shown = places.table('currency' if kind == 'currency' else rest).get(str(value or '').strip().upper(), '')
+        return {'number': 'as its ISO number', 'alpha3': 'in three letters', 'dial': 'as its dialling code', 'name': 'by its name'}[rest] + (f', {shown}' if shown else '')
     return {'upper': 'in capitals', 'lower': 'in small letters', 'first': 'the first word', 'rest': 'without the first word', 'trim': 'without spaces around it', 'plain': 'without the commas between thousands'}.get(kind, '')
 
 
@@ -301,6 +311,10 @@ def choices(value, path=(), conversion=''):
         found = ['decimals:2', 'decimals:0', 'times:100', 'times:0.01']
     elif GROUPED.fullmatch(str(value or '').strip()):
         found = ['plain']
+    elif kind == 'currency':
+        found = ['currency:number', 'lower']
+    elif str(value or '').strip().upper() in places.COUNTRIES and {'country', 'tenant', 'opco'} & {*words(path[-1] if path else ''), str(path[-1] if path else '').lower().removesuffix('id')}:
+        found = ['country:alpha3', 'country:number', 'country:dial', 'country:name', 'lower']
     elif kind in ('text', 'id', 'currency', ''):
         found = ['upper', 'lower', 'trim'] + (['first', 'rest'] if re.search(r'\S\s+\S', str(value or '')) else [])
     found = ([conversion] if conversion and conversion != AS_IS and conversion not in found else []) + found
