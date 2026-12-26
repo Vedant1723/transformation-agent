@@ -51,6 +51,24 @@ def phone_style(text):
     return ('', code) if code and len(digits) >= 11 else ('national', '')
 
 
+# Numbers that are given to a thing. They are no phone numbers, however much they look like one.
+_OF_THINGS = {'meter', 'policy', 'smartcard', 'decoder', 'iuc', 'bill', 'student', 'ticket', 'plot'}
+_OF_CUSTOMERS = {'account', 'customer', 'subscriber', 'id', 'reference', 'card'}
+
+
+def misplaced(conversion, *names):
+    """Is the number of something else written like a phone number? The meter 14128837465 becomes 04128837465, which is the one of somebody else."""
+    kind, _, rest = str(conversion or '').partition(':')
+    if kind != 'phone':
+        return False
+    named = {word for name in names for word in words(re.sub(r'^\{[^}]*\}', '', next((part for part in reversed(str(name).split('.')) if not part.isdigit()), '')))}
+    if named & {'phone', 'contact', 'wallet'}:
+        return False
+    code = rest.partition('/')[2] or rest.lstrip('+0')
+    # The account of a customer can be his phone number, but not one of a country that is nowhere near.
+    return bool(named & _OF_THINGS) or bool(named & _OF_CUSTOMERS) and code[:1] not in ('', '2')
+
+
 def _phone(target, source):
     wanted, given = phone_style(target), phone_style(source)
     if not wanted or not given or wanted == given:

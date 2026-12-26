@@ -14,7 +14,7 @@ from lxml import etree
 
 from app.core.observability import quietly
 from app.services import template_check
-from app.transformations import matching, roles
+from app.transformations import conversions, matching, roles
 from app.transformations.meaning import KNOWN, PLACEHOLDERS, words
 from app.transformations.runtime_client import FreeMarkerRuntimeClient
 from app.transformations.structure import IS_PAID, PAYS
@@ -25,13 +25,14 @@ from app.transformations.template_reader import Unreadable
 # The kinds of findings, the most serious first: what it is called in the list, and what it means.
 KINDS = {
     'broken': ('Cannot run', 'FreeMarker stops at a mistake in the template, so every call with it fails.'),
+    'number': ('Account number changed', 'The number of a meter, a policy or an account gets another start, as if it were a phone number. The partner gets the number of somebody else.'),
     'always': ('Always answers success', 'The answer to our side is a fixed success. When this partner reports a failure in its reply, nobody notices.'),
     'typo': ('Field name with a typo', 'A letter is different from the field that the other templates use, so it is probably empty.'),
     'bare': ('References without braces', 'FreeMarker prints $body.x as that text. Only ${body.x} becomes the value.'),
     'reference': ('A payment without a reference of ours', 'When it is sent twice, the partner cannot tell that it is the same payment.'),
     'secret': ('A password or key in the template', 'Everyone who can read the template can read it, and changing it means changing the template.'),
 }
-SERIOUS = ('broken', 'always', 'typo')
+SERIOUS = ('broken', 'number', 'always', 'typo')
 OURS = KNOWN | PAYS | IS_PAID | {word for kind in roles.THINGS for word in kind} | roles.EVENT
 _prints = {}
 
@@ -83,6 +84,7 @@ def look(direction, template, target_format, rows=None, address='', headers=None
         rows = outline(whole, direction, target_format).rows if rows is None else rows
     except (Unreadable, etree.XMLSyntaxError, RecursionError, ValueError, IndexError):
         return found
+    found += [{'kind': 'number', 'field': row.target} for row in rows if conversions.misplaced(row.format, row.target, row.source)]
     fixed = {row.target: str(literal_value(row.text)) for row in rows if row.how == 'fixed'}
     reads = {name for row in rows for name in [*(row.sources or []), row.source] if name}
     if direction == 'RESPONSE':
@@ -177,6 +179,8 @@ def said(finding, known=None):
     leaf = field.split('.')[-1]
     if kind == 'always':
         return f'{leaf} always says that it worked, whatever the partner answers.'
+    if kind == 'number':
+        return f'{leaf} is written like a phone number: its start is taken away and another one put there. That makes it the number of somebody else.'
     if kind == 'typo':
         uses = (known or {}).get(finding['like'], 0)
         return f"It uses {field}, and nobody else does. {str(uses) + ' templates use ' if uses else 'The usual name is '}{finding['like']}."

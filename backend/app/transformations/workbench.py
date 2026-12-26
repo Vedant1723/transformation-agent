@@ -469,6 +469,8 @@ def generate(request, learned=None, similar=(), model=None, live=(), learned_for
             unread = reason not in ('Explicit mapping', CONFIRMED_REASON) and not found and chosen not in computed and value not in ('', None) and kind_of(sources[chosen][1], sources[chosen][0]) == 'date' and kind_of(value, path) not in ('', 'date') and bool(re.search(r'\d', str(value)))
             if not conversion and chosen not in computed and (value in ('', None) or not kind_of(value, path) or unread):
                 conversion = (learned_formats or {}).get(name, '')  # The partner's sample does not say, but a live template with the same output does.
+            if conversions.misplaced(conversion, name, chosen):
+                conversion = ''  # Kept from a time when the number of a meter that starts with 0 was taken for a phone number.
             if unread and not conversion:
                 extra['check'], reason, confidence = True, matching.UNREAD, min(confidence, .8)
             conversion = conversions.for_source(conversion, sources[chosen][1])

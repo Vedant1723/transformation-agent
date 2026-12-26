@@ -602,6 +602,8 @@ def _worth(record, sides, db):
                 says = [row for row in rows if row['kind'] == 'fixed' and matching.says_outcome(parts_of(row['target_field']), row['source_field'][1:])]
                 if tells and says:
                     fix = {'label': f"Make it depend on {tells[0].split('.')[-1]}", 'changes': [{'target': row['target_field'], 'rule': matching.outcome(row['target_field'], row['source_field'][1:], tells)} for row in says]}
+            elif one['kind'] == 'number':
+                fix = {'label': 'Send it as it is', 'changes': [{'target': row['target_field'], 'source': row['source_field'], 'format': conversions.AS_IS} for row in rows if row['target_field'] == one['field'] and row['kind'] == 'field']}
             elif one['kind'] == 'typo':
                 fix = {'label': f"Use {one['like']}", 'changes': [{'target': row['target_field'], 'source': one['like']} for row in rows if row['source_field'] == one['field']] if side == 'request' else [{'target': one['field'], 'rename': one['like'].split('.')[-1]}]}
             elif one['kind'] == 'secret':

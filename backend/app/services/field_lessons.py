@@ -25,6 +25,7 @@ from app.transformations.workbench import leaves, normalize, path_name
 SEEN, LESSON, PATTERN = 'DOCUMENT_FIELDS', 'FIELD_LESSON', 'TRANSFORMATION_PATTERN'
 KEPT, TAUGHT = 120, 500  # Sides of documents for each person, and lessons that are learned from.
 BEFORE = 'As in the template that you saved for this message'
+MOVED = 'The template that you saved changes the start of this number as if it were a phone number. Here it is sent as it is. Put the saved one right as well'
 _lock, _readers = threading.Lock(), {}
 
 
@@ -47,7 +48,7 @@ def _reads(source):
 
 @traced('app.services.field_lessons.filled_before', level=10)
 def filled_before(direction, ours, fmt, partner, user, db):
-    """How this person filled this very message when its template was saved or approved: {'mappings', 'conditions', 'formats', 'lacking', 'checks', 'known'}, or None.
+    """How this person filled this very message when its template was saved or approved: {'mappings', 'conditions', 'formats', 'lacking', 'checks', 'known', 'moved'}, or None.
 
     The partner's message has the same fields and it goes through the same request or response of ours. lacking: {input field that it reads and that the sample does not have yet: an example}."""
     sent = direction == 'REQUEST'
@@ -103,8 +104,9 @@ def filled_before(direction, ours, fmt, partner, user, db):
     if not mappings and not conditions:
         return None
     kept = value.get('formats') or {}
-    return {'mappings': mappings, 'conditions': conditions, 'formats': {name: kept.get(name) or conversions.AS_IS for name, source in mappings.items() if source[0] not in '=@'}, 'lacking': lacking,
-            'checks': value.get('checks'), 'known': meta.get('source_paths') or []}
+    moved = {name for name, source in mappings.items() if conversions.misplaced(kept.get(name), name, source)}
+    return {'mappings': mappings, 'conditions': conditions, 'formats': {name: name not in moved and kept.get(name) or conversions.AS_IS for name, source in mappings.items() if source[0] not in '=@'}, 'lacking': lacking,
+            'checks': value.get('checks'), 'known': meta.get('source_paths') or [], 'moved': moved}
 
 
 

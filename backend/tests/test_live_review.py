@@ -84,6 +84,22 @@ def test_requests_that_are_worth_a_look(bare, template, address, kinds):
     assert [one['kind'] for one in found] == kinds and 'k-1234567' not in json.dumps(found)
 
 
+LINE = '{"trxId": "${body.request.txn.ref}", "%s": "%s"}'
+AS_PHONE, NO_CODE = '0${body.request.orderDetails.accountNumber?replace("^(\\\\+?1|001|0)", "", "r")}', '0${body.request.orderDetails.accountNumber?replace("^0", "", "r")}'
+
+
+@pytest.mark.parametrize('name,value,found', [
+    ('meterNo', AS_PHONE, True), ('meter_no', NO_CODE, True), ('policyNumber', NO_CODE, True), ('customerNo', AS_PHONE, True), ('meterNo', '${body.request.orderDetails.accountNumber}', False),
+    # The account of a wallet is a phone number, and so is what a phone is called.
+    ('customerNo', NO_CODE, False), ('accountNo', AS_PHONE.replace('?1|001', '?254|00254'), False), ('msisdn', AS_PHONE, False), ('walletNo', NO_CODE, False), ('meterOwnerPhone', NO_CODE, False),
+    ('meterNo', '${body.request.orderDetails.accountNumber?replace("-", "")}', False)])
+def test_the_number_of_a_meter_is_no_phone_number(bare, name, value, found):
+    assert [one['kind'] for one in template_review.look('REQUEST', J + LINE % (name, value), 'JSON')] == (['number'] if found else [])
+    side = {'fields': {name: 'orderDetails.accountNumber'}, 'sources': ['orderDetails.accountNumber', 'txn.ref']}
+    learned = live_templates.details('REQUEST', J + LINE % (name, value), 'JSON', side)['formats']
+    assert not found or name not in learned  # And nobody learns it from there.
+
+
 def test_a_slip_of_the_pen_is_told_from_another_field():
     known = {'orderDetails.accountNumber': 90, 'payer.account.details.msisdn': 80, 'payee.name': 40, 'txn.ref': 90, 'customerParameters.address1': 9}
     assert template_review.like('orderDetails.acountNumber', known) == 'orderDetails.accountNumber' == template_review.like('orderDetails.accountnumber', known) and template_review.like('payer.acount.details.msisdn', known) == 'payer.account.details.msisdn'
@@ -171,6 +187,20 @@ def test_one_click_puts_it_right_here_and_there(everywhere):
     # Fields with a slip get the name that the others use.
     one, = everywhere('live', opco='TZ', flow='sorrel-tv-tz-ProcessTxn')['found']
     assert one['fix']['changes'] == [{'target': 'smartcard', 'source': 'orderDetails.accountNumber'}] and 'nobody else' in one['text']
+
+
+@java
+def test_a_meter_that_was_written_like_a_phone_is_put_right(everywhere):
+    flow = 'okra-water-ke-ProcessTxn'
+    mine = everywhere.server.countries['KE'].templates[flow]
+    assert '"${body.request.orderDetails.accountNumber}"' in mine['requestTemplate']
+    mine['requestTemplate'] = mine['requestTemplate'].replace('"${body.request.orderDetails.accountNumber}"', f'"{AS_PHONE}"')
+    live = everywhere('live', opco='KE', flow=flow)
+    one = next(one for one in live['found'] if one['kind'] == 'number')
+    assert (one['side'], one['field'], one['fix']['label']) == ('request', 'meter_no', 'Send it as it is') and 'somebody else' in one['text']
+    fixed = everywhere('change', part=part(live['sides']['request']), changes=one['fix']['changes'])
+    line = next(line for line in fixed['template'].splitlines() if '"meter_no"' in line)
+    assert 'replace' not in line and 'orderDetails.accountNumber' in line and not next(row for row in fixed['rows'] if row['target_field'] == 'meter_no').get('format')
 
 
 @java

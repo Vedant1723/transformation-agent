@@ -585,7 +585,8 @@ def build(direction, ours, partner, preset, failure, request, user, db):
         if row['target_field'] in unsure:
             row['check'] = True
         if row['target_field'] in keep:
-            row['check'] = False
+            row['check'] = row['target_field'] in last['moved']
+            row['reason'] = field_lessons.MOVED if row['check'] else row['reason']
             continue
         doubt = senses.get(row['target_field'] if sent else row['source_field'])
         if doubt and (doubt.unclear if sent else doubt.other and understanding.same(doubt.part, understanding.part_of_answer(row['target_field'], ''))) and row['source_field'] and not row.get('check'):

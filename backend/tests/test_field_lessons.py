@@ -131,6 +131,17 @@ def test_a_fixed_value_that_the_sample_had_is_the_one_of_the_new_sample(desk):
     assert second['slip']['reason'] == field_lessons.BEFORE
 
 
+def test_the_number_of_a_meter_gets_no_other_start_again(desk):
+    # An earlier version took a meter number that starts with 0 for a phone number, and people saved what it made.
+    power = MARKET.replace('pitchMark', 'meterNo').replace('Mark painted on the pitch', 'Meter number').replace('PT-7731', '04128837465')
+    part = desk.change(desk.part(desk.build(power)), {'target': 'meterNo', 'source': 'orderDetails.accountNumber', 'format': 'phone:0/1'}, {'target': 'slip', 'source': 'txn.externalId'})
+    assert '"0${' in next(line for line in part['template'].splitlines() if '"meterNo"' in line) and desk.approve(part) == ['request']
+    again = desk.build(power)
+    rows, line = rows_of(again), next(line for line in again['request']['result']['template'].splitlines() if '"meterNo"' in line)
+    assert 'replace' not in line and rows['meterNo']['check'] and rows['meterNo']['reason'] == field_lessons.MOVED
+    assert rows['slip']['source_field'] == 'txn.externalId' and not rows['slip']['check']
+
+
 def test_an_answer_is_filled_as_it_was_saved(desk):
     first = desk.build(MARKET)
     part = desk.change(desk.part(first, 'response'), {'target': 'message', 'source': '=Thank you'}, {'target': 'status', 'rule': {'branches': [{'field': 'rspCode', 'operator': 'in', 'value': ['00', '08'], 'then': 'SUCCESS'}], 'else': 'FAILED'}})

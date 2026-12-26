@@ -192,7 +192,7 @@ def details(direction, template, target_format, side):
     except Exception:
         return {'formats': {}, 'rules': {}}  # This is only more about a template that was read already.
     own = lambda name: name if name in side['sources'] else next((s for s in side['sources'] if s.endswith('.' + name)), name)
-    formats = {row.target: row.format for row in rows if row.format and row.target in side['fields'] and conversions.valid(row.format)}
+    formats = {row.target: row.format for row in rows if row.format and row.target in side['fields'] and conversions.valid(row.format) and not conversions.misplaced(row.format, row.target, row.source)}
     rules = {row.target: own(row.rule['branches'][0]['field']) for row in rows if row.rule}
     return {'formats': dict(list(formats.items())[:MAX_FIELDS]), 'rules': dict(list(rules.items())[:MAX_FIELDS])}
 

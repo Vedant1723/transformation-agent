@@ -331,6 +331,7 @@ A template can work for years and still be wrong. While the live templates are r
 | Kind | What it means |
 |---|---|
 | `broken` | FreeMarker stops at a mistake in the template, so every call with it fails |
+| `number` | The number of a meter, a policy or an account is written like a phone number, with another start. Versions before December 27 did that when the example of the partner began with 0 |
 | `always` | The answer to our side is a fixed success, although the partner's reply says how it went |
 | `typo` | A field of ours that nobody else uses, a letter or two away from one that many templates use |
 | `bare` | `$body.x` without braces, when the renderer prints that as text. It is asked with one made-up value |
