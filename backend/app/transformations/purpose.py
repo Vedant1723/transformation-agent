@@ -110,9 +110,15 @@ _ACCESS = re.compile(r'\b(?:(?:access|bearer|auth\w*|security|session|jwt|api|oa
 _POWER = re.compile(r'\b(?:electricity|recharge|prepaid|meters?|purchased|units|kwh|vend\w*)\b')
 
 
+# A payment that nobody has made yet: asking about it is no question about an earlier one.
+_NOT_YET = re.compile(r'\b(?:potential|prospective|proposed|planned|intended|hypothetical|would-be) (?:[\w-]+ ){0,2}?(?:payment|transaction|transfer|purchase|collection|deposit)s?\b')
+
+
 def read_what(rest):
     """What is read, from the words after a verb such as gets, checks or returns: a purpose, or None when it only talks about the document."""
     rest = rest.strip()
+    if _NOT_YET.search(rest[:120]):
+        return LOOKUP
     asks = re.match(r"(?:(?:to )?(?:know|see|tell|determine|find out|check|confirm|verify) )?(?:whether or not|whether|if|that)\b", rest)
     if asks:
         clause = re.split(r'[.;]', rest[asks.end():])[0]
@@ -171,7 +177,7 @@ def read_what(rest):
 
 _FEW = r"(?:[\w'’-]+ ){0,4}?"
 _PAYMENT = (r"(?:payments?|transactions?|txns?|purchases?|transfers?|collections?|orders?|sales?|deposits?|withdrawals?|repayments?|top-?ups?|recharges?|renewals?|contributions?|donations?|premiums?|instal?lments?|disbursements?|payouts?|"
-            r"remittances?|settlements?|bookings?|checkout)\b(?! (?:status|history|methods?|options?|channels?|types?|plans?|terms|modes?|pages?|links?|details? of))")
+            r"remittances?|settlements?|bookings?|checkout)\b(?! (?:status|history|methods?|options?|channels?|types?|plans?|terms|modes?|pages?|links?|details? of|systems?|platforms?|engines?|gateways?|providers?|settings?|instruments?|profiles?|networks?|infrastructure))")
 _WHO = (r"(?:accounts?|wallets?|customers?|subscribers?|consumers?|clients?|members?|students?|pupils?|farmers?|beneficiar(?:y|ies)|cardholders?|taxpayers?|patients?|players?|borrowers?|policy ?holders?|users?|profiles?|tenants?|citizens?|"
         r"individuals?|persons?|employees?|households?|meters?|connections?|memberships?)\b(?! (?:payments?|transactions?|status|bills?|invoices?|deposits?))")
 _READS = (r"validat\w*|verif\w*|look(?:s|ing)?[ -]?ups?|looks? for|enquir\w*|inquir\w*|retriev\w*|fetch\w*|check(?:s|ing)?|quer(?:y|ies|ying)(?! (?:param|string|field))|search(?:es|ing)?(?: for)?|finds?|finding|know(?:s|ing)?|tells?|telling|determin\w*|identif(?:y|ies|ying)|"
@@ -213,6 +219,8 @@ ACTIONS = [(weight, kind, re.compile(pattern)) for weight, kind, pattern in (
     (3, LOOKUP, r'\b(?:calculat(?:es?|ing)|estimat(?:es?|ing)|previews?|simulat(?:es?|ing)|comput(?:es?|ing)|quotes?(?= (?:the|a|an)\b))\b'),
     (2, LOOKUP, r'\b(?:changes nothing|read[- ]only|does not change)\b'),
 )]
+# "Performs account validation" and "carries out a balance enquiry": what is done stands in the noun.
+_DOES = re.compile(r"\b(?:perform|execut|do|run|conduct|mak|undertak)(?:s|es|e|ing)? ((?:an? |the |any )?(?:[\w'’-]+ ){1,4}?)(validation|verification|enquiry|inquiry|lookup|look-up|search|query)\b(?! (?:of|on|for)\b)")
 # "Provides a way to pay" and "gives partners the possibility to register" say nothing themselves: what follows does.
 _NEUTRAL = re.compile(r"\b(?:provid\w*|gives?|giving|offers?|contains?) (?:[\w'’-]+ ){0,4}?(?:ways?|means|possibility|ability|facilit(?:y|ies)|functionalit(?:y|ies)|services?|interfaces?|methods?|mechanism|options?|end-?points?|apis?|operations?|support|access)\b(?: (?:to|for|of|that|which))?")
 # When it is called, or which thing is meant; not what it does: "before paying", "so that the customer can pay", "bills to be paid".
@@ -241,7 +249,9 @@ def says(sentence):
     """({purpose: weight}, is it certain, does it open the sentence): what a sentence says is done. {} when it names no action."""
     # What is written like_this is the name of a field or a code, and says nothing about the API.
     text = re.sub(r'\b\w+_\w*\b|\b[a-z]+[A-Z]\w*\b', ' it ', english(sentence[:STATEMENT])).lower().replace('’', "'")
-    text = re.sub(r"\bused of\b", 'used to', text)
+    text = re.sub(r'\bcarr(?:y|ies|ying) out\b', 'performs', re.sub(r"\bused of\b", 'used to', text))
+    # A payment is validated before it is made, and enquired about later.
+    text = _DOES.sub(lambda m: f"validates {'potential ' * (m[2] == 'validation' and m[1].split()[-1] in TXN)}{m[1]}", text)
     # “The transaction enquiry API is used to check …”, “used by the provider to post …”: what follows is what it does.
     used = re.match(r"[^.;:]{0,90}?\b(?:is |are |can be |may be |will be |should be |must be )?used (?:by (?:the |a |an |our |your )?(?:[\w'-]+ ){1,5}?)?to (?=[a-z])", text)
     if used and not re.search(r'\b(?:when|if|before|after|once|not)\b', used[0]):
@@ -407,7 +417,7 @@ def is_callback(name):
 def by_address(method, url):
     """(purpose or None, points) from the last words of an address and its method. An address alone never decides."""
     path = re.sub(r'(?i)^(?:(?:https?://|\{\{?[^}]*\}?\}|<[^>]*>|\[[^\]]*\])[^/]*|[\w-]+(?:\.[\w-]+)+(?::\d+)?(?=/|$))', '', str(url or '').split('?')[0])
-    parts = [p for p in path.split('/') if p and not re.fullmatch(r'(?i)v\d+(?:[._]\d+)*|api|rest|ws|services?|page|paged|paginated|all', p)]
+    parts = [p for p in path.split('/') if p and not re.fullmatch(r'(?i)v\d+(?:[._]\d+)*|(?:open[-_]?)?api|rest|ws|services?|page|paged|paginated|all', p)]
     parts = [p if at == 0 or not document_curl.is_id(p) else '{id}' for at, p in enumerate(parts)]  # An example has a value there.
     if not parts:
         return None, 0
@@ -599,6 +609,9 @@ def without_words(item, learned=None):
     if fields[0] in (PAY, TXN_STATUS) and fields[1] >= 2 and set(name_words(item.get('name'))) & {'token', 'tokens'}:
         # The token of a prepaid meter: a login sends no payment and no reference.
         name, address = (one if one[0] != OTHER else (None, 0) for one in (name, address))
+    if name[0] in (LOOKUP, ACCOUNT_STATUS) and name[1] >= 2 and set(name_words(item.get('name'))) & {'validation', 'validate', 'validating', 'enquiry', 'inquiry', 'enquire', 'inquire', 'lookup', 'verify', 'verification', 'check', 'confirmation'}:
+        # A validation opens no account, whatever it asks about the person.
+        fields, address = (one if one[0] != CREATE else (None, 0, []) for one in (fields, address))
     if name[0] == UNDO or name == (OTHER, 2) and set(name_words(item.get('name'))) & (_UNDONE | _NAME['change']):
         fields = (None, 0, [])  # A reversal, and a change of a payment, send its reference and its amount too.
     elif name[0] in (CREATE, PAY) and name[1] >= 2 and fields[0] in (LOOKUP, TXN_STATUS) or name == (CREATE, 2) and fields[:2] == (PAY, 1):
@@ -607,7 +620,7 @@ def without_words(item, learned=None):
         fields = (None, 0, [])  # What a payment would cost needs its amount.
     elif name == (LOOKUP, 1) and fields[0] == TXN_STATUS:
         name = (None, 0)  # An order is a bill as well as a transaction, so the fields decide.
-    for source, (found, points) in (('name', name), ('fields', fields[:2]), ('address', address), ('learned', learned or (None, 0))):
+    for source, (found, points) in (('name', name), ('fields', fields[:2]), ('address', address[:2]), ('learned', learned or (None, 0))):
         if found and points:
             found = settle(found, item)
             votes[found] += points

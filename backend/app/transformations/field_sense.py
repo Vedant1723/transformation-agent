@@ -9,10 +9,10 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 
-from app.transformations import document_codes, document_formats, places
+from app.transformations import document_codes, document_formats, field_reader, places, roles
 from app.transformations.conversions import phone_style
 from app.transformations.field_reader import reader, tokens
-from app.transformations.meaning import CURRENCIES, kind_of, read_date
+from app.transformations.meaning import CURRENCIES, kind_of, read_date, words
 
 # ------------------------------------------------------------------ a list of values
 
@@ -31,8 +31,14 @@ _WORDS = re.compile(rf'(?:^|:\s*|\(|\b(?:one of|either|values?(?: are| is)?|opti
 _NOT_VALUES = set('the a an in on of to and or with from by for is as it if not no when yes text string number date phone name amount format mandatory optional required length max min characters digits letters country currency zone customer bank reference'.split())
 
 
+# Words for what a number is: “bank account, mobile number or DuitNow ID”.
+_KINDS = set('phone mobile number numbers no account bank card meter id identifier name reference ref msisdn iban email mail address wallet customer client national passport telephone telephonique compte numero numéro conta cartao carte'.split())
 # With one of these in it, a piece of a sentence is no value.
 _SPEAKS = set('for from of in by to with at on as if when that which who is are was were be been has have it its this the a an not than via per after before until de du des pour par sur dans avec do da dos das para por com em'.split())
+
+
+# A field that asks for one of several things.
+_CHOICE = re.compile(r'(?i)\b(?:types?|kinds?|sorts?|modes?|methods?|means|categor(?:y|ies)|class(?:es)?|channels?|status(?:es)?|states?|options?|one of|either|values?|allowed|permitted|possible|can be|may be|must be|how|which|whether|mode de|moyen|m[ée]thode|forma|meio|m[ée]todo|tipo)\b')
 
 
 def _clean(text):
@@ -73,6 +79,8 @@ def _listed(text):
     for match in _WORDS.finditer(text):
         some = [_clean(one) for one in re.split(r'\s*(?:,|/|\||\bor\b|\band\b|\bou\b|\bet\b)\s*', match['all']) if one.strip()]
         some = [re.sub(r'^(?:either|one of)\s+', '', one) for one in some]
+        if any(' ' in one and one != one.upper() for one in some) and not _CHOICE.search(text):
+            continue  # “Bank name or mobile money provider” and “after a cancellation or an expiry” say what it is about. Values have a field that asks which.
         if 1 < len(some) <= 30 and not any(one.lower() in _NOT_VALUES or re.fullmatch(r'(?i)[ymdhs]{2,4}', one) or set(one.lower().split()) & _SPEAKS for one in some):
             return some
     return []
@@ -84,7 +92,7 @@ _VALUE = r'(?:"[^"\n]{1,60}"|“[^”\n]{1,60}”|\'[^\'\n]{1,60}\'|‘[^’\n]{
 _OURS = re.compile(rf'(?i)\b(?:for|with|of|pour|para)\s+(?:us\b|airtel(?:\s+(?:money|africa|\w+))?)[^.;\n]{{0,25}}?\s*(?:it\s+is|this\s+is|is|use|send|enter|put|=|:|c[’\']est|é|utiliser)\s*(?:always\s+)?(?P<value>{_VALUE})')
 # AIRTELMONEY for Airtel Money; POWERTEL for all vendors.
 _FOR_US = re.compile(rf'(?<![\w-])(?P<value>"[^"\n]{{1,60}}"|\'[^\'\n]{{1,60}}\'|{_CODE})\s+(?:is\s+)?(?:for|if you are)\s+(?:airtel(?:\s+(?:money|\w+))?|(?i:all|every|each|any)\s+(?:\w+\s+)?(?:vendors?|partners?|clients?|operators?|requests?|messages?|calls?|transactions?|payments?))\b', re.I)
-_TOLD = re.compile(rf'(?i)(?<!not )(?<!never )\b(?:(?:must|should|shall|has to|needs? to|will|is to|doit|deve)\s+(?:always\s+)?(?:be|contain|have|equal|carry|être|ser)(?:\s+(?:set\s+to|equal\s+to|the\s+(?:fixed\s+|constant\s+)?value))?|(?:use|send|pass|put|enter|set(?:\s+(?:it|this))?(?:\s+to)?|hard-?code[d]?(?:\s+to)?|fixed(?:\s+(?:to|as|at|value|code))?|constant(?:\s+value)?|value(?:\s+is)?|equals?(?:\s+to)?|only|toujours|sempre|always)(?:\s+(?:the\s+)?(?:value|code|text|constant))?)\s*[:=]?\s*(?P<value>{_VALUE})(?P<behind>[^.;\n]{{0,40}})')
+_TOLD = re.compile(rf'(?i)(?<!not )(?<!never )\b(?:(?:must|should|shall|has to|needs? to|will|is to|doit|deve)\s+(?:always\s+)?(?:be|contain|have|equal|carry|être|ser)(?:\s+(?:set\s+to|equal\s+to|the\s+(?:fixed\s+|constant\s+)?value))?|(?:use|send|pass|put|enter|(?:only\s+|always\s+)?set(?:\s+(?:it|this))?(?:\s+to)?|hard-?code[d]?(?:\s+to)?|fix\s+to|fixed(?:\s+(?:to|as|at|value|code))?|constant(?:\s+value)?|value(?:\s+is)?|equals?(?:\s+to)?|only|toujours|sempre|always)(?:\s+(?:the\s+)?(?:value|code|text|constant))?)\s*[:=]?\s*(?P<value>{_VALUE})(?P<behind>[^.;\n]{{0,40}})')
 _ANNOUNCED = re.compile(rf'(?i)\b(?:fixed|constant|static|same)(?:\s+\w+){{1,6}}?\s*[:=]\s*(?P<value>{_VALUE})(?=\s*(?:$|[.;,)]))')
 _PLAIN = set('''a an the this that it one your our you we they he she its his her their any all each every same own only null empty blank none nil unique valid correct exact exactly numeric number string text value values digits characters letters positive
 greater less more least most between up at in on to of or and if when as is are not no sent set provided used present given filled entered given returned received confirmed taken from by with without for mandatory optional required passed specified supplied unknown available applicable
@@ -139,7 +147,7 @@ def fixed(text, row=None):
 
 
 _DEFAULTS = [re.compile(one) for one in (
-    rf'(?i)\b(?:by\s+default|defaults?(?:\s+(?:value|is|to|of))*|par\s+d[ée]faut|por\s+(?:defeito|omiss[ãa]o)|valor\s+padr[ãa]o)\s*(?:is|to|=|:|,|c[’\']est|é)?\s*(?P<value>{_VALUE})',
+    rf'(?i)\b(?:by\s+default|defaults?\b(?:\s+(?:value|is|to|of))*|par\s+d[ée]faut|por\s+(?:defeito|omiss[ãa]o)|valor\s+padr[ãa]o)\s*(?:is|to|=|:|,|c[’\']est|é)?\s*(?P<value>{_VALUE})',
     rf'(?i)(?P<value>{_VALUE})\s+(?:by\s+default|is\s+the\s+default|as\s+(?:the\s+)?default|par\s+d[ée]faut|por\s+(?:defeito|omiss[ãa]o))\b',
     rf'(?i)\b(?:send|use|enter|put|pass|set(?:\s+to)?|leave|mettre|envoyer|usar|enviar)\s+(?P<value>{_VALUE})\s*,?\s*(?:when|if|where|in\s+case|for\s+unknown|otherwise|unless|si|se|quando)\b[^.;\n]{{0,40}}\b(?:no|not|nothing|none|unknown|empty|missing|without|absent|aucun|pas|n[ãa]o|nenhum)\b',
     rf'(?i)(?P<value>{_VALUE})\s*,?\s*(?:when|if|where|in\s+case)\s+(?:there\s+(?:is|are)\s+(?:none|no\b|nothing)|(?:it\s+is\s+)?(?:not\s+(?:known|given|applicable|available|used|chosen)|unknown|none|empty)|nothing\b[^.;\n]{{0,25}}|no\s+\w+)',
@@ -249,7 +257,7 @@ def country_form(text, value='', leaf=''):
     example = shown or document_formats.example(said)
     if _DIALS.search(said) or re.search(r'(?i)dial|calling|prefix', leaf):
         return 'country:dial'
-    if re.fullmatch(r'[A-Z]{3}', example) or not example and _THREE.search(said):
+    if re.fullmatch(r'[A-Z]{3}', example) or re.fullmatch(r'[a-z]{3}', example) and example.upper() in {found[0] for found in places.COUNTRIES.values()} or not example and _THREE.search(said):
         return 'country:alpha3'
     if re.fullmatch(r'\d{3}', example):
         return 'country:dial' if example in places.BY_DIAL and example not in {found[1] for found in places.COUNTRIES.values()} else 'country:number'
@@ -273,9 +281,34 @@ class Sense:
     default: str | None = None
     ranked: tuple = ()
     told: bool = False             # Does the description say more than the name? “Meter number” for meterNumber does not.
+    against: str = ''              # What the name says it is, or the description, where the two do not agree. Then somebody has to look.
+    closed: bool = False           # Does it only take the values that are listed?
+    other: bool = False            # Is it the ID or the name of a thing that is no part of a payment?
+
+    @property
+    def unclear(self):
+        """Why somebody has to look at what fills it. '' without a reason."""
+        return 'That does not fit its name' if self.against else 'That can be the one of something else' if self.other else ''
 
     def quote(self):
         return f'The document says: “{" ".join(self.text.split()).rstrip(".")[:120]}”'
+
+
+# Words for the one who gets it, and for the one who pays.
+_GETS = {'receiver', 'recipient', 'beneficiary', 'destination', 'payee', 'creditor', 'friend', 'credited', 'topped', 'recharged', 'recharge', 'topup', 'destinataire', 'beneficiaire', 'beneficiario', 'destinatario', 'recarregar', 'recharger'}
+_GIVES = {'payer', 'sender', 'debtor', 'debit', 'debited', 'source', 'charged', 'pay', 'paying', 'paid', 'originator', 'depositor', 'buyer', 'expediteur', 'payeur', 'remetente', 'pagador'}
+
+
+_WORKED = {'ok', 'success', 'successful', 'succeeded', 'succes', 'sucesso', 'ack', 'true'}
+_NOT_WORKED = {'error', 'fail', 'failed', 'failure', 'nok', 'ko', 'nack', 'echec', 'erro', 'falha', 'false', 'unsuccessful'}
+
+
+def receives(path, text):
+    """Does this belong to the one who gets the money or the goods, and not to the one who pays? The description says it, or what is around the field."""
+    for said in (set(tokens(text)), {word for part in path if not isinstance(part, int) for word in words(str(part))}):
+        if bool(said & _GETS) != bool(said & _GIVES):
+            return bool(said & _GETS)
+    return False
 
 
 FAMILIES = {'request': (('phone', ('receiver phone',)), ('amount', ('total with fee', 'amount due')), ('customer name', ())), 'response': (('phone', ('receiver phone',)),)}
@@ -289,17 +322,52 @@ def certain(sense, value, path=()):
     return sense.chance >= .7 and {'phone': 'phone', 'receiver phone': 'phone', 'date': 'date', 'currency': 'currency', 'amount': 'number', 'email': 'email'}.get(sense.part) == kind != ''
 
 
+# What our own fields can be about. “Unique identifier of a program” has the words of a reference, and is one of something else.
+_ABOUT_US = {'reference': (roles.EVENT | roles.MOVEMENT | roles.SYSTEMS | roles.AROUND_EVENT) - {'party'} | {'order', 'call', 'vend', 'debit', 'credit', 'refund', 'retry', 'client', 'caller', 'posting', 'entry', 'us', 'settlement', 'repayment', 'transaccao', 'operacao', 'trace', 'audit', 'retrieval', 'money', 'phone', 'note', 'voucher', 'integrator', 'third', 'BRAND'},
+             'account': roles.THING | {'employer', 'candidate', 'declaration', 'factura', 'exam', 'index', 'payment', 'policyholder', 'demand', 'phone', 'BRAND', 'member', 'client', 'payer', 'person', 'owner', 'holder', 'resident', 'guest', 'employee', 'farmer', 'pupil', 'learner', 'who', 'iuc', 'sim', 'line', 'kit', 'device', 'card', 'stand', 'fund', 'saving', 'savings', 'wallet', 'company', 'school', 'merchant', 'party', 'household', 'applicant', 'citizen', 'insured', 'borrower', 'player', 'donor', 'depositor'},
+             'customer name': {'customer', 'subscriber', 'consumer', 'client', 'payer', 'sender', 'user', 'person', 'holder', 'owner', 'account', 'member', 'student', 'pupil', 'learner', 'patient', 'tenant', 'taxpayer', 'policy', 'borrower', 'insured', 'farmer', 'passenger', 'player', 'donor', 'resident', 'employee', 'citizen', 'applicant', 'household', 'guest', 'beneficiary', 'receiver', 'recipient', 'depositor', 'buyer', 'meter', 'card', 'individual', 'payee', 'debtor', 'creditor', 'who', 'full', 'name', 'contact', 'driver', 'parent', 'child', 'contributor', 'shopper', 'cardholder', 'initiator', 'wallet', 'counterparty', 'bill', 'invoice', 'order', 'payor', 'paying', 'party', 'policyholder', 'employer', 'personne', 'estudante', 'titulaire', 'titular', 'family', 'first', 'last', 'middle', 'given'}}
+_ID_WORDS = {'id', 'identifier', 'identification', 'number', 'name', 'reference', 'code', 'key'}
+_PLAIN = {'unique', 'serial', 'valid', 'full', 'registered', 'internal', 'external', 'own', 'new', 'main', 'primary', 'local', 'global', 'official', 'assigned', 'generated', 'specific', 'same', 'correct', 'only', 'long', 'short', 'sequence', 'sequential', 'numeric', 'alphanumeric', 'random', 'actual', 'given', 'BRAND', 'your', 'its', 'globally', 'distinct', 'thi', 'following', 'votre', 'sua', 'vossa', 'unica', 'digit', 'character', 'letter'}
+_ABOUT_US['partner reference'] = _ABOUT_US['reference'] | {'biller', 'provider', 'receipt', 'host', 'ledger', 'book', 'booking', 'ticket', 'permit', 'token', 'record', 'certificate', 'renewal', 'payout', 'document', 'cover', 'journal', 'folio', 'approval', 'authorisation', 'authorization', 'insurer', 'company', 'reservation', 'utility'}
+
+
+def _of_something_else(part, text, known):
+    """Is it the ID or the name of a thing that is no part of a payment, such as “ID of the billing profile”?"""
+    if part not in _ABOUT_US:
+        return False
+    head, join, whose, *_ = field_reader._phrases(text, known)
+    if not set(head) & _ID_WORDS:
+        return False
+    if join in ('of', 'du', 'de', 'des', 'da', 'do') and whose:
+        return not (set(whose) | set(head) - _ID_WORDS - _PLAIN) & _ABOUT_US[part]
+    # “Billing profile id”: what stands right before the word is what it is the ID of.
+    head = head[:max(i for i, word in enumerate(head) if word in _ID_WORDS)]
+    while head and (head[-1] in _ID_WORDS | _PLAIN or head[-1].isdigit()):
+        head.pop()
+    return bool(head) and head[-1] in known and head[-1] not in _ABOUT_US[part] and head[-2:] != ['third', 'party']
+
+
 def of(path, row, value='', side='request', by=None):
     """The Sense of a field. row: its line of the field table: name, description, type, enum; by: a reader that was taught more."""
     text = str(row.get('description') or '')
     ranked = tuple((by or reader()).read(path, text, value, row.get('type') or '', side))
     if ranked[0][1] < .9 and document_formats.date_pattern(text) and len(re.sub(r"(?i)[ymdhs:./\-\s'tz]|format|time|date", '', text)) <= 6:
         ranked = (('date', .95), *(pair for pair in ranked if pair[0] != 'date'))  # “MMDDYYHHMMSS” and nothing else.
+    enum, leaf = row.get('enum') or (), str(next((p for p in reversed(tuple(path)) if not isinstance(p, int)), ''))
+    listed = codes(text, enum)
+    if listed and not enum and sum(set(value.lower().split()) <= _KINDS for value in listed) * 2 > len(listed) and not re.search(r'(?i)\b(?:type|kind|sort|mode|method|category)\b', f'{leaf} {text}'):
+        listed = {}  # “Phone number or bank account” says what can be in it. It is no list of values.
     for whole, alike in FAMILIES[side]:
         # Whose phone it is changes little about what fills it.
         if ranked[0][0] in (whole, *alike):
             ranked = ((ranked[0][0], sum(chance for part, chance in ranked if part in (whole, *alike))), *ranked[1:])
-    enum = row.get('enum') or ()
+    outcomes = {value.lower() for value in listed} if side == 'response' else set()
+    if outcomes & _WORKED and outcomes & _NOT_WORKED and ranked[0][0] not in ('result code', 'payment state'):
+        ranked = (('result code', .95), *(pair for pair in ranked if pair[0] != 'result code'))  # “Status of the account validation (OK, ERROR)” says how the call went.
+    if ranked[0][0] == 'account' and re.search(r'(?i)\bmsisdn\b', text) and not re.search(r'(?i)\b(?:or|and|/)\s+(?:the\s+)?msisdn\b|\bmsisdn\s*(?:or|and|/|,)|\b(?:not|no|without)\b[^.]{0,20}\bmsisdn', text):
+        ranked = (('phone', max(ranked[0][1], .9)), *ranked)  # “Account number (msisdn) of the payer”
+    if ranked[0][0] in ('phone', 'receiver phone'):
+        ranked = (('receiver phone' if receives(path, text) else ranked[0][0], ranked[0][1]), *ranked[1:])
     bare = lambda said: re.sub(r'[\W_]', '', unicodedata.normalize('NFKD', said)).lower()
-    leaf = str(next((p for p in reversed(tuple(path)) if not isinstance(p, int)), ''))
-    return Sense(ranked[0][0], ranked[0][1], text, codes(text, enum), fixed(text, row) if side == 'request' else '', default(text) if side == 'request' else None, ranked[:3], bool(text) and bare(text) != bare(leaf))
+    return Sense(ranked[0][0], ranked[0][1], text, listed, fixed(text, row) if side == 'request' else '', default(text) if side == 'request' else None, ranked[:3], bool(text) and bare(text) != bare(leaf), closed=len(enum) > 1,
+                 other=_of_something_else(ranked[0][0], text, (by or reader()).known))

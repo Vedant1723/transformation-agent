@@ -135,6 +135,16 @@ Payer's cell phone number, 255XXXXXXXXX
 Numéro de téléphone du payeur, au format 243XXXXXXXXX
 The party number, a mobile number for MSISDN
 Number of the party that pays, for example an MSISDN
+{phone} to which messages are sent
+{phone} to send messages to
+{phone} for text messages
+{phone} of the {payer} for the receipt
+{phone} on which the {payer} is reached
+{phone} to contact the {payer}
+{phone} of the wallet to debit
+Country code, area code and number
+Area code and number, digits only
+{phone} of the {whom} for messages
 names: msisdn phone phoneNumber mobile mobileNumber mobile_no customerPhone customer_msisdn payerPhone payer_mobile senderMsisdn tel telephone cellNumber contactNumber contact PhoneNo MSISDN paidBy payer from source_msisdn debitMsisdn walletNumber wallet numeroTelephone telefone telephoneClient PyrCellNum notifyPhone smsNumber subscriberMsisdn customerMobile initiator requestedBy localNumber gsm cell momoNumber momo_number partyIdentifier payerPartyId mob MOB PH ph CELLNO custTel PyrCellNum tel_payeur payer.partyId partyId
 
 [receiver phone]
@@ -170,6 +180,13 @@ Telefone do beneficiário
 Airtime is loaded on this {phone}
 Line for which the data is bought
 Whose line is recharged
+{phone} of the person who gets the money
+{phone} of the payee
+{phone} of the friend
+{phone} of the credit side
+{phone} of the wallet to credit
+{phone} on the receiving side
+{phone} that will be topped up
 names: beneficiary beneficiaryMsisdn receiver recipientPhone receiverMsisdn destination destinationNumber to targetMsisdn target topupNumber creditMsisdn benefMobile rechargeNumber line dest_msisdn recipient
 
 [account]
@@ -390,6 +407,33 @@ Meter number, phone number or account number
 Customer identifier, e.g. phone number or meter number
 Card or account number
 Account number or phone number that is credited
+Id of the {whom} who pays
+Id of the {whom} who makes this payment
+Id of the {whom} for this payment
+Id of the account to get the bills for
+Id of the account that is asked about
+Account for which the payments are wanted
+The account that is looked up
+Code of the account holder
+Code of the holder of the account
+{whom} that the bills belong to
+IBAN of the {whom}
+Number the {whom} is known by
+Unique code of the {whom}
+Account to look at
+Account that the document belongs to
+Number printed on the front of the {thing}
+Number printed on the label of the {thing}
+Number on the side of the {thing}
+Number shown on the display of the {thing}
+Number engraved on the {thing}
+Digits on the face of the {thing}
+Number on the sticker of the {thing}
+Id of the customer in your system
+Unique id of the user in your system
+Id for the account
+ID único do cliente no seu sistema
+Identifiant unique du client dans votre système
 names: account accountNumber accountNo acctNo account_id customerNumber customer_no customerId customerRef customerReference custRef meterNumber meterNo meter smartcard smartCardNumber iuc decoderNo policyNumber policyNo studentNumber studentId regNo registrationNumber admissionNo memberNo membershipNumber loanAccount loanId loanNo contractNo cardNumber billNumber billRef invoiceNo invoiceNumber controlNumber control_no PRN prn tin plateNumber plotNumber serialNumber propertyId consumerNo subscriberNo subscriberId reference referenceNumber payRef orderId order.id bookingRef BillCtrNum accountReference AccountNo farmerCode employerNo numeroCompteur numeroClient numAbonne refClient codeClient contrat numeroFacture numeroContador numeroCliente conta referencia clientNumber destinationAccount creditAccount toAccount houseNo standNo utilityref vehicleReg patientId playerId userId identifier cust CUSTNO ACNO acno meterSerial MeterSerial plate numAbonne loan policy student billRef BILLNO acc a/c accno tenant_code advice.customer customer partyIdentifier utilityAccount consumer hhid CreditorAccount.Identification DebtorAccount.Identification iban beneficiaryAccountNumber BillRefNumber PayCtrNum paymentCode employerNo utilityref utilityAccount custRef ref_abonne strPRN customerCode billersCode customerIdentifier param1
 
 [amount]
@@ -515,6 +559,15 @@ Amount in the smallest currency unit
 Amount is accepted in the smallest currency unit
 Total amount to be charged to the {payer}
 Total amount the customer has to be debited
+{amount} in local money
+Money that is sent
+Money that is spent
+How much money is moved
+{amount} for the {payment}
+Exact {amount}
+{amount} as a positive number
+Value of the {payment} in the currency above
+{amount} as an integer
 names: amount amt paidAmount amountPaid txnAmount transactionAmount total value price premium sum paymentAmount amount_paid trxAmount TrxAmt installmentAmount contribution topUpAmount depositAmount money principal montant montantPaye valor valorPago montante collectionAmount tenderedAmount minorUnits amountInCents units_value faceValue requestedAmount debitAmount fare rent AMT TenderAmount stake settleAmount montantTTC charge amount.amount amtPaid txnAmt pymtAmt fareAmount advice.amount valueAmount InstructedAmount.Amount instructedAmount money.amount
 
 [amount due]
@@ -635,6 +688,9 @@ Duty that has to be paid
 Total payable
 Premium payable
 Debt that is still open
+{amount} of the open bill after discounts
+{amount} still owed in total
+{amount} for the next bill
 names: amountDue dueAmount outstanding outstandingBalance balance balanceDue totalDue amountOwed due billAmount invoiceAmount arrears payable totalOutstanding openAmount debt feesDue premiumDue nextInstallment BalanceDue amount_due montantDu montantAPayer solde soldeDu resteAPayer valorDivida valorAPagar divida order.balance openBalance unpaid totalAmount BillAmt statementBalance loan.totalOutstanding outstandingAmt osBalance dueAmt amountToPay toPay payableAmount totalToPay renewalAmount outstandingFees total_due total_contribution amountPayable payable_amount feesBalance
 
 [fee]
@@ -663,6 +719,36 @@ Frais de la transaction
 Commission de l'opérateur
 Taxa de serviço
 Comissão
+Commission amount
+Amount of the commission
+Amount of commission for the {payment}
+Amount of commission that is charged
+Commission that is taken
+Commission rate in money
+VAT
+VAT amount
+VAT that is included
+Value added tax on the fee
+GST
+GST on the transaction
+Tax on the {payment}
+Tax amount
+Stamp duty
+Handling fee
+Bank charges
+Charge of the bank
+Cost of the transfer
+What the {payment} costs
+Montant de la commission
+Montant des frais
+Valor da comissão
+Valor da taxa
+Tax that was charged in the {payment}
+GST that was charged
+VAT that was charged
+Tax incurred
+Levy that was charged
+Fee that was charged for the {payment}
 names: fee fees charge charges serviceFee transactionFee commission convenienceFee surcharge levy frais fraisService taxa comissao order.fee operatorFee serviceCharge
 
 [total with fee]
@@ -810,6 +896,22 @@ Excise duty
 Maximum amount for each payment
 Maximum amount that the consent allows
 Highest amount of a single payment
+{amount} without tax
+{amount} before tax
+{amount} excluding tax
+{amount} net of tax
+Net amount
+Price of one item
+Unit cost
+{amount} on hold
+{amount} that was held
+{amount} of the adjustment
+Largest loan that can be taken
+{amount} at maturity
+Sum of the items before discount
+Subtotal
+Subtotal of the invoice
+{amount} that was refunded
 names: minAmount maxAmount minimum maximum tax vat taxAmount discount penalty interest unitPrice rate exchangeRate usdAmount limit creditLimit lastPaymentAmount paidSoFar monthlyRent installment sumInsured fixedCharge debtRecovered arrearsPaid tva penalite remise iva multa desconto tariffRate principalAmount loan.principal minimumPayment maxPayment lentAmount lastInstalment MaximumAmount.Amount maxAmount
 
 [currency]
@@ -856,6 +958,11 @@ Código ISO da moeda
 A code allocated to a currency by a maintenance agency under an international identification scheme
 Currency in which the amount is expressed
 The currency of the amount, in ISO 4217 format
+Currency, by default the one of the account
+Currency to pay in
+Currency in which it is charged
+Currency of the invoice
+Moeda no formato ISO
 names: currency currencyCode currency_code ccy CCy curr txnCurrency amountCurrency paymentCurrency devise codeDevise monnaie moeda codigoMoeda isoCurrency cur money.currency
 
 [reference]
@@ -1053,6 +1160,24 @@ Client generated value, unique per request
 Is a client generated value, unique per request, used to track and trace a message
 Reference that you sent, returned unchanged
 Your reference, echoed back
+Key that makes sure that the {payment} is only done once
+Idempotency key of the {us}
+Idempotency key that the client makes
+Reference that the {us} gives to the {payment}
+Merchant reference for this payment
+The merchant's reference of the {payment}
+Id that the third party gave to the message
+Identifier made by the third party for the message
+Id of the message at the {us}
+Correlation id made by the {us}
+{id} of the order at the merchant
+Id of the NOUN in your app, for idempotency
+Your own id for idempotency
+Key that makes the call idempotent
+Id in your application, so that nothing is done twice
+Unique identifier assigned by the {us}
+Unique identifier of what is paid, assigned by the {us}
+Id that the {us} gave to the {payment}
 names: transactionId txnId txn_id requestId request_id reference referenceNumber ref refNo transactionReference transactionRef txnRef trxId externalId externalRef externalReference partnerReference partnerRef clientReference merchantReference messageId msgId correlationId traceId stan rrn idempotencyKey uuid uniqueId paymentId paymentRef paymentReference bankReference receiptNo receiptNumber operatorReference momoRef PspReceiptNumber PayRefId batchId ourRef yourRef third_party_id thirdPartyId sourceReference referenceTransaction idTransaction numTransaction refPartenaire referenciaTransacao idTransacao transacao conversationId orderRef txn operatorTransactionId TXID txid extRef clientTxnId ClientRef externalKey transferId txn_ref originalReference paymentReferenceId origRef ticket idTransaction operatorTxn REFNO clientReferenceId EndToEndIdentification InstructionIdentification x_idempotency_key TransID TrxId PspReceiptNumber requestReference vendorReference payerTransactionID transactionNumber transid num_transaction
 
 [partner reference]
@@ -1185,6 +1310,25 @@ The number of the receipt that was created for the payment
 Unique identifier generated by the wallet
 Financial transaction id of the platform
 Numéro de la quittance
+Unique identifier that {them} generated for the request
+Unique id that {them} created for this {payment}
+Reference that {them} generated for this {payment}
+Reference generated by {them} for this {payment}
+Identifier generated by {them} for the message
+Identifier that BRAND made for the request
+Reference returned by {them}
+Transaction reference returned by {them}
+Receipt number that {them} generated to confirm the {payment}
+Number that proves the {payment}
+Id that {them} gave to the conversation
+Conversation id of BRAND
+BRAND transaction id
+BRAND reference number
+BRAND receipt
+Transaction id on the side of BRAND
+Id for the request that {them} made
+The id that {them} gave to this request
+{them}'s id for the request
 names: receipt receiptNumber receiptNo receipt_no transactionId reference providerReference billerReference partnerReference confirmationNumber confirmationCode approvalCode authCode authorizationCode orderId payoutId depositId creditId postingId contributionId renewalId saleId paymentId id internalId internalReference systemRef hostRef vendRef voucherNo journalNo billerTxnId providerTransactionId gatewayRef txnNo ticketNo recordId numeroRecu quittance recibo referenceExterne posting ourReference transaction_ref HREF rcpt permit settlementId documentNumber starviewId rentReceipt ticketNumber numTransaction journal docNo receiptRef certificateNo coverNote fulfilment permitNo proofNumber postingRef transactionRef beepTransactionID financialTransactionId airtel_money_id num_quittance
 
 [earlier value]
@@ -1310,6 +1454,19 @@ When it happened
 When the payment took place
 Moment of the payment
 Heure du paiement, HH:mm
+When the event took place
+Moment of the event
+Time of the event
+Time of the event in seconds
+Time at which the event was sent
+Time of the request in UTC
+Date on which the {payment} was processed
+Date on which the {payment} was made
+Horário do pagamento
+Data e hora do evento
+Heure de l'opération
+Date and time at which the message was made
+When this was sent
 names: date transactionDate txnDate paymentDate paidAt paid_at payDate requestDate requestTime timestamp ts dateTime transactionTime paymentTime valueDate createdAt sentAt requestTimestamp TrxDtTm time transactionTimestamp pay_time datePaiement dateOperation dateTransaction heure dataPagamento dataHora dataTransacao postingDate localTime meta.createdAt header.sentAt trxDate payHour hour VDT vdt TerminalTime epoch askedAt time_of_payment postingDate txnTs trxDt clock localTs transmissionTime
 
 [other date]
@@ -1410,6 +1567,47 @@ Date and time at which it is valid to
 Date you wish the standing order to start
 Date you wish the standing order to stop
 Moment at which the link expires
+Time at which the order was cancelled
+Indicates when the booking was cancelled
+Indicating when the delivery was placed
+Indicating when the parcel was picked up
+When the record was last changed
+Time of the last change
+Timestamp of the last update
+Last modified
+When it was modified
+When it was deleted
+When it was closed
+When the group was created
+When the card was issued
+Time of arrival
+Arrival time
+Planned arrival time
+Scheduled arrival
+Scheduled departure
+Planned departure
+Departure time
+Start time of the trip
+End time of the trip
+Time when the session ends
+Time at which the code expires
+Expiration timestamp
+Value date
+Value date of the credit
+Value date of the debit
+Date on which the account will be debited
+Date on which the money is credited
+Settlement date
+Booking date
+Date of the appointment
+First day that is shown
+Last day that is shown
+ISO date for the filter
+Birthdate of the {whom}
+Birthdate
+Data de início
+Data de criação
+Date de création
 names: dueDate expiryDate expiry validUntil validFrom startDate endDate dateOfBirth dob birthDate openedOn lastPaymentDate billDate invoiceDate travelDate departureDate renewalDate nextPaymentDate period month year billingPeriod taxPeriod term expirationDate dateEcheance dateExpiration dateNaissance mois periode dataVencimento dataNascimento mes nextDueDate billMonth coverStart coverEnd expiration paymentDueDate coverEnd renewalDate nextDue validity newExpiry fromDate toDate dateFrom dateTo startTime endTime since until posted_at_start createdAfter createdBefore payrollMonth expiresAt expires_at ToDateTime FromDateTime EndDate StartDate
 
 [customer name]
@@ -1489,6 +1687,11 @@ Creditor name
 Debtor name
 The creditor's name
 Name of the person or company that owns the account
+Name of the {whom} who orders
+Name of the person who orders
+Name in full of the {whom}
+Given name and family name
+First name and family name of the {whom}
 names: customerName customer_name name fullName fullname accountName accountHolder payerName payer_name subscriberName studentName ownerName memberName holderName clientName names custName beneficiaryName policyHolder customer.name PyrName nomClient nomComplet nom titulaire nomeCliente nome titular farmerName depositorName registeredName holder borrower.fullName cust_name acctName custNm CNAME payerNm CreditorAccount.Name DebtorAccount.Name creditorName debtorName bnfName
 
 [first name]
@@ -1511,6 +1714,10 @@ Prénoms
 Primeiro nome
 Primeiro nome do cliente
 Nomes próprios
+Given name or first name
+First or given name
+First name as in the travel document
+First name as in the passport
 names: firstName first_name givenName forename otherNames middleName prenom prenoms primeiroNome fname givenNames
 
 [last name]
@@ -1528,6 +1735,10 @@ Apelido
 Apelido do cliente
 Sobrenome
 Último nome
+Last name or surname
+Last name at birth
+Family name at birth
+Surname as in the passport
 names: lastName last_name surname familyName secondName nomFamille apelido sobrenome lname
 
 [biller]
@@ -1601,6 +1812,27 @@ Utility code from the list of billers
 Service provider code
 Shortcode of the organisation that receives the payment
 The organization's shortcode used to identify an organization and receive the transaction
+Name of the shop
+Name of the store
+Name of the business
+Business name
+Trading name
+Name of the organisation that gets the money
+Merchant name
+Name of the merchant
+The name of the merchant
+Name of the vendor that is paid
+Name of the supplier
+Code of the merchant
+Id of the merchant
+Id of the biller
+Biller id in the message
+Name of the operator of the service
+Supplier name
+Vendor name that is paid
+Name of the shop that is paid
+Payee name of the company
+School name that is paid
 names: billerCode billerId biller school.name company.name institution.name hospital.name merchant.name biller.name schoolName companyName institutionName biller_code merchantCode merchantId merchant payeeCode payee companyCode company institutionCode schoolCode serviceProvider spCode SpCode paybill shortCode businessShortCode till tillNumber utilityCode billerName merchantName codeFacturier facturier entidade codigoEntidade providerCode school.name schoolCode utilitycode serviceCode BusinessShortCode SpCode
 
 [caller]
@@ -1714,6 +1946,13 @@ Name of the aggregator
 Name of the PSP, as registered
 Vendor id, the float account that is debited
 Identifiant de l'opérateur fourni par BRAND
+Client identifier
+Identifier of the client application
+Client id for the sign-in
+Id that the broker gave to the third party
+Service provider id that was allocated to you
+Id of the tenant that calls
+Workspace that calls
 names: partnerId partnerCode partner clientId client_id vendorId vendorCode vendor username userName user apiUser login userId institutionId institutionCode bankCode senderId sender source sourceSystem system applicationId appId appCode agentId agentCode merchantId originator PspCode PspName channelId consumerKeyId requester requestor caller accountId partnerName codePartenaire identifiantPartenaire utilisateur utilizador codigoParceiro header.sender collectionAccount spId auth.username usr loginName partnerKey requestSource sourceId paymentVendorCode vendorNumber aggregator TerminalId PspName vendor identifiant_operateur
 
 [secret]
@@ -2101,6 +2340,34 @@ Userkey of the product that is paid for
 Product that is vended
 Group that the member joins
 Code of the group that the member joins
+Name of the item
+Item name
+Name of the article
+Article name
+Title of the product
+Name of the plan
+Plan name
+Id of the plan
+Tariff id
+Id of the tariff
+Plan code from the list of plans
+Item in the basket
+Kind of service
+Type of service
+Class of the seat
+Name of the charge
+Name of the service charge
+Service name
+Name of the service
+Name of the charge that is added
+Charge name
+Name of the fee
+Name of the tariff
+Name of the package
+Name of the category of the item
+Product type
+Name of the film
+Name of the route
 names: packageCode package packageId bundleId bundle bundleCode bouquet bouquetCode planId plan planCode productId product productCode product_code productName itemCode item sku serviceCode serviceId service tariff tariffCode tariffClass offerId offer currentPackage currentPlan variationCode route seat seatNo codeForfait forfait codeProduit bouquetActuel codigoPacote pacote codigoProduto servico fundCode className game svc fuelType cylinderSize ticketClass account.product productKey productUserkey paymentItem group_code productName
 
 [count]
@@ -2180,6 +2447,22 @@ Number of cylinders
 Number of trips
 Always 1
 Durée en mois, 1 par défaut
+Number of phases
+Number of stops
+Number of guests
+Number of adults
+Number of children
+Number of persons in the household
+Total number of items
+Total number of records
+Total number of pages
+Number of items on this page
+Number of records on one page
+Records per page
+How many records to return
+Page size
+Number of shares
+Number of retries
 names: months numberOfMonths noOfMonths quantity qty units unit duration period_months count itemCount numItems tickets passengers days years noOfUnits kwh energy page pageSize size totalRecords attempts reading noOfTickets nombreMois duree quantite unites nbMois meses quantidade unidades duracao retryCount credit.days litres ticket.count dureeMois noOfItems advice.quantity pieces trips
 
 [country]
@@ -2333,6 +2616,17 @@ Text that the customer sees on his phone
 What the customer reads when he confirms
 Any additional information or comment that can be sent along
 Additional comment that is sent along with the request
+Message to send to the {payer}
+Text of the message to the {payer}
+Message for the {payer}
+Text that is sent as an SMS
+Description
+Description of the event
+Description of the item
+Descrição do evento
+Message shown to the {payer}
+Message that goes with the {payment}
+Custom message
 names: narration narrative note notes remark remarks comment comments description memo paymentDescription paymentDetails details transactionDescription reason additionalInfo info freeText libelle commentaire motif descricao observacao comentario paymentNarration text message desc order_info trxDesc headerText itemText statementText paymentText NARR narr advice.headerText bookingText payerMessage payeeNote TransactionDesc transactionDesc metadata.description payment.description
 
 [email]
@@ -2349,6 +2643,14 @@ Adresse électronique
 Courriel du client
 Correio electrónico do cliente
 Endereço de e-mail
+Email address to send it to
+Email address for the receipt
+Email of the guest
+Email of the {whom}
+Email address that is used to sign in
+Email do cliente
+Email do utilizador
+Adresse mail
 names: email emailAddress customerEmail payerEmail mail PyrEmail courriel eMail adresseEmail
 
 [place]
@@ -2417,6 +2719,63 @@ Province of the bank
 Where the property is
 Where the meter stands
 Where the customer lives
+State or province
+State, province or region
+State, county or district
+Name of the state
+Name of the province
+Full name of the state
+Full name of the region
+Locality
+Locality of the {whom}
+Locality of the address
+Suburb
+Municipality
+County of the address
+Postal code
+Postal code of the {whom}
+Postal code of the residence
+Zip or postal code
+House number
+House number or name
+Number or name of the house
+Name or number of the building
+Apartment, suite or unit
+Address line 1
+Address line 2
+First line of the address
+Second line of the address
+Street number
+Street number of the {whom}'s address
+Latitude and longitude
+Coordinates of the shop
+Latitude of the place
+Longitude of the place
+Province where the office is
+Full address
+Morada
+Endereço completo
+Adresse complète
+State name
+Name of the county
+County name
+Name of the country region
+Name of the suburb
+City name
+Street name
+Name of the building
+Name of the estate
+Subdivision of the country, such as a state or a county
+Part of the country, for instance a region
+Identifies a subdivision of a country
+State, region or county
+Two letter code of the state
+Code of the state or province
+State or province code, for example CA
+Two-character code of the province
+IATA code of the airport
+Code of the city
+Airport or city
 names: address customerAddress street city town district region province county village location area zone postcode zipCode postalCode branch latitude longitude adresse ville commune quartier endereco cidade distrito morada bairro addressLine1 supplyArea state StreetName TownName BuildingNumber bankCity
 
 [identity]
@@ -2499,6 +2858,17 @@ URL that we call when the payment is settled
 Where we post the outcome
 URL where the customers are redirected after they paid
 This is the URL where the system will send the final status
+URL of the page
+Full URL of the page
+Web address of the page
+URL to open
+URL to which the {payer} returns
+Address of the video on the web
+URL of the logo
+URL of the terms and conditions
+URL completa da página
+URL de referência
+Adresse de la page
 names: callbackUrl callback callback_url notifyUrl notificationUrl webhook webhookUrl returnUrl redirectUrl resultUrl responseUrl url link receiptUrl urlRetour urlNotification urlRetorno queueTimeoutUrl
 
 [switch]
@@ -2541,6 +2911,10 @@ Whether to include the address of the source
 Include the details in the answer
 true to return the full record, false for a short one
 Default: false. Returns more fields when it is true
+NOUN can be included in the document
+Shows the reference on the receipt
+Prints the external id on the invoice
+Includes the reference in the file
 names: isTest test testMode sendSms sms partial partialAllowed allowPartial isPartial printReceipt consent termsAccepted isReversal offline notify flag exactAmount canPay autoRenew renewAutomatically overpaymentAllowed sendReceipt active blocked includeSource expand verbose withDetails full
 
 [version]
@@ -2614,6 +2988,19 @@ Balcão
 Terminal
 Terminal of the vendor
 Terminal of the vendor, POS001 when there are no terminals
+Full name of the loan officer
+Name of the loan officer
+Name of the agent
+Name of the teller
+Name of the cashier
+Name of the employee who took the payment
+Name of the operator who captured it
+Name of the relationship manager
+Name of the branch
+Branch name
+Name of the outlet
+Outlet name
+Name of the till
 names: agentCode agentNumber agent tellerId teller cashier cashierId terminalId terminal terminalNumber deviceId device posId branchCode branchId outlet outletId storeId store shopId ipAddress ip clientIp imei codeAgence caissier guichet pointVente balcao operatorId enteredBy createdBy terminalID
 
 [result code]
@@ -2729,6 +3116,18 @@ Status code of the post
 Outcome of the request
 131 when the authentication was successful
 7101 is Successful, others are errors
+Stable code of the response
+Code for the client to act on
+Machine readable code of the {answer}
+Short code for what happened
+Code that tells how the call went
+Response code for programs
+Whether the request was accepted or not
+Says whether the request is accepted
+Indicates if the request was accepted
+Says if the {them} accepts the request
+1 on success
+1 when it worked
 names: resultCode responseCode statusCode returnCode respCode code status success result rc ResultCode StatusCode TrxStsCode responseStatus state ok isSuccess successful found valid exists accepted acknowledged batchStatus resultat codeRetour codeReponse statut codigoResposta codigoRetorno resultado estado sucesso retCode resp_code outcome header.status errorFlag res RSP rsp created Outcome ack result.code status.code transferState committed sold accepted TrxStsCode PostError returnCode authStatusCode response_code resultcode
 
 [result text]
@@ -2885,6 +3284,11 @@ Empty when it worked, otherwise the reason
 What was wrong, one line for each problem
 List of the problems
 Problems that were found
+A description of the validation error
+Explanation of the error
+Short summary of the error
+What is wrong, in words
+What went wrong with this entry
 names: errorMessage error_message errorMsg errorDescription errorDesc errorText error error.message errors faultstring reason failureReason declineReason rejectReason cause why errorDetail errMsg info messageErreur motifRejet raison mensagemErro descricaoErro motivo remark fault.reason exception cause rejectReason motif refusalReason why errorInformation.errorDescription note errors.0 problems
 
 [token]
@@ -2982,6 +3386,15 @@ SETTLED when the money reached the biller, REJECTED when the biller refused it
 COMMITTED, RESERVED or ABORTED
 TS (Transaction Success), TF (Transaction Failed), TIP (Transaction in Progress)
 SUCCESS, PENDING or FAIL
+State of the order
+State of the payment order
+Current status of the {payment}
+Current status of the payment order
+Status of the payout
+Status of the transfer
+Status of the payout request
+PENDING, PAID or EXPIRED
+submitted, pending, approved or rejected
 names: paymentStatus transactionStatus txnStatus trxStatus paymentState transactionState status state originalStatus payment_status statutPaiement statutTransaction estadoPagamento estadoTransacao finalStatus txn_status orderStatus processingStatus paymentState transferState settlementStatus
 
 [account state]
@@ -3106,6 +3519,9 @@ Statut du débit chez l'opérateur
 Estado do débito na operadora
 State of the wallet transaction
 What the wallet said
+Status of the order that you report
+New status
+Status to set
 names: status paymentStatus transactionStatus debitStatus collectionStatus txnStatus momoStatus operatorStatus resultCode statutDebit
 
 [session]
@@ -3120,6 +3536,24 @@ Identifiant de session
 Identificador da sessão
 Id of the dialogue
 Id of the menu session
+Bearer token
+Bearer token of the session
+Session token
+Access token
+Access token for the next calls
+JWT
+JWT of the login
+Signed JWT
+Token for the Authorization header
+Token that goes into the Authorization header
+Token that grants access to the API
+Token of the login, valid for one hour
+Refresh token
+Token that the login returned
+Security token of the session
+OAuth token
+Jeton d'accès
+Token de acesso
 names: sessionId session session_id sessionKey ussdSessionId sessionNumber idSession
 
 [container]
@@ -3381,11 +3815,137 @@ Bank account routing number
 Name of the bank where the account is held
 Bank branch of the account
 Payment context
+Name of the check
+Name of the risk check
+Name of the rule
+Name of the state machine
+Name of the field with the error
+Code of the field with the error
+Code of the area for the report
+Unit of the measure
+Unit code
+Amount of electricity that is produced
+Amount of energy in a year
+Amount of water that is used
+Amount of data in gigabytes
+Id of the photo
+Id of the video
+Unique id of the picture
+Id of the input
+Include times in the output
+Whether times are shown
+Fetch all balances of the tokens
+Balance updates of the tokens
+Id of the user at the login provider
+Pseudonym of the user at the login provider
+Date format that is used
+Phone model
+Name of the network interface
+Email template
+Currency format of the report
+Customer satisfaction
+Account manager
+Payment terms in words
+Strategy name
+Name of the strategy
+Name of the data set
+Name of the instance
+Instance name
+Name of the table
+Table name
+Name of the field
+Field name
+Name of the team
+Name of the tag
+Name of the server
+Name of the job
+Name of the environment
+Name of the index
+Name of the queue
+Name of the language
+Name of the colour
+Name of the unit
+Display name of the device
+Name of the bank product category
+Fetch the NOUN of these NOUN
+Fetch all NOUN of the NOUN
+Include the NOUN in the answer
+Include NOUN
+Return the NOUN as well
+Time taken to read the NOUN
+Time that the job took
+How long the NOUN took
+Processing time
+Time taken by the server
+Hash of the document
+Hash of the file as hex
+Opaque identifier
+Opaque value
+Schedule of the payouts
+How often it is calculated
+How often the charge is taken
+Frequency
+Frequency of the NOUN
+Name of the NOUN file
+Default name of the NOUN
+NOUN type name
+Filter the NOUN by name
+Filter NOUN whose name contains this text
+Filter the calls by text
+Search in the names
+Text that the name contains
+Type of the phone
+Id of the phone call
+API key of the phone
+User who created the payment
+Id of the user that created the payment
+Id of the user who made the entry
+Created by
+Changed by
+Id of the user that approved it
+Fetch all NOUN
+Fetch all NOUN that match
+Fetch the balance updates of the NOUN
+Fetch all transactions of the NOUN
+Filter by status
+Filter by description
+Filter by name
+Filter by date
+Filter by account
+Filter by customer
+Only return NOUN with this status
+Name of the group
+Name of the NOUN group
+Name of the pattern
+Name of the list
+Long name of the code
+Name that belongs to the code
+Status of the record
+Extension of the phone number
+Answer to the question of the NOUN
+Level of the account holder
+Tier of the account holder
+Base64 encoded NOUN
+Processing tier
+Name of the NOUN pattern
+Pattern name
+Updates that match the filter
+Balance updates of the NOUN
 names: title sort sortBy order orderBy filter query q search cursor nextCursor offset limit skip webhookId eventId fileId taskId ruleId jobId projectId resourceId resourceType entityType objectType object kind color colour make model width height weight size image photo picture logo attachment fileName content address chainId blockNumber gas publicKey certificate algorithm keyId risk score rating priority severity level points tags labels keywords metadata echo data permissions scope grantType tokenType expiresIn ttl timeout retries browser os menu position index relationship nextOfKin employer income frequency interval timezone encoding locationId departmentName grade class dependants cardToken redirectAuthToken paymentToken checkoutToken routingNumber merchantCategoryCode mcc
 """
 
 # Names that say nothing or lead astray: what the description says must win over them.
 VAGUE = 'field1 field2 param1 value data item element code id number ref key info f1 p2 arg input attribute text content var1 x1 udf1 userDefined1 extra1 custom1 parameter1 fld_3 col2 additionalField reference1 name1 val'.split()
+# Sentences that say nothing about what a field is. Then its name has to do.
+NOTHING = """Required|Mandatory|Optional|Conditional|Required when the NOUN is used|Required if the NOUN is enabled|Required when `NOUN` is set|Required for NOUN partners|Required when opting in to the NOUN|Mandatory for the NOUN|Optional, see the NOUN section|Optional for the NOUN|Optional and only sent when the NOUN is true
+See the NOUN guide for details|See the section on the NOUN|See below|See the table below|Only sent when the NOUN is active|Only returned for the NOUN|Only useful when the NOUN is known|Only for the NOUN|Must match the value that was registered for the NOUN|Must be the same as in the NOUN|As configured in the NOUN
+As shown in the NOUN|Ignored when the NOUN is missing|Null when nothing was found|Null for older NOUN records|Null until the NOUN is finished|Not used in this version|Added in version 2|Deprecated|Deprecated, use the new NOUN instead|Same rule as for the NOUN|Same format as in the NOUN|The same limits as for the NOUN endpoint
+Allowed characters are letters and signs of the NOUN|Needed for the NOUN|Used by the NOUN|Used to open the NOUN|Used for the NOUN check|Set once the NOUN is finished|Set by the NOUN|Set when the NOUN is captured|Filled by the NOUN|Filled automatically|Appears when a NOUN falls back|Between 1 and 255 characters|Max 255 characters|Required, max 255 characters
+Lowercase before hashing|Lower case|Case sensitive|Can be left out|Can be blank|May be empty for the NOUN|Exactly as on the NOUN|Exactly as in the NOUN document|Validated against the NOUN|Comes from the NOUN|Comes from the NOUN service|Without it the NOUN is rejected|Defaults to the one of the NOUN|Defaults to the NOUN|Never logged
+Sent to the NOUN|Passed on to the NOUN|Shown in the NOUN|Search field|Filter|Filter of the NOUN|Find by this value|Obligatoire|Obligatoire si le NOUN est actif|Voir le NOUN|Facultatif|Obrigatório|Opcional|Igual ao pedido do NOUN|Apenas para o NOUN|Ver NOUN""".replace('\n', '|').split('|')
+# What can stand behind any sentence, with a word in it that nobody knows. It changes nothing about what the field is.
+ASIDE = [' shown on the NOUN', ' as shown on the NOUN', ' from the NOUN', ' in the NOUN', ' as listed in the NOUN', ' as registered with the NOUN', ' as registered at the NOUN', ' printed on the NOUN', ', see the NOUN', ' (see NOUN)', ' (NOUN)', ' when the NOUN is open', ' if the NOUN is known', ' at the time of the NOUN',
+         ' in NOUN format', ' as used by the NOUN', ' that the NOUN shows', ', as the NOUN has it', '. Comes from the NOUN', '. Used for the NOUN', '. Kept in the NOUN', ' while the NOUN runs', ' returned by the NOUN', ' of this NOUN', ' of the current NOUN', ' to the NOUN', ' with the NOUN', ' for each NOUN', ' and the NOUN']
 # Things that no field of ours is about. The reader never learns these words: it learns what a sentence with an unknown word in it is worth.
 NOUNS = """scheme street application project gadget heartbeat workflow container bucket cluster warehouse shelf parcel shipment carrier courier voyage vessel aircraft runway hangar recipe ingredient chapter paragraph lesson quiz teacher classroom laboratory
 specimen vaccine ward surgeon ambulance clinic engine gearbox tyre battery sensor antenna satellite orbit telescope galaxy planet crop harvest tractor silo barn fence orchard vineyard bottle barrel crate pallet forklift crane scaffold beam rafter tile brick mortar

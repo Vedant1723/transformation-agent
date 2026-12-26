@@ -1,10 +1,12 @@
 """What was learned, for people: the names partners use for each of our fields, and what would be picked for a new name."""
+import re
+
 from sqlalchemy import func, select
 
 from app.knowledge.db_models import KnowledgeItemModel as Item
 from app.services import field_lessons, live_templates, presets
 from app.services.field_learning import current_model
-from app.transformations import field_sense, matching, understanding
+from app.transformations import field_reader, field_sense, matching, understanding
 from app.transformations.field_model import path_of
 from app.transformations.workbench import leaves, normalize, path_name
 
@@ -38,6 +40,15 @@ IS = {'phone': 'the phone number of the customer', 'receiver phone': 'the phone 
       'result code': 'the code that says how it went', 'result text': 'the text that says how it went', 'error code': 'the code of an error', 'error text': 'the reason of a failure', 'token': 'the token that the customer gets', 'payment state': 'the state of the payment', 'account state': 'the state of the account'}
 
 
+def _as_written(text, meant, known):
+    """The words of a description that decided what it says, the way it writes them."""
+    meant, found = {word for one in meant for word in one.split()}, {}
+    for word in re.findall(r"[^\W_]+(?:['’-][^\W_]+)*", text):
+        if meant & set(field_reader.tokens(word, known)):
+            found.setdefault(word.lower(), word)
+    return list(found.values())[:3]
+
+
 def described(db, user, name, side, text):
     """What this description says that a field is, and which field of ours holds that."""
     by, path = field_lessons.reader_for(user, db), path_of(name) if name else ()
@@ -56,7 +67,7 @@ def described(db, user, name, side, text):
     form = field_sense.phone_form(sense.text, '', '') if part in ('phone', 'receiver phone') else ''
     found = list(dict.fromkeys(found))
     return {'field': found[0] if found else '', 'confidence': sure, 'reason': f'It is {IS[part]}' + ('' if found else '. ' + alone.get(part, 'Our request has no such field, so it adds one' if side == 'request' else 'Our answer has no such field')),
-            'others': found[1:4], 'is': part, 'words': by.why(path, text, '', '', side), **({'values': sense.codes} if len(sense.codes) > 1 else {}), **({'form': form} if form else {})}
+            'others': found[1:4], 'is': part, 'words': _as_written(text, by.why(path, text, '', '', side, 6), by.known), **({'values': sense.codes} if len(sense.codes) > 1 else {}), **({'form': form} if form else {})}
 
 
 def attempt(db, user, name, side, text=''):

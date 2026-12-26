@@ -340,6 +340,8 @@ def schema_sample(schema, fields, resolve=lambda node: node if isinstance(node, 
         item['enum'] = [str(v) for v in schema['enum'] if v is not None][:30]
     if schema.get('description'):
         item['description'] = str(schema['description'])[:300]
+        if item['type'] == 'string' and 'max_length' not in item:
+            item.update(document_formats.limits(item['description']))
     fields.append(item)
     listed = schema.get('examples') if isinstance(schema.get('examples'), list) else []
     example = schema.get('example', schema.get('default', schema.get('const', (listed or schema.get('enum') or [None])[0])))

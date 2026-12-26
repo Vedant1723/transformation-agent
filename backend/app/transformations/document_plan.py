@@ -161,6 +161,18 @@ def in_document(evidence, document):
     return bool(evidence) and plain(evidence) in document
 
 
+def exact(evidence, document):
+    """The part of a quote that the document has in one piece: a summary and a description that were read as one sentence can stand apart in it."""
+    if not evidence or in_document(evidence, document):
+        return evidence
+    said, low = plain(evidence).split(' '), 0
+    high = len(said)
+    while low < high:
+        middle = (low + high + 1) // 2
+        low, high = (middle, high) if ' '.join(said[:middle]) in document else (low, middle - 1)
+    return ' '.join(said[:low]) if low >= 5 else evidence
+
+
 # ---------------------------------------------------------------- what an operation does
 
 def described(lines, name):
@@ -194,6 +206,10 @@ def described(lines, name):
     return labelled, lead, rest
 
 
+def in_text(name, lines):
+    return any(bare(line) == bare(name) for text in lines or [] for line in str(text or '').splitlines())
+
+
 def understand(item, learned=None):
     """What an operation is for: {purpose, category, evidence, reason, basis, suggestion}.
 
@@ -209,6 +225,12 @@ def understand(item, learned=None):
     if purpose.is_callback(item['name']):
         return result(purpose.OTHER, None, 'The partner calls this one, we do not.', ('name',))
     labelled, lead, rest = described(item.get('text') or [], item['name'])
+    if len(item['name'].split()) >= 4 and len(item['name']) < 90:
+        # A specification names an API by a sentence that says what it does: “Opens a wallet account for the customer”.
+        kinds, certain, opens = purpose.says(item['name'])
+        if len(kinds) == 1 and certain and opens and re.match(r"[A-Z][a-z]+(?:s|es)\b", item['name']) and in_text(item['name'], item.get('text')):
+            found = purpose.allowed(purpose.settle(next(iter(kinds)), item), item)
+            return result(found, quote(item['name']), 'It does something else than our standard APIs.' if found == purpose.OTHER else '')
     for lines, about in ((labelled, False), (lead, False), (rest, True)):
         said = [(sentence, *purpose.says(sentence), bool(ABOUT_IT.search(english(sentence[:purpose.STATEMENT])))) for sentence in describes(lines, item['name'])]
         # Among the details, only a sentence about the operation itself can say what it does.
@@ -299,7 +321,7 @@ def in_list(path):
 
 # What the field reader finds in a description, by the names of billing_terms.
 _READ_AS = {'phone': 'phone', 'account': 'account', 'amount': 'amount', 'amount due': 'amount due', 'currency': 'currency', 'reference': 'our reference', 'partner reference': 'partner reference', 'customer name': 'customer name', 'token': 'token',
-            'result code': 'result code', 'result text': 'result text', 'note': 'note', 'payment state': 'payment status', 'date': 'payment time', 'biller': 'biller code'}
+            'result code': 'result code', 'result text': 'result text', 'note': 'note', 'date': 'payment time'}
 
 
 @functools.lru_cache(maxsize=4096)
@@ -682,6 +704,7 @@ def check(plan, document_text, presets):
         if not op or not op.get('name'):
             continue
         known = op.get('category') in CATEGORIES or op.get('category') == 'OTHER' and op.get('preset') in presets
+        op['evidence'] = exact(op.get('evidence'), document)
         if not known or not in_document(op.get('evidence'), document):
             notes.append(f'{op["name"]}: removed, because its evidence is not a quote from the document.')
             clean['skipped'].append({'name': op['name'], 'category': 'UNCERTAIN', 'reason': 'No quote from the document shows what it does.'})

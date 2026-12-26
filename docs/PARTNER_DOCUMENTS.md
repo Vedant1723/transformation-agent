@@ -60,9 +60,19 @@ parts; see [Large documents](#large-documents).
 
 ### The address
 
-`document_address.py` gives every API its whole `url`. The domain is taken from a base URL, a table of environments, or a sentence of the document; `domains` lists all
-of them, UAT first, and `path` keeps the address as the document writes it. When the document has no domain, `PARTNER_DUMMY_URL` stands in, with `dummyUrl: true` and
-the reason in `addressNote`. The page shows that, and one entry of the real domain changes every API of the document.
+`document_address.py` gives every API its whole `url`. It becomes the `url` of the flow template. It is read from wherever the document says it:
+
+| Where | For example |
+|---|---|
+| In the section of the API | `POST https://uat.partner.example/v1/pay`, a cURL command, a link behind words, or an address that a line break cut in two |
+| In a list somewhere else | A table of the APIs with their addresses at the front or the back. It is matched by the name of the API |
+| Once for all APIs | `Base URL: …`, a table of environments, "All requests are sent to …". The path of each API goes behind it |
+| In pieces | Server, port and path on lines of their own |
+| With a holder | `{{baseUrl}}/pay` or `<server_ip>:<port>`, where another line says what to put there |
+
+An address for testing comes before the one for production, and `domains` lists all of them. `path` keeps the address as the document writes it, and `addressNote`
+says how the whole one was put together. When the document has no domain, `PARTNER_DUMMY_URL` stands in, with `dummyUrl: true`. The page shows that, and one entry of
+the real domain changes every API of the document. A part that changes with every call, as in `/accounts/{accountNumber}`, stays in the address the way it is written.
 
 ## Standard APIs
 
@@ -104,10 +114,12 @@ names and hashes, never sample values, and need no migration.
 
 ## Onboarding
 
-Send `preset`, `plan`, and `request`, `response` and `errorResponse` as `/documents` returned them. For each direction the service:
+Send `preset`, `plan`, and `request`, `response` and `errorResponse` as `/documents` returned them. `country`, such as `UG`, is optional: it decides how phone numbers,
+countries and currencies are written where the document does not say it. The page sends the country that is chosen there. For each direction the service:
 
 1. keeps every mapping that the plan is sure of, and matches the rest like a pasted sample: saved scenarios, identical names, the field model, common
    billing terms, and what the document says about a field ("Number printed on the meter" is the account, whatever the field is called);
+   what a document says about a field comes before what its name suggests; see [What a document says about a field](#what-a-document-says-about-a-field);
 2. adds to our request what only the customer can know; see [Fields that we do not send yet](#fields-that-we-do-not-send-yet);
 3. adds checks from the partner's field table (mandatory, length, allowed values, range) on our mapped request fields;
 4. makes missing optional fields blank instead of failing, which matters for declined payments;
@@ -121,6 +133,40 @@ document does not explain. The other questions in `plan.review` were settled by 
 
 A failed answer in another form, such as `"data": ""` where a good one has an object, does not stop the template. An answer that is a list without an
 object around it cannot be built, and `problems` says so.
+
+### What a document says about a field
+
+`field_reader.py` is a small model of our own. It reads the description, the name and the example of a field together, and says which of 49 things it is (the
+account, our reference, the fee, who calls …) and how sure that is. `field_sense.py` takes from the same sentence what to write: a fixed value, a default, the values
+that the field accepts, how long it is, and how a phone number, a country, a currency, a date or an amount is written. `understanding.py` decides with both.
+
+- **The description counts more than the name.** `accountId: phone number of the player` is a phone number. Where the two do not agree, the field is marked `check`.
+- **What cannot be the same for everybody is asked.** An account of ours at the partner, the phone number of somebody else than the payer, the second of two different
+  account numbers, the ID of a thing that is no part of a payment, a password, and a sample value that belongs to one customer, such as a UUID: `check` is true, and `reason` says why.
+- **A value from a list:** `01 = Cash, 02 = Mobile money` gives `02`. When no value is clearly ours, it is asked.
+- **In an answer** it finds the field that says how the call went and which of its values are good ones, the text of the partner (also when the call failed), the partner's own
+  reference beside ours that comes back, and the state of a payment or an account, translated into our words.
+- **Words that it does not know make it unsure,** and what it is not sure of is asked.
+
+It was trained on the sentences in `backend/training/field_corpus.py`, which were written for it: no partner's document is in there, and no other company's model was used.
+To change it, add sentences there, then run this in `backend` (it needs `numpy` and `scipy`, the service does not):
+
+```
+python training/train_field_reader.py --check    # trains on two thirds of the sentences and tests on the others
+python training/train_field_reader.py            # writes app/transformations/field_reader.json.gz
+```
+
+`tests/test_generation_exam.py` takes 55 contracts from the document to what both templates write for new inputs, and compares that with what an expert would send. When a
+document was read wrongly, write a contract like it there first. That shows whether a new sentence or a new rule helps, and whether it breaks another one.
+
+### What people teach it
+
+`field_lessons.py`. When a template that was made from a document is saved or approved, it shows what each field really was. Where the reader had read something else, or was
+not sure, the words of that description become a lesson. From the next document on they are read right, also in other sentences. A person's own lessons come first, then what
+most people taught. The names of fields in the live templates teach it as well.
+
+The same message is filled as this person saved it the last time, and `reason` says so. Only the words of descriptions are kept, without names, numbers, examples or values:
+rows of the types `DOCUMENT_FIELDS` and `FIELD_LESSON` in `knowledge_items`, without a migration. Deleting them makes it forget the lessons and nothing else.
 
 ### Fields that we do not send yet
 
@@ -136,9 +182,9 @@ object around it cannot be built, and `problems` says so.
 
 ### How a value is written
 
-Two samples show it. Where the document only has a field table, `document_formats.py` reads it from the description: an example (`e.g. 254712345678`), the
-pattern of a date (`yyyyMMddHHmmss`, epoch milliseconds), and an amount in cents, which is multiplied by 100 and always marked `check`, because UGX and RWF
-have no cents.
+Two samples show it, and the description of the field says it: the pattern of a date (`yyyyMMddHHmmss`, epoch milliseconds), a phone number with or without the country code
+(`e.g. 254712345678`, "without the leading zero"), a country or a currency by its ISO number, its three letters or its dialling code, two decimals, or an amount in cents. An amount in
+cents is marked `check` where the currency has none in practice, such as UGX and RWF. A reference that is longer than the partner accepts is replaced by our shorter one, or cut and marked.
 
 ### Did it work?
 

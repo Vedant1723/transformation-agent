@@ -21,7 +21,7 @@ from scipy import optimize, sparse
 HERE = Path(__file__).parent
 sys.path[:0] = [str(HERE.parent), str(HERE)]
 from app.transformations import field_reader  # noqa: E402
-from field_corpus import BEFORE, BEHIND, FIELDS, NOUNS, SLOTS, VAGUE  # noqa: E402
+from field_corpus import ASIDE, BEFORE, BEHIND, FIELDS, NOTHING, NOUNS, SLOTS, VAGUE  # noqa: E402
 
 BOTH, ASKED, ANSWERED = ('request', 'response'), ('request',), ('response',)
 SIDES = {'caller': ASKED, 'secret': ASKED, 'payment method': BOTH, 'operator': BOTH, 'channel': ASKED, 'earlier value': ASKED, 'link': BOTH, 'version': ASKED, 'status we send': ASKED, 'receiver phone': BOTH, 'kind of account': BOTH, 'language': ASKED, 'seller': BOTH, 'session': BOTH,
@@ -41,14 +41,15 @@ def example_of(name):
     return {'phone': phone, 'receiver phone': phone, 'account': lambda: pick(n(11), n(6), 'ST-' + n(4), 'POL-' + n(5), 'LN-' + n(4), n(10), 'C-1', 'KBX 123A', 'SK-' + n(5), 'INV-' + n(4)),
             'amount': money, 'amount due': money, 'fee': lambda: pick(0, 50, '25.00', 1.5), 'total with fee': money, 'balance': money, 'other amount': money, 'currency': lambda: pick('KES', 'UGX', 'TZS', 'ZMW', 'XAF', '404', '800', 'USD'),
             'reference': code, 'partner reference': code, 'earlier value': code, 'date': date, 'other date': lambda: pick('2026-01-31', '202601', '31/01/2026', '2026-02', 'JAN2026', '1990-05-12', 2026),
-            'customer name': person, 'first name': lambda: person().split()[0], 'last name': lambda: person().split()[1], 'biller': lambda: pick('KPLC', '1201', 'VOLTEX', 'WATER-01', n(5)), 'caller': lambda: pick('AIRTEL', 'airtel', 'AIRTELMONEY', '5521', 'P-77', 'airtel_ug'),
+            'customer name': person, 'first name': lambda: person().split()[0], 'last name': lambda: person().split()[1], 'biller': lambda: pick('KPLC', '1201', 'VOLTEX', 'WATER-01', n(5), 'City Water Company', 'Coffee House', 'Volta Power Ltd', 'Green Hill School'), 'caller': lambda: pick('AIRTEL', 'airtel', 'AIRTELMONEY', '5521', 'P-77', 'airtel_ug'),
             'secret': lambda: pick('ab12cd', '********', 'secret', '9f86d081884c7d65'), 'payment method': lambda: pick('CASH', 'MOBILE_MONEY', '01', 'CARD', 'CA', '2', 'MM', 'WALLET'), 'operator': lambda: pick('AIRTEL', 'MTN', 'SAFARICOM', 'airtel_money', 'MPESA'),
-            'channel': lambda: pick('USSD', 'APP', 'WEB', '1', 'MOBILE'), 'kind of transaction': lambda: pick('PAYMENT', 'C2B', 'SALE', 'REPAYMENT', '01', 'BILLPAY', 'CREDIT'), 'product': lambda: pick('COMPE36', 'DATA-1GB', 'WATER', 'P1', 'Gold', '12'),
+            'channel': lambda: pick('USSD', 'APP', 'WEB', '1', 'MOBILE'), 'kind of transaction': lambda: pick('PAYMENT', 'C2B', 'SALE', 'REPAYMENT', '01', 'BILLPAY', 'CREDIT'), 'product': lambda: pick('COMPE36', 'DATA-1GB', 'WATER', 'P1', 'Gold', '12', 'Compact Plus', 'Daily 1 GB bundle', 'Running shoes, blue', 'Prepaid'),
             'count': lambda: pick(1, 2, 3, 12, 30, '1', 45.2), 'country': lambda: pick('KE', 'UG', 'KEN', '254', 'TZ', 'Kenya', 404), 'language': lambda: pick('en', 'fr', 'EN', 'sw', 'pt'), 'note': lambda: pick('Fees', 'Payment for January', 'Bill payment', 'thanks'),
-            'email': lambda: pick('jane@mail.example', 'a.rao@x.example'), 'place': lambda: pick('Nairobi', 'Plot 12, Main Street', 'Kampala', '-1.28'), 'identity': lambda: pick(n(8), 'M', 'F', 'NATIONAL_ID', 'A' + n(7)), 'link': lambda: 'https://partner.example/callback',
-            'switch': lambda: pick(True, False, 'Y', 'N', 1), 'version': lambda: pick('1.0', '2', 'v1', 'JSON', '2.0'), 'seller': lambda: pick('T-01', '0012', 'BR-3', '10.1.2.3'), 'result code': lambda: pick('00', '0', 200, 'SUCCESS', 'OK', True, '000', 'Y'), 'result text': lambda: pick('Approved', 'Success', 'Payment posted', 'Found'),
+            'email': lambda: pick('jane@mail.example', 'a.rao@x.example'), 'place': lambda: pick('Nairobi', 'Plot 12, Main Street', 'Kampala', '-1.28', 'Nairobi West', 'Central Province', '00100', '14'), 'identity': lambda: pick(n(8), 'M', 'F', 'NATIONAL_ID', 'A' + n(7)), 'link': lambda: 'https://partner.example/callback',
+            'switch': lambda: pick(True, False, 'Y', 'N', 1), 'version': lambda: pick('1.0', '2', 'v1', 'JSON', '2.0'), 'seller': lambda: pick('T-01', '0012', 'BR-3', '10.1.2.3', 'Westlands Branch', 'Main Office'), 'result code': lambda: pick('00', '0', 200, 'SUCCESS', 'OK', True, '000', 'Y'), 'result text': lambda: pick('Approved', 'Success', 'Payment posted', 'Found'),
             'error code': lambda: pick('E12', 404, 'INVALID_ACCOUNT'), 'error text': lambda: pick('Unknown customer', 'Meter is blocked', ''), 'token': lambda: pick('1234 5678 9012 3456 7890', n(20), n(16)), 'payment state': lambda: pick('POSTED', 'PENDING', 'COMPLETED', 'TS', 1),
-            'account state': lambda: pick('ACTIVE', 'A', 'OPEN', True, 'Active'), 'kind of account': lambda: pick('S', 'SAVINGS', 'WALLET', 'INDIVIDUAL', 'PREPAID'), 'status we send': lambda: pick('SUCCESS', 'COMPLETED', 'S'), 'session': code}.get(name, lambda: '')()
+            'account state': lambda: pick('ACTIVE', 'A', 'OPEN', True, 'Active'), 'kind of account': lambda: pick('S', 'SAVINGS', 'WALLET', 'INDIVIDUAL', 'PREPAID'), 'status we send': lambda: pick('SUCCESS', 'COMPLETED', 'S'), 'session': code,
+            'something else': lambda: pick('', 'blue', 'Main hall', 'A1', 7, 0.25, 'daily', 'Terms and conditions', n(6), 'x-104', True, 'IN_PROGRESS', 'a3f5c2', 'Standard rule set')}.get(name, lambda: '')()
 
 
 def type_of(value):
@@ -70,9 +71,17 @@ def filled(line):
     return line
 
 
-def described(line):
-    """A sentence of the corpus as one document writes it."""
+def described(line, known=True):
+    """A sentence of the corpus as one document writes it. known: it is about something of ours, and stays that with words around it that nobody knows."""
     text = filled(line)
+    if known and rnd.random() < .22:
+        chance = rnd.random()
+        if chance < .55:
+            text = text.rstrip('.') + rnd.choice(ASIDE)
+        elif chance < .8:
+            text = re.sub(r'\b(the|a|an|your|our) (?=[a-z])', lambda m: m[0] + 'NOUN ', text, count=1)  # The registered customer is a customer.
+        else:
+            text = rnd.choice(NOTHING) + '. ' + text[:1].upper() + text[1:]
     if rnd.random() < .35 and re.match(r'\{|[A-Z][a-z]', line) and not re.match(r'(?:Who|What|How|Where|Which|When|Whether|Why|Is|Was|Did|Only|Any|A|An|The|Your|Our)\b|.*\bor\b|.*=', line):
         text = rnd.choice(BEFORE) + (text[0].lower() + text[1:] if text[1:2].islower() else text)
     if rnd.random() < .4:
@@ -99,9 +108,9 @@ def fields(blocks, each):
         for i in range(each):
             side = rnd.choice(SIDES.get(title, BOTH))
             chance, value = rnd.random(), example_of(title) if rnd.random() < .5 else ''
-            text = '' if chance < .22 else described(lines[i % len(lines)] if i < 3 * len(lines) else rnd.choice(lines))
-            who = rnd.random()
-            path = restyled(names[i % len(names)] if not text and i < 4 * len(names) else rnd.choice(names)) if not text or who < .55 else [rnd.choice(VAGUE)] if who < .8 else restyled(rnd.choice(every))
+            text = '' if chance < .2 else described(rnd.choice(NOTHING), False) if chance < .3 and title != 'something else' else described(lines[i % len(lines)] if i < 3 * len(lines) else rnd.choice(lines), title not in ('something else', 'container'))
+            who, silent = rnd.random(), chance < .3 and title != 'something else'
+            path = restyled(names[i % len(names)] if not text and i < 4 * len(names) else rnd.choice(names)) if not text or silent or who < .55 else [rnd.choice(VAGUE)] if who < .8 else restyled(rnd.choice(every))
             made.append((path, text, value, type_of(value), side, title))
     return made
 

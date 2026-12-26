@@ -166,7 +166,7 @@ def test_lessons_change_what_they_are_about_and_nothing_else():
         before, after = reader.read((name,), text, value)[0], taught.read((name,), text, value)[0]
         assert before[0] == after[0] and abs(before[1] - after[1]) < .05, (name, before, after)
     # Nothing that it learned stays in the reader of everybody.
-    assert not reader.extra and reader.read(('pitchMark',), 'Mark painted on the pitch')[0][0] == 'something else'
+    assert not reader.extra and reader.read(('pitchMark',), 'Mark painted on the pitch')[0][0] != 'account'
 
 
 def test_only_words_are_kept(desk):

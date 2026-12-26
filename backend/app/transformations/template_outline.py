@@ -444,6 +444,8 @@ FORMS = [
     (re.compile(r'^\((?P<ref>.+?)(?:\?number)? / 100\)(?:\?c)?$'), lambda m: 'times:0.01'),
     (re.compile(r'^(?P<ref>.+?)(?:\?string|\?c)?\?(?P<case>upper_case|lower_case|trim)$'), lambda m: {'upper_case': 'upper', 'lower_case': 'lower', 'trim': 'trim'}[m['case']]),
     (re.compile(r'^(?P<ref>.+?)(?:\?string|\?c)?\[0\.\.\*(?P<most>\d+)\]$'), lambda m: f"max:{m['most']}"),
+    (re.compile(r'^\{(?P<pairs>"[^"]*": "[^"]*"(?:, "[^"]*": "[^"]*")*)\}\[(?P<ref>.+?)(?:\?string|\?c)?\?upper_case\](?:!.+)?$'), lambda m: conversions.of_table(dict(re.findall(r'"([^"]*)": "([^"]*)"', m['pairs']))) or 'unknown'),
+    (re.compile(r'^(?P<ref>.+?)(?:\?string|\?c)?\?trim\?keep_(?P<side>before|after)\(" "\)$'), lambda m: {'before': 'first', 'after': 'rest'}[m['side']]),
     (re.compile(r'^(?P<ref>.+?)(?:\?string|\?c)?\?replace\(","\s*,\s*""\)$'), lambda m: 'plain'),
 ]
 TAIL = re.compile(r'(?:\?(?:json_string|xml|xhtml|html|url|string|c|number|js_string))+$')

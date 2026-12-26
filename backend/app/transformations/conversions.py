@@ -227,11 +227,20 @@ def write(conversion, expr, number=False):
     if kind == 'max':
         return f'{said}[0..*{rest}]'
     if kind in ('currency', 'country'):
-        # {"UGX": "800", …}[body.currency]: what the partner has for each of ours.
+        # {"UGX": "800", …}[body.currency]: what the partner has for each of ours. What is not in the list goes as it is, and never as nothing.
         pairs = places.table('currency' if kind == 'currency' else rest)
-        return '{' + ', '.join(f'{_quote(ours)}: {_quote(theirs)}' for ours, theirs in pairs.items()) + '}[' + said + '?upper_case]'
+        return '({' + ', '.join(f'{_quote(ours)}: {_quote(theirs)}' for ours, theirs in pairs.items()) + '}[' + said + '?upper_case]!' + said + ')'
     return {'upper': f'{said}?upper_case', 'lower': f'{said}?lower_case', 'trim': f'{said}?trim', 'plain': f'{said}?replace(",", "")',
             'first': f'{said}?trim?keep_before(" ")', 'rest': f'{said}?trim?keep_after(" ")'}[kind]
+
+
+def of_table(pairs):
+    """The conversion that such a list belongs to: {"UGX": "800", …} is currency:number. '' for a list that somebody changed."""
+    for conversion in ('currency:number', *('country:' + form for form in places.FORMS)):
+        table = places.table('currency' if conversion.startswith('currency') else conversion.partition(':')[2])
+        if len(pairs) > 1 and all(table.get(ours) == theirs for ours, theirs in pairs.items()):
+            return conversion
+    return ''
 
 
 def pattern_of(value, path=()):

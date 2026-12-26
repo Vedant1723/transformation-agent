@@ -100,6 +100,8 @@ def by_name(path):
         return 'reference', False  # The slip of a deposit is ours, but an e-slip is a bill.
     if {'taxpayer', 'pin'} <= mine:
         return 'account', True
+    if 'code' in mine and mine & {'bank', 'branch', 'routing', 'sort', 'swift', 'bic', 'issuer', 'institution'} and not mine & {'number', 'customer', 'subscriber'}:
+        return '', False  # accountBankCode says at which bank.
     if mine & {'merchant', 'partner', 'biller'} and mine <= {'merchant', 'partner', 'biller', 'service', 'id', 'key', 'code'}:
         return 'biller code', False
     if thing and (ids - {'value'} or 'account' in mine or mine <= THING) and not mine & (NO_ID | {'balance', 'limit', 'total'}) and not {'utility', 'code'} <= mine:
@@ -178,10 +180,13 @@ def by_description(text):
     text = re.split(r'[.,;:(]| (?:that|which|who|whose|where|when|if|used|as|e\.g|for example)\b', text)[0].strip()
     if not text or re.match(r'(?:total )?number of \w+s\b|(?:type|kind|name of the (?:bank|partner|biller|product|package)|status|list|count|reason|description|version|format)\b', text):
         return '', False
-    clause = re.match(r"((?:[\w'-]+ ?){1,5}?)(?=$| (?:of|for|on|in|at|to|from|by|with)\b)(?: (?:of|for|on|in|at|to|from|by|with) (?:(?:the|a|an|your|our|each|every) )?((?:[\w'-]+ ?){1,2}))?", text)
+    clause = re.match(r"([\w'-]+(?: [\w'-]+){0,4}?)(?=$| (?:of|for|on|in|at|to|from|by|with)\b)(?: (of|for|on|in|at|to|from|by|with) (?:(?:the|a|an|your|our|each|every) )?((?:[\w'-]+ ?){1,2}))?", text)
     if not clause:
         return '', False
-    for words_of_it in ((clause[1] + ' ' + (clause[2] or '')).strip(), clause[1].strip()):
+    head, join, whose = clause[1].strip(), clause[2], (clause[3] or '').strip()
+    if join and set(head.split()) <= {'unique', 'identifier', 'id', 'number', 'code', 'identification', 'key'} and (join == 'of' or join == 'for' and set(words(whose)) & (AROUND_EVENT | SYSTEMS | THING)):
+        head = head.replace('unique', '').strip()  # A unique ID of the merchant is no reference of the payment: whose it is says what it is.
+    for words_of_it in (f"{head} {join or ''} {whose}".strip(), head):
         part, sure = by_name((re.sub(r'\W+', '_', words_of_it),))
         if part and sure:
             return part, sure

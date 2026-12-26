@@ -101,7 +101,7 @@ def _called(parts):
 
 def _is_payment(name, senses):
     """Is each item of this list a payment? A partner that takes several at once gets ours as the only one. Its lines of an order are another thing."""
-    parts = {sense.part for field, sense in senses.items() if sense.chance >= .6 and field.startswith(f'{name}.0.')}
+    parts = {sense.part for field, sense in senses.items() if sense.chance >= .6 and field.startswith(f'{name}.0.') and not re.search(r'\.\d+\.', field[len(name) + 3:])}
     return 'amount' in parts and bool(parts & {'account', 'reference', 'phone', 'receiver phone'}) and 'count' not in parts and not (
         {sense.part for field, sense in senses.items() if sense.chance >= .6 and '.0.' not in field} >= {'amount', 'account'})
 
@@ -208,7 +208,7 @@ def fill(rows, ours, fields, values, preset, said=(), made=(), asked=None, reads
         logins = [name for name, row in rows.items() if name not in said and not secret and (row.get('fixed') or open_one(row)) and named(name) & {'login', 'user', 'username'}]
         left = logins if len(logins) == 1 else [
             name for name, row in rows.items() if name not in said and name not in asked and not in_list(name) and not isinstance(values.get(name), bool) and open_one(row) and part_of(name)[0] in ('', key) and not (isinstance(values.get(name), (int, float)) and values[name] < 1000) and ' ' not in str(values.get(name) or '').strip()
-            and not named(name) & (roles.NO_ID | CALLS | {'date', 'from', 'to'}) and not (name in number and re.search(r'[^s]s$', _leaf(name)))]
+            and not named(name) & (roles.NO_ID | roles.SECRET_WORDS | CALLS | {'date', 'from', 'to'}) and not matching.SECRETS.search(name.split('.')[-1]) and not (name in number and re.search(r'[^s]s$', _leaf(name)))]
         if len(left) == 1:
             if key not in holders and key == 'account':
                 where = _add(ours, _place(ours, ('accountNumber',), preset), 'accountNumber', shown(left[0], 'accountNumber'))
@@ -227,7 +227,10 @@ def fill(rows, ours, fields, values, preset, said=(), made=(), asked=None, reads
         if name not in asked and not values.get(name) and not twice and not searched and _of_every_call(name, row, rules.get(name), described.get(name), name in number):
             continue
         own = ('accountNumber',) if asked.get(name) == 'account' and [one for one in asked if asked[one] == 'account'] == [name] else ()
-        for called in (*own, *_called(parts)):
+        names = _called(parts)
+        if len(parts) > 1 and any(other != name and canonical(_leaf(other)) == canonical(_leaf(name)) for other in rows):
+            names = names if canonical(names[0]) != canonical(_leaf(name)) else names[::-1]  # The document of the sender, and the one of the receiver.
+        for called in (*own, *names):
             where = _add(ours, _place(ours, parts, preset), called, shown(name, called))
             if where and called in own:
                 added.append(where)

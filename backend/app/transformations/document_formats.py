@@ -8,7 +8,29 @@ PATTERN = re.compile(r"(?<![A-Za-z])(?P<a>[Yy]{4}|[Yy]{2}|[Dd]{2}|[Mm]{2,3})(?P<
                      r"(?:(?P<gap> ?'?T'? ?| |)[Hh]{2}(?P<t>:?)[Mm]{2}(?P<sec>(?P=t)[Ss]{2})?(?P<ms>\.[Ss]{3})?)?(?P<zone>'?Z'?|XXX)?(?![A-Za-z])")
 CENTS = re.compile(r'(?i)(?<!not )(?<!never )(?<!than )\b(?:in|as|of|to)\s+(?:the\s+)?(?:cents?|kobo|pesewas?|ngwee|thebe|tambala|lisente|butut|santim|piast(?:er|re)s?|paise|centimes?|centavos?|c[êe]ntimos?|minor\s+(?:currency\s+)?units?|(?:smallest|lowest|lower|minor|smaller)\s+(?:currency\s+)?(?:units?|denominations?)(?:\s+of\s+the\s+currency)?)\b|'
                    r'\b(?:two|2)\s+implied\s+decimals?\b|\bmultipl\w+\s+by\s+100\b|\ben\s+centimes\b|\bem\s+c[êe]ntimos\b')
+# “Cents.”, “integer cents” and “x100 integer”, which say it without a preposition.
+CENTS_ALONE = re.compile(r'(?i)(?<![\w.])(?:x|×|\*)\s?100\b|^\W*(?:integer\s+|whole\s+)?(?:cents|kobo|pesewas?|minor units?|centimes|centavos|c[êe]ntimos)\b|\b(?:integer|whole|number of)\s+(?:cents|kobo|pesewas|centimes|centavos)\b')
 INTERNATIONAL = re.compile(r'(?i)\binternational\s+format\b|\b(?:with|including|incl\.?|starting with|prefixed (?:with|by)|preceded by|avec|com)\s+(?:the\s+|l.|o\s+)?(?:country\s+code|indicatif|c[óo]digo do pa[íi]s)\b|\bE\.?\s?164\b|\bformat\s+international\b')
+
+
+_SIGNS = r'(?:(?:alpha\s?-?numeric|numeric|alphabetic|decimal|random|unique|ascii|latin)\s+)?(?:char(?:acter)?s?|digits?|letters?|symbols?|signs?|caract[èe]res?|chiffres?|lettres|caracteres|d[íi]gitos?|letras)\b'
+_BETWEEN = re.compile(rf'(?i)(?<![\d.,/-])(\d{{1,4}})\s*(?:-|–|to|and|[àa]|et|até)\s*(\d{{1,4}})[\s-]+{_SIGNS}')
+_AT_MOST = re.compile(rf"(?i)\b(?:max(?:imum|imo)?|up to|at most|(?:no|not) (?:more|longer) than|jusqu'[àa]|at[ée]|limited to)(?:\s+(?:length|size|longueur|tamanho))?(?:\s+(?:of|is|de))?\s*[:=]?\s*(\d{{1,4}})\b(?!\s*(?:decimals?|digits? after|places|%|percent|days?|hours?|hrs?|min(?:ute)?s?|sec(?:ond)?s?|months?|years?|items?|records?|entries|rows|times|[KMG]B|attempts|retries|transactions?|requests?))(?!\s?[.,]\d)")
+_OR_LESS = re.compile(rf'(?i)(?<![\d.,/-])(\d{{1,4}})[\s-]+{_SIGNS}\s*(?:or (?:less|fewer)|at most|max(?:imum)?\b|in length max)')
+_EXACTLY = re.compile(rf'(?i)(?:\bexactly\s+|\bmust (?:be|have|contain)\s+(?:exactly\s+)?|\bfixed\s+|\bunique\s+|\bwith\s+|\ba\s+|\ban\s+|\()(\d{{1,3}})[\s-]+{_SIGNS}(?!\s*(?:or|max|min|after|prefix|code|before))')
+
+
+def limits(text):
+    """How long a value may be, by its description: {'length': 22} for “(22 digits)”, {'min_length': 6, 'max_length': 12} for “6-12 characters”, {'max_length': 20} for “max 20”."""
+    text = str(text or '')
+    found = _BETWEEN.search(text)
+    if found and int(found[1]) < int(found[2]):
+        return {'min_length': int(found[1]), 'max_length': int(found[2])}
+    found = _AT_MOST.search(text) or _OR_LESS.search(text)
+    if found:
+        return {'max_length': int(found[1])}
+    found = _EXACTLY.search(text)
+    return {'length': int(found[1])} if found and int(found[1]) > 2 else {}
 
 
 def example(text, kind=''):
@@ -25,8 +47,8 @@ def example(text, kind=''):
 def date_pattern(text):
     """How a description says that a date is written: yyyyMMddHHmmss, dd/MM/yyyy, epoch milliseconds. '' when it does not say."""
     text = str(text or '')
-    if re.search(r'(?i)\bepoch\b|\bunix\b|\bmilliseconds since\b', text):
-        return 'epoch milliseconds' if re.search(r'(?i)milli', text) else 'epoch seconds'
+    if re.search(r'(?i)\bepoch\b|\bunix\b|\bmilliseconds since\b', text) or re.search(r'(?i)^\W*(?:in )?millis(?:econds?)?\b|\btimestamp\b.{0,20}\b(?:ms|millis\w*)\b|\b(?:ms|millis\w*)\s+timestamp\b', text):
+        return 'epoch milliseconds' if re.search(r'(?i)milli|\bms\b', text) else 'epoch seconds'
     for found in PATTERN.finditer(text):
         parts = [found[k] for k in 'abc']
         if {p[0].lower() for p in parts} != {'y', 'm', 'd'}:
@@ -47,10 +69,12 @@ _AS = re.compile(r'(?i)(?<![\w.,])(?:[A-Z]{3}\s*)?(\d+(?:\.\d{1,2})?)(?:\s*[A-Z]
 _FOR = re.compile(r'(?i)(?<![\w.,])(\d{3,})\s*(?:for|means|stands for|represents|=|is|equals?(?: to)?)\s*(?:[A-Z]{3}\s*(?=\d))?(\d+(?:\.\d{2})?)(?:\s*[A-Z]{3})?(?![\w.]*\d)')
 
 
-def in_cents(text):
-    """Is this amount a hundred times the one in the currency: in cents, in thebe, or shown by an example such as 10.50 = 1050?"""
+def in_cents(text, name=''):
+    """Is this amount a hundred times the one in the currency: in cents, in thebe, or shown by an example such as 10.50 = 1050? name: amount_cents says it as well."""
     text = str(text or '')
-    return bool(CENTS.search(text)) or any(float(one) and abs(float(other) - 100 * float(one)) < .001 for one, other in _AS.findall(text)) or any(
+    if re.search(r'(?<=[a-z\d])(?:In)?(?:Cents|Kobo|Minor(?:Units?)?)$|_(?:in_)?(?:cents|kobo|minor(?:_units?)?)$|_(?:IN_)?(?:CENTS|KOBO|MINOR(?:_UNITS?)?)$|^cents$', name or ''):
+        return True
+    return bool(CENTS.search(text)) or bool(CENTS_ALONE.search(text)) or any(float(one) and abs(float(other) - 100 * float(one)) < .001 for one, other in _AS.findall(text)) or any(
         float(one) and abs(float(other) - 100 * float(one)) < .001 for other, one in _FOR.findall(text))
 
 

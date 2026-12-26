@@ -391,10 +391,9 @@ def field_sides(rows, way=None):
         description = re.sub(r'\s+', ' ', cell(row, 'description'))
         if description:
             item['description'] = description[:300]
-            # “max 13”, “maximum length 20”, “up to 30 characters” written in the description.
-            limit = re.search(r'(?i)\b(?:max(?:imum)?|up to|at most)(?:\s+length)?(?:\s+of)?\s*[:=]?\s*(\d{1,4})\b', description)
-            if limit and not any(k in item for k in ('length', 'max_length')) and item.get('type') not in ('array', 'object', 'number'):
-                item['max_length'] = int(limit[1])
+            # “max 13”, “6-12 characters”, “(22 digits)” written in the description.
+            if not any(k in item for k in ('length', 'max_length')) and item.get('type') not in ('array', 'object', 'number'):
+                item.update(document_formats.limits(description))
             values = document_codes.listed(description)
             if values:
                 item['enum'] = values

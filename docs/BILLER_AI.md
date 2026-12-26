@@ -308,8 +308,10 @@ seconds for 5000 templates, because the names that many of them share are learne
 **A model that would mislead is not used.** When it does worse than the names alone, on partners that it was not shown, matching goes by names and
 rules until a later model is better. `held_back` in `GET /biller-ai/learning` says so, and the page does too.
 
-**Knowledge** shows what was learned: the names that partners use for each of our fields (`GET /biller-ai/knowledge`), and what it would do with a
-name that you type (`POST /biller-ai/knowledge/try`).
+**What it knows** shows what was learned: the names that partners use for each of our fields (`GET /biller-ai/knowledge`), and what it would do with a
+name that you type (`POST /biller-ai/knowledge/try`). It can also be asked what a document means: with `"text": "Phone number of the payer"` it says what that is, how
+sure it is, the words that decided, and which of our fields fills it. How it learned that, and how people teach it more, is in
+[PARTNER_DOCUMENTS.md](PARTNER_DOCUMENTS.md#what-a-document-says-about-a-field).
 
 After every run it is tested on a fifth of the partners, which it is not shown for that. The page and `GET /biller-ai/learning` give the result.
 

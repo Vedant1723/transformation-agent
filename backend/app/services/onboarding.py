@@ -10,7 +10,7 @@ from app.core.observability import exception_event, traced
 from app.schemas.onboarding import OnboardRequest
 from app.schemas.transformations import TransformationChatRequest, TransformationTestRequest
 from app.services import document_choices, presets, transformations, uploads
-from app.transformations import business_conditions, condition_ideas, document_codes, document_formats, document_plan, matching, places, reply_outcome, request_gaps, structure, understanding
+from app.transformations import business_conditions, condition_ideas, document_codes, document_formats, document_plan, matching, places, reply_outcome, request_gaps, roles, structure, understanding
 from app.transformations.document_parser import STATUS_NAMES, canonical, parse_document
 from app.transformations.payload_generator import generate_payload
 from app.transformations.workbench import leaves, normalize, path_name, xml_root
@@ -215,6 +215,8 @@ def rules_for(rows, fields, sample):
             continue
         if optional:
             continue
+        if _is_phone(source):
+            continue
         if field.length:
             add(source, 'length', field.length, f'{name} must be {field.length} characters')
         if field.min_length and field.min_length > 1:
@@ -345,6 +347,11 @@ def run_tests(data, context, source, failure, preset, user, db):
     return results, ''
 
 
+def _is_phone(field):
+    """Our phone numbers come with and without the country code, so their length says nothing about whether they are right."""
+    return roles.role(tuple(field.split('.')), '')[0] == 'phone'
+
+
 def quoted(side, rows):
     """The checks that the document plan has for a request, each with the words of the document, and blanks for what may be missing. rows: the mapping as it is now."""
     filling, converted, planned = {}, set(), {}
@@ -362,7 +369,7 @@ def quoted(side, rows):
         still = [name for name in still if not about or name in about]
         return bool(still) and (rule['type'] == 'required' or not all(name in converted for name in still))
     rules = [{'field': r['field'], 'type': r['type'], **({'value': r['value']} if r['value'] is not None else {}),
-              'message': _why_stopped(r), 'on_failure': 'stop'} for r in side.get('rules') or [] if holds(r)]
+              'message': _why_stopped(r), 'on_failure': 'stop'} for r in side.get('rules') or [] if holds(r) and not ('length' in r['type'] and _is_phone(r['field']))]
     needed = {r['field'] for r in rules}
     return rules, [{'field': f, 'type': 'required', 'on_failure': 'fallback', 'fallback_value': ''} for f in side.get('optional') or [] if f not in needed and f in filling]
 
@@ -375,7 +382,7 @@ def build(direction, ours, partner, preset, failure, request, user, db):
     fmt = 'XML' if isinstance(ours, str) else 'JSON'
     told = [f.model_dump() for f in partner.fields]
     about = {**((request.plan or {}).get('about') or {})}
-    country = about.get('country') or request.country or places.country_of(json.dumps(partner.payload, ensure_ascii=False) if not isinstance(partner.payload, str) else partner.payload)
+    country = request.country or about.get('country') or places.country_of(json.dumps(partner.payload, ensure_ascii=False) if not isinstance(partner.payload, str) else partner.payload)
     reads = field_lessons.reader_for(user, db) if request.use_learned else None
     if sent:
         values = fields_of(partner.payload, partner.format)
@@ -410,9 +417,9 @@ def build(direction, ours, partner, preset, failure, request, user, db):
     payload, ruled = context.source.payload, {c['target'] for c in first['conditions']}
     if sent:
         if fmt == 'JSON':
-            limits = {f.path: f.length or f.max_length for f in partner.fields if f.path and (f.length or f.max_length)}
+            limits = {f.path: (f.length or f.min_length or 0, f.length or f.max_length) for f in partner.fields if f.path and (f.length or f.max_length)}
             topic = f"{about.get('name') or ''}. {(request.plan or {}).get('evidence') or ''}"
-            formats, turned, settled, asked = understanding.request(rows, senses, ours, values, preset['id'], topic, country, limits, keep)
+            formats, turned, settled, asked = understanding.request(rows, senses, ours, values, preset['id'], topic, country, limits, keep, request.country or '')
             for one in turned:
                 reasons[one['target']] = rows[one['target']]['reason']
             decided = {one['target'] for one in turned}
@@ -420,6 +427,7 @@ def build(direction, ours, partner, preset, failure, request, user, db):
             changes['conditions'] = [c for c in first['conditions'] if c['target'] not in decided] + turned
             payload, more = request_gaps.fill(rows, payload, partner.fields, values, preset['id'], {*said, *settled, *ruled}, made, asked, {name: understanding.ALIKE.get(sense.part, sense.part) for name, sense in senses.items() if sense.told and sense.chance >= (.5 if sense.part == 'something else' else understanding.READ)})
             added += more
+            understanding.constants(rows, senses, values, {*said, *settled, *ruled})
             unknown = made | {name for name, value in values.items() if value in ('', None)}
             more, written, look = document_formats.conversions_for({name: row for name, row in rows.items() if name not in formats and name not in ruled and name not in keep}, {f.path: f.description or '' for f in partner.fields if f.path}, unknown, fields_of(payload, fmt))
             for name, why in written.items():
@@ -464,7 +472,10 @@ def build(direction, ours, partner, preset, failure, request, user, db):
             condition, note = (documented, '') if documented else status_condition(partner, failure, preset, set(), made)
         asked = {canonical(label(name)): value for name, value in (fields_of(request.request.payload, request.request.format) if request.request and not isinstance(request.request.payload, list) else {}).items()}
         plain = lambda value: '' if value is None else str(value).strip().casefold()
-        echoed = {name for name, value in good.items() if (sent_as := asked.get(canonical(label(name)), False)) is not False and (plain(value) == plain(sent_as) or '' in (plain(value), plain(sent_as)))}
+        echoed = {name for name, value in good.items() if (was := asked.get(canonical(label(name)), False)) is not False and (plain(value) == plain(was) or '' in (plain(value), plain(was)))}
+        # “Payment reference number” in an answer is the payment reference that was sent, whatever it is called there.
+        sent_as = {about_it for f in (request.request.fields if request.request else []) if f.description and len(about_it := understanding.thing(f.description)) > 1}
+        echoed |= {name for name, sense in senses.items() if name in good and sense.told and sense.part in ('reference', 'partner reference') and understanding.thing(sense.text) in sent_as}
         known = reply_outcome.Known(understanding.explained(told), echoed, made, bool(asked), decided=decided and decided[0])
         outcome = reply_outcome.settle(condition and {k: condition[k] for k in ('target', 'branches', 'else')}, fields_of(ours, fmt), good, bad, preset, known, {name: row['source_field'] for name, row in rows.items()})
         if status in outcome:
@@ -517,7 +528,12 @@ def build(direction, ours, partner, preset, failure, request, user, db):
             notes.append(note)
         # What the document says about each field, over what the names suggested.
         decides = next((c for c in changes['conditions'] if c['target'] == status), None)
-        formats, more = understanding.answer(rows, {**missing, **whole}, wrong, senses, fields_of(ours, fmt), preset, known, decides, ruled, keep)
+        formats, more, spoken = understanding.answer(rows, {**missing, **whole}, wrong, senses, fields_of(ours, fmt), preset, known, decides, ruled, keep)
+        for name in spoken - set(more):
+            # What the partner writes comes before a text of ours that goes with the status.
+            changes['conditions'] = [c for c in changes['conditions'] if c['target'] != name]
+            ruled.discard(name)
+            reasons.pop(name, None)
         for name, (rule, why, certain) in more.items():
             changes['conditions'] = [c for c in changes['conditions'] if c['target'] != name] + [rule]
             ruled.add(name)
@@ -563,6 +579,9 @@ def build(direction, ours, partner, preset, failure, request, user, db):
         if row['target_field'] in keep:
             row['check'] = False
             continue
+        doubt = senses.get(row['target_field'] if sent else row['source_field'])
+        if doubt and (doubt.unclear if sent else doubt.other and understanding.same(doubt.part, understanding.part_of_answer(row['target_field'], ''))) and row['source_field'] and not row.get('check'):
+            row.update(check=True, reason=f'{doubt.quote()}. {doubt.unclear}')
         sense = senses.get(row['target_field'] if sent else row['source_field'])
         if row['reason'] == 'Explicit mapping' and sense and sense.told and sense.chance >= .6:
             row['reason'] = sense.quote()  # What the plan is sure of, it is sure of because the document says so.

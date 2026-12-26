@@ -106,10 +106,18 @@ def attach(fields, payload, fmt):
     missing, ending, taken = [], {}, set()
     for path, parts in clean.items():
         ending.setdefault(parts[-1], []).append(path)
+    # A row for an object, such as "Subscriber", has the rows of its fields below it: then "account" is the one of the subscriber.
+    objects, around = {part for parts in clean.values() for part in parts[:-1]}, ''
+    parent = lambda path, wanted: clean[path][-len(wanted) - 1] if len(clean[path]) > len(wanted) else ''
     for item in fields:
         wanted = [canonical(p) for p in item['name'].split('.') if not p.isdigit()] or [item['name']]
         matches = [path for path in ending.get(wanted[-1], ()) if clean[path][-len(wanted):] == wanted]
-        if len(matches) > 1:
+        if not matches and wanted[-1] in objects:
+            around = wanted[-1]
+        inside = [path for path in matches if path not in taken and parent(path, wanted) == around] if around and len(matches) > 1 else []
+        if len(inside) == 1:
+            matches = inside
+        elif len(matches) > 1:
             # "status" beside data.status: the one with exactly this name, and for the next row of that name the one that is left.
             free = [path for path in matches if path not in taken]
             exact = [path for path in free if clean[path] == wanted]
@@ -117,6 +125,7 @@ def attach(fields, payload, fmt):
         if len(matches) == 1:
             item['path'] = matches[0]
             taken.add(matches[0])
+            around = parent(matches[0], wanted)
         elif not matches and item.get('type') not in ('array', 'object') and item.get('required'):
             missing.append(item['name'])
     return fields, missing
