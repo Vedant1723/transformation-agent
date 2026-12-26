@@ -20,6 +20,10 @@ ABOUT_THINGS = {'LookupDetails', 'AccountStatus', 'CreateAccount'}
 TELLING = ('partner reference', 'token', 'customer name', 'account', 'amount due', 'amount', 'customer id')
 TROUBLE = {'error', 'fault', 'failure', 'failed'}
 WORKED = set('success successful ok valid isvalid posted created paid approved accepted found exists processed completed done registered issuccess enrolled credited confirmed recorded'.split())
+# "profileSaved": true says that it worked.
+DID = WORKED | set('saved sent received queued delivered updated acknowledged settled sold loaded opened activated succeeded done submitted notified credited debited transferred'.split())
+# Words for a payment that is neither done nor refused. Alone they say it, inside a sentence they can mean anything.
+STILL = set('requested approved submitted unresolved received sent created open held unknown ambiguous authorized authorised accepted new review'.split())
 FOLLOWS = 'Follows the result of the partner'
 WITH_STATUS = 'Goes with our status'
 OWN = 'The partner repeats our own number in another field, and this is its own'
@@ -84,6 +88,17 @@ def meanings(value, listed=None, name=''):
     return wins or ([value] if like and not PENDING.search(like) else done), waits or going
 
 
+def still_going(listed, wins):
+    """The values of a state that are neither a success nor a failure, such as REQUESTED and SUBMITTED beside COMPLETED and FAILED."""
+    return [value for value, said in (listed or {}).items() if str(value) not in wins and (PENDING.search(f'{value} {said}') or _split(value) <= STILL and _split(value))]
+
+
+def _of_an_error(name, value):
+    """Is this what an error is called? VALIDATION_ERROR in error.code is no success, although the sample of a schema has it beside everything else."""
+    around = set().union(*(roles.words(p) for p in _path(name)[:-1] if isinstance(p, str)))
+    return bool(around & (TROUBLE | {'errors', 'faults'})) or _is_word(value) and bool(_split(value) & (TROUBLE | {'invalid', 'exception', 'denied', 'rejected', 'declined', 'refused', 'erreur', 'erro'}))
+
+
 def _is_one_of(name, values, then):
     return {'field': name, 'operator': 'in', 'value': values, 'then': then} if len(values) > 1 else {'field': name, 'operator': 'eq', 'value': values[0], 'then': then}
 
@@ -137,6 +152,11 @@ def _of_the_call(name):
     return bool(_words(name) & {'response', 'result', 'return', 'reply'})
 
 
+def says_success(name):
+    """“success” and “isValid” say it themselves, also where a schema has false everywhere. withdrawStatus does not."""
+    return str(_path(name)[-1]).lower().replace('_', '') in ('success', 'successful', 'issuccess', 'issuccessful', 'succeeded', 'requestsuccessful', 'valid', 'isvalid', 'verified', 'isverified', 'accepted', 'posted', 'paid', 'ispaid')
+
+
 def main_rule(rule, good, bad, status, preset, known):
     """(the rule for our status, is it certain). rule: what a result code gives, or None."""
     if known.decided:
@@ -146,6 +166,8 @@ def main_rule(rule, good, bad, status, preset, known):
     filled = lambda name: decide({'field': name, 'operator': 'ne', 'value': '', 'then': yes}, no)
     is_ = lambda value, text: str(value).strip().lower() == text
     explained = lambda name: successes(known.listed.get(name))
+    if rule and rule['branches'][0].get('then') == yes and _of_an_error(rule['branches'][0]['field'], rule['branches'][0].get('value')):
+        rule = None
     if rule:
         branch = rule['branches'][0]
         name, value = branch['field'], branch.get('value')
@@ -163,7 +185,7 @@ def main_rule(rule, good, bad, status, preset, known):
         elif not state or not PENDING.search(value) and value in meanings(value, known.listed.get(name), name)[0]:
             return rule, True
     # Names that are not English, such as codeRetour, or a word for success that is known everywhere.
-    tells = matching.indicator({name: (_path(name), value) for name, value in good.items()})
+    tells = matching.indicator({name: (_path(name), value) for name, value in good.items() if not _of_an_error(name, value)})
     if tells and not (bad and bad.get(tells[0]) == tells[1]):
         return matching.outcome(status['field'], yes, tells) | {'else': no}, matching.certain(yes, tells)
     # The state of a payment, from what the document says about its values. One that is still pending is no success.
@@ -176,11 +198,11 @@ def main_rule(rule, good, bad, status, preset, known):
             return decide(_is_one_of(name, meanings(good[name], known.listed.get(name), name)[0], yes), no), bool(explained(name))
     # "posted": true, where the failed answer has false.
     flags = [name for name, value in good.items() if isinstance(value, bool) and name in known.made and not _words(name) & TROUBLE]
-    named = lambda name: str(_path(name)[-1]).lower() in WORKED or bool(_words(name) & (WORKED | {'status', 'result'})) and not _words(name) & TROUBLE
+    named = lambda name: str(_path(name)[-1]).lower() in WORKED or bool(_words(name) & (DID | {'status', 'result'})) and not _words(name) & (TROUBLE | {'more', 'next', 'last', 'page', 'test', 'sandbox', 'partial'})
     flag = next((name for name, value in good.items() if is_(value, 'true') and bad and is_(bad.get(name), 'false')), '') or next(
         (name for name, value in good.items() if (is_(value, 'true') or name in flags) and named(name)), '') or (flags[0] if len(flags) == 1 == len(good) else '')
     if flag:
-        return decide({'field': flag, 'operator': 'eq', 'value': 'true', 'then': yes}, no), bool(bad and is_(bad.get(flag), 'false') and is_(good[flag], 'true'))
+        return decide({'field': flag, 'operator': 'eq', 'value': 'true', 'then': yes}, no), says_success(flag) or bool(bad and is_(bad.get(flag), 'false') and is_(good[flag], 'true'))
     # "error": false, where the failed answer has true.
     flag = next((name for name, value in good.items() if is_(value, 'false') and _words(name) <= TROUBLE | {'is', 'has', 'any'} and not is_(bad.get(name), 'false')), '')
     if flag:

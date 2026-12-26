@@ -22,7 +22,7 @@ from app.services import live_index, live_templates, naming, presets, samples, t
 from app.transformations import condition_ideas, contracts, conversions, http_status, matching, roles, template_words
 from app.transformations.meaning import kind_of, words
 from app.transformations.template_corrections import correct_bare_references
-from app.transformations.template_edit import Cannot, Editor, Named, parts_of, shown_checks, steps
+from app.transformations.template_edit import Cannot, Editor, Named, literal, parts_of, shown_checks, steps
 from app.transformations.template_outline import describe, moment_of, written_in
 from app.transformations.template_reader import PLAIN_TEXT, Unreadable, fields_in
 from app.transformations.workbench import leaves, normalize, path_name
@@ -814,16 +814,52 @@ def remember(part, user, db):
     if not any(source and source[0] != '=' for source in mappings.values()) and not conditions:
         return False
     names = sorted({row['target_field'] for row in rows})
+    checks = [[code, message] for _, _, code, message in editor.checks()]
     context = transformations.context_of(part.direction, part.source_format, part.target_format, [n for n in given if not n.startswith(('headers.', 'addProps.'))] or [s for s in mappings.values() if s and s[0] not in '=@'], names,
                                          [n for n in given if n.startswith(('headers.', 'addProps.'))])
     KnowledgeService(PostgresKnowledgeRepository(db)).learn_from_feedback(
         KnowledgeType.TRANSFORMATION_PATTERN, context.pop('key'),
-        {'mappings': mappings, 'validations': [], 'conditions': conditions, 'filters': [], 'formats': {row['target_field']: row['format'] for row in rows if row.get('format')}}, user.id,
+        {'mappings': mappings, 'validations': [], 'conditions': conditions, 'filters': [], 'formats': {row['target_field']: row['format'] for row in rows if row.get('format')}, 'checks': checks}, user.id,
         metadata={**context, 'feedback_at': datetime.now(timezone.utc).isoformat(), 'status': 'confirmed', 'from': 'template', 'shown': _as_shown(part, mappings)})
     from app.services import field_lessons
     field_lessons.learn(part.direction, mappings, user, db)
     activity.step('learning.saved', f"Remembered how {len(mappings)} fields of a {part.direction.lower()} are filled")
     return True
+
+
+def with_checks(built, last):
+    """The template of a side that was just built, with the checks that this person saved for the same message: what was taken out stays out, and what was added is there again.
+
+    A check of a field that is new in the document stays. One comes back only when everything that it looks at is there and our sample still passes with it."""
+    template, direction, fmt = built['result']['template'], built['direction'], built['source_format']
+    text = built['source'] if isinstance(built['source'], str) else json.dumps(built['source'], ensure_ascii=False)
+    plain = lambda code, message: (re.sub(r'\s+', '', code), message)
+    wanted = {plain(*one): one for one in last['checks']}
+    try:
+        editor = Editor(template, direction, fmt, built['target_format'], _named(text, fmt), _named(built['target'] if isinstance(built['target'], str) else json.dumps(built['target']), built['target_format']))
+
+        def tried(code):
+            """(the fields that a condition reads, is one of them missing, does it stop our sample)"""
+            story = template_questions.Story(f'{editor.template[:min([start for start, *_ in editor.checks()], default=editor.before_all())]}<#if {code}>stops</#if>', text, direction, fmt, 'JSON')
+            if story.mistake or not story.result.fine:
+                return set(), True, True
+            looked = {story.name(path): there for path, there in story.result.asked.items() if path not in ((), ('request',), ('inputRequest',))}
+            return {name for name in looked if name in editor.given}, not all(looked.values()), 'stops' in story.result.output
+
+        for start, end, code, message in reversed(editor.checks()):
+            read = tried(code)[0]
+            if plain(code, message) not in wanted and read and read <= set(last['known']):
+                editor.settle(editor.put(start, end + (editor.template[end:end + 1] == '\n'), ''))
+        have = {plain(code, message) for _, _, code, message in editor.checks()}
+        for key, (code, message) in wanted.items():
+            read, missing, stops = tried(code) if key not in have else (set(), True, True)
+            if read and not missing and not stops:
+                at = editor.before_all()
+                editor.settle(editor.put(at, at, f'<#if {code}><#stop {literal(message)}></#if>\n'))
+        story = template_questions.Story(editor.template, text, direction, fmt, built['target_format'])
+        return editor.template if not story.mistake and story.result.fine else template
+    except (Unreadable, Cannot, ValueError, etree.XMLSyntaxError):
+        return template
 
 
 def _as_shown(part, mappings):

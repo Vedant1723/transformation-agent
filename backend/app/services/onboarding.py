@@ -508,7 +508,13 @@ def build(direction, ours, partner, preset, failure, request, user, db):
             reasons[name] = decided[1] if name == status and decided else f'The document says: “{documented["evidence"]}”' if name == status and documented and certain else known.why if name == status and known.why else reply_outcome.FOLLOWS
             # Where the document has a word for "still going on", a person has to say what that means for a field of ours that only knows good and bad.
             waits = known.why and len(value['branches']) < 2 and reply_outcome.PENDING.search(known.why.split(': ', 1)[1])
-            if not (decided and name == status) and (waits or not (certain and (documented or known.why))):
+            branch = value['branches'][0]
+            going = reply_outcome.still_going(known.listed.get(branch['field']), {str(one) for one in (branch['value'] if isinstance(branch.get('value'), list) else [branch.get('value')])}) if name == status and preset['id'] == 'ProcessTxn' and len(value['branches']) < 2 else []
+            if going:
+                unsure.add(name)
+                several = len(going) > 1
+                reasons[name] += f". {' and '.join([', '.join(going[:-1][:4])] * several + going[-1:])} {'mean' if several else 'means'} that it is still going on. Here {'they count' if several else 'it counts'} as {value['else']}"
+            if not (decided and name == status) and (waits or not (certain and (documented or known.why or main['branches'][0].get('value') == 'true' and reply_outcome.says_success(main['branches'][0]['field'])))):
                 unsure.add(name)
             changes['conditions'].append(value)
             ruled.add(name)
@@ -567,6 +573,8 @@ def build(direction, ours, partner, preset, failure, request, user, db):
     changes['mappings'] = {name: row['source_field'] for name, row in rows.items() if name not in ruled}
     context = context.model_copy(update={**changes, 'use_learned': False, 'source': context.source.model_copy(update={'payload': payload})})
     built = finished(direction, context, partner, failure, preset, request, user, db, notes)
+    if last and last['checks'] is not None:
+        built['result']['template'] = template_work.with_checks(built, last)
     for row in built['result']['mappings']:
         before = rows.get(row['target_field']) or {}
         if row['target_field'] in reasons and row['target_field'] in ruled:

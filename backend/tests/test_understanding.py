@@ -57,7 +57,7 @@ def test_a_value_for_when_there_is_none(says, value):
 
 @pytest.mark.parametrize('says,codes', [
     ('00 - Success, 01 - Failed, 02 - Pending', {'00': 'Success', '01': 'Failed', '02': 'Pending'}), ('1 = cash; 2 = mobile money', {'1': 'cash', '2': 'mobile money'}), ('PENDING, SUCCESSFUL or FAILED', {'PENDING': '', 'SUCCESSFUL': '', 'FAILED': ''}),
-    ('Length 10', {}), ('Number of the meter', {})])
+    ('Length 10', {}), ('Number of the meter', {}), ('HH:MM or HH:MM:SS', {})])
 def test_a_list_of_values(says, codes):
     assert field_sense.codes(says) == codes
 
@@ -84,7 +84,7 @@ def test_how_long_a_value_is(says, limits):
     assert document_formats.limits(says) == limits
 
 
-@pytest.mark.parametrize('says,name,cents', [('Amount in cents', '', True), ('Cents.', '', True), ('x100 integer', '', True), ('', 'amount_cents', True), ('Lower denomination, e.g. 1000 for NGN 10.00', '', True),
+@pytest.mark.parametrize('says,name,cents', [('Amount in cents', '', True), ('Cents.', '', True), ('x100 integer', '', True), ('', 'amount_cents', True), ('Lower denomination, e.g. 1000 for NGN 10.00', '', True), ("The value in the currency's minor unit", '', True), ('COP cents, positive', '', True),
                                              ('Amount in shillings', '', False), ('Per cent', '', False), ('Amount paid', 'amount', False)])
 def test_amounts_in_cents(says, name, cents):
     assert document_formats.in_cents(says, name) is cents
@@ -99,6 +99,11 @@ def test_a_conversion_writes_what_it_says(conversion, value, like, writes):
     assert conversions.label(conversion)
     made = run('<#assign body=JsonUtils.getJsonAsMap(input)><#assign x=body.x>${' + conversions.write(conversion, 'x') + '}', json.dumps({'x': value}))
     assert made.output == writes
+
+
+@pytest.mark.parametrize('example,form', [('254733000111', ('', '254')), ('+254733000111', ('+', '254')), ('0733000111', ('0', '254')), ('255682XXXXXX', ('', '255')), ('254712***678', ('', '254'))])
+def test_how_an_example_writes_a_phone_number(example, form):
+    assert field_sense.phone_form('Phone of the customer', example, 'KE') == form
 
 
 # ---------------------------------------------------------------- what an API does
@@ -199,3 +204,84 @@ def test_the_id_of_something_else_is_asked(made):
     _, rows = made(BASICS, side='response', answer=answer)
     row = rows['partnerReference']
     assert row.get('source_field') != 'profileId' or row['check']
+
+
+def test_what_is_never_ours_is_asked_or_left_out(made):
+    sent = made([*BASICS, ('discount_amount', 'Number', 0, '', 0), ('delivery_time', 'String', 0, 'HH:MM or HH:MM:SS', '14:30'), ('paymentMethod', 'String', 1, 'Payment method used', 'CASH'),
+                 ('Channel', 'String', 1, 'mtn-gh, vodafone-gh, or tigo-gh', 'mtn-gh'), ('debitReference', 'String', 0, 'Internal reference of the debit. This is null until the payout is processed', ''),
+                 ('alias', 'String', 0, 'Your handle for the destination. Supply this or `destination_id`', 'supplier-a'), ('destination_id', 'String', 0, '', '7731'), ('service_ids.0', 'Number', 1, '', 3)])
+    source = {name: str(row.get('source_field') or '') for name, (_, row) in sent.items()}
+    assert source['amount'] == 'payer.txnAmount.total' != source['discount_amount']
+    assert 'txn.ts' not in source['delivery_time']
+    assert sent['paymentMethod'][1]['check'] and sent['Channel'][1]['check'] and 'meta.channel' not in source['Channel']
+    assert source['debitReference'] == '=' and not sent['debitReference'][0]
+    assert sent['destination_id'][1]['check'] and sent['service_ids.0'][1]['check']
+
+
+@pytest.mark.parametrize('good,bad,works,fails', [
+    # A schema shows everything at once, with false everywhere: the code of its error says nothing about a success.
+    ({'success': False, 'data': {'id': '', 'status': ''}, 'error': {'code': 'VALIDATION_ERROR', 'message': 'Invalid input'}}, None, {'success': True, 'data': {'id': 'P1', 'status': 'x'}}, {'success': False, 'error': {'code': 'VALIDATION_ERROR', 'message': 'No such bill'}}),
+    ({'profileSaved': True}, None, {'profileSaved': True}, {'profileSaved': False}),
+    ({'reference': 'R1', 'moreResults': False, 'status': 'OK'}, {'status': 'ERROR', 'message': 'No'}, {'reference': 'R2', 'moreResults': False, 'status': 'OK'}, {'status': 'ERROR', 'message': 'No'})])
+def test_what_says_that_it_worked(client, good, bad, works, fails):  # noqa: F811
+    side = lambda payload: payload and {'format': 'JSON', 'payload': payload, 'built': True}  # noqa: E731
+    built = client.post(API + 'onboard', json={'preset': 'ProcessTxn', 'response': side(good), 'errorResponse': side(bad)}).json()['data']['response']
+    assert [written(built['result']['template'], reply, 'RESPONSE', 'JSON')['status'] for reply in (works, fails)] == ['SUCCESS', 'FAILED']
+
+
+def test_a_payment_that_is_still_going_on_is_a_question(made):
+    answer = [('id', 'String', 1, 'Id of the payout', 'P1'), ('status', 'String', 1, 'REQUESTED, SUBMITTED, COMPLETED or FAILED', 'COMPLETED')]
+    _, rows = made(BASICS, side='response', answer=answer)
+    assert rows['status']['check'] and rows['status']['reason'].endswith('REQUESTED and SUBMITTED mean that it is still going on. Here they count as FAILED')
+    _, rows = made(BASICS, side='response', answer=[answer[0], ('status', 'String', 1, 'COMPLETED or FAILED', 'COMPLETED')])
+    assert not rows['status'].get('check')
+
+
+HEADERS = """# Kodi API
+
+## Pay rent
+
+**POST** `https://api.kodi.example/rent/pay`
+
+Pays the rent of a tenant.
+
+### Request Headers
+```json
+{"Authorization": "Bearer <token>", "Content-Type": "application/json"}
+```
+
+### Request Body
+| Field | Type | Required | Description |
+|---|---|---|---|
+| houseNo | string | Yes | Number of the house |
+| amount | number | Yes | Amount paid |
+
+### Success Response
+```json
+{"success": true, "message": "Paid", "receipt": "K-1"}
+```
+"""
+PROGRAM = """# Kodi client
+
+## Pay rent
+
+Pays the rent of a tenant. `POST https://api.kodi.example/rent/pay`
+
+```ts
+const kodi = new Kodi({ username: process.env.KODI_USER!, password: process.env.KODI_PASSWORD!, environment: "sandbox" });
+
+const result = await kodi.pay({
+  houseNo: "H-12",
+  amount: 1500,
+  phone: "0733000111",
+});
+```
+"""
+
+
+@pytest.mark.parametrize('text,fields', [(HEADERS, {'houseNo', 'amount'}), (PROGRAM, {'houseNo', 'amount', 'phone'})])
+def test_headers_and_settings_are_no_message(client, text, fields):  # noqa: F811
+    api = client.post(API + 'documents', json={'filename': 'kodi.md', 'content': base64.b64encode(text.encode()).decode()}).json()['data']['operations'][0]
+    assert set(api['request']['payload']) == fields
+    if text is HEADERS:
+        assert [one['name'] for one in api['headers']] == ['Authorization', 'Content-Type'] and set(api['response']['payload']) == {'success', 'message', 'receipt'}

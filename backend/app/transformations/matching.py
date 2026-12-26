@@ -350,6 +350,8 @@ def speaks_of_outcome(path):
     if tuple(path) == ('39',):
         return True  # The response code of an ISO 8583 message.
     found = set(words(leaf(path)))
+    if found & {'more', 'next', 'previous', 'size', 'count', 'total', 'page', 'set', 'per', 'limit'}:
+        return False  # moreResults and resultSetSize are about a list.
     return bool(found & {'status', 'success', 'result'}) or 'code' in found and (len(found) == 1 or bool(found & {'response', 'return', 'error', 'result'}))
 
 

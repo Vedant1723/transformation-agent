@@ -76,8 +76,10 @@ def _could_be(part, example):
 def _agreed(name, sense, example, copied, side, by):
     """The Sense of a field whose name and whose description do not agree. A sentence that stands twice was copied, and belongs to the field with the name for it."""
     alone = field_sense.of(path_of(name), {}, example, side, by)
-    if sense.part == 'date' and set(words(path_of(name)[-1])) & {'expiry', 'expire', 'expires', 'expiration', 'due', 'valid', 'until', 'validity', 'birth', 'start', 'end', 'from', 'to'}:
-        return replace(sense, part='other date')  # “Unix timestamp” says how the expiry is written.
+    named = set(words(path_of(name)[-1]))
+    if sense.part == 'date' and (named & {'expiry', 'expire', 'expires', 'expiration', 'due', 'valid', 'until', 'validity', 'birth', 'start', 'end', 'from', 'to'}
+                                 or named & (roles.LATER | {'pickup', 'appointment', 'visit', 'checkin', 'checkout', 'schedule', 'scheduled', 'completion', 'estimated', 'maturity'}) - {'created', 'order', 'original', 'invoice', 'bill'} and not re.search(r'[a-z]{5}', sense.text)):
+        return replace(sense, part='other date')  # “Unix timestamp” and “HH:MM” say how it is written. The name says of what.
     if same(alone.part, sense.part) or {alone.part, sense.part} == {'customer name', 'first name'} or {alone.part, sense.part} == {'customer name', 'last name'}:
         return sense
     plain = alone.part in _PLAINLY and alone.chance >= .85
@@ -139,7 +141,7 @@ def contradicts(sense, source, mine):
 
 # ------------------------------------------------------------------ which of the values is ours
 
-_PAID_WITH = ({'airtel'}, {'wallet', 'mobilemoney', 'mobilewallet', 'emoney', 'ewallet', 'momo', 'mm'}, {'phone', 'mno', 'telco', 'operator', 'ussd', 'gsm'}, {'electronic', 'digital', 'virtual'})
+_PAID_WITH = ({'airtel'}, {'mobilemoney', 'mobilewallet', 'momo', 'mm', 'wallet', 'emoney', 'ewallet'}, {'phone', 'mno', 'telco', 'operator', 'ussd', 'gsm'}, {'electronic', 'digital', 'virtual'})
 _PAYS = set('payment pay paying collection collect c2b deposit credit purchase sale bill topup vend cashin repayment premium contribution buy settle receive merchant'.split())
 _ASKS = set('lookup validation validate inquiry enquiry query verify verification check info balance search'.split())
 _OPENS = set('create open opening register registration new enrol enrolment onboard onboarding'.split())
@@ -205,8 +207,12 @@ def _means_of_payment(codes):
     others = [value for value, has in each.items() if has & _CASH and not has & (_PAID_WITH[0] | _PAID_WITH[1])]
     for wanted in _PAID_WITH[:3]:
         ours = [value for value, has in each.items() if has & wanted and value not in others]
+        if len(ours) > 1:
+            ours = [value for value in ours if each[value] & {'momo', 'mobilemoney', 'mobilewallet', 'mm'}]  # Beside mobile money, the wallet is the one of the partner.
+            if len(ours) != 1:
+                return ''
         if ours:
-            return ours[0] if len(ours) == 1 and others else ''
+            return ours[0] if others else ''
     return ''
 
 
@@ -220,14 +226,17 @@ _RIVALS = {'mtn', 'safaricom', 'vodacom', 'orange', 'moov', 'tigo', 'vodafone', 
 
 
 # Whose account it is: one of these around it, or such words in the description, and it is no account of a customer.
-_OURSELVES = {'merchant', 'master', 'aggregator', 'partner', 'vendor', 'agent', 'source', 'originator', 'initiator', 'institution', 'acquirer', 'organisation', 'organization', 'company', 'corporate', 'shop', 'store', 'operator', 'debit', 'from', 'float'}
+_OURSELVES = {'funding', 'merchant', 'master', 'aggregator', 'partner', 'vendor', 'agent', 'source', 'originator', 'initiator', 'institution', 'acquirer', 'organisation', 'organization', 'company', 'corporate', 'shop', 'store', 'operator', 'debit', 'from', 'float'}
 _OF_OURS = {'partner', 'vendor', 'aggregator', 'merchant', 'operator', 'mno', 'telco', 'agent', 'originator', 'initiator', 'institution', 'caller', 'partenaire', 'parceiro'}
 _OWN_ACCOUNT = re.compile(r"(?i)\bsource (?:bank |wallet )?account\b|\b(?:send|sent|pay|paid|transfer\w*|taken|drawn) (?:the )?(?:funds?|money|amount)? ?from\b|\bfrom which\b.{0,30}\b(?:funds?|money|amount|payment)\b|\b(?:your|our) (?:own )?(?:\w+ )?account\b|\b(?:float|settlement|nostro|pool|trust|operating|collection|disbursement|merchant'?s?|partner'?s?|vendor'?s?|agent'?s?|aggregator'?s?) (?:float |bank |own )?(?:account|wallet|till)\b|\bcompte (?:source|[àa] d[ée]biter|du marchand|du partenaire)\b|\bconta (?:de origem|do parceiro|do comerciante)\b")
+OTHER_WAY = 'Its example, {}, is another way to pay than ours'
 OWN_ACCOUNT = 'This looks like an account of ours at the partner, and not like the one of the customer. Enter it: it is the same for every payment'
 # What a customer types in, or what is his: any value can be in it, so it never fits a closed list of values.
 _FREE = {'phone', 'receiver phone', 'account', 'amount', 'amount due', 'total with fee', 'reference', 'customer name', 'first name', 'last name', 'note', 'date', 'email', 'biller'}
 
 
+# “This is null until the payout is processed”: nobody sends it.
+_FILLED_LATER = re.compile(r'(?i)\b(?:null|empty|blank|absent|unset|not (?:set|present|available))\s+(?:until|before)\b|\bread[- ]only\b|\b(?:set|filled|populated)\s+by\s+(?:the\s+)?(?:server|system|platform)\b|\bonly\s+(?:present\s+|returned\s+)?in\s+(?:the\s+)?(?:responses?|answers?)\b')
 # “Required if payment_method is virtual_card”: it belongs to another way of paying than ours.
 _ONLY_IF = re.compile(r'(?i)^\W*(?:required|mandatory|needed|necessary|only|conditional|used)\b[^.]{0,20}\b(?:if|when|for|with)\b')
 _ACCOUNT_WORDS = re.compile(r'(?i)\b(?:account|customer|subscriber|meter|number of|identifier of|client|member|policy|student|loan|bill|contract)\b')
@@ -259,6 +268,22 @@ def _of_another(rows, senses, values, part_of, keep=()):
     for some in same_number.values():
         first = min(some, key=lambda one: one[0])
         found.update({name: first[1] for _, name, shown in some if shown != first[2] and name not in keep and not rows[name].get('check')})
+    return found
+
+
+# “Supply this or `beneficiary_id`”
+_EITHER = re.compile(r'(?i)\b(?:this|it)\s+or\s+(?:the\s+)?[`"“\'‘]?([a-z_][\w.]{3,})|\binstead\s+of\s+(?:the\s+)?[`"“\'‘]?([a-z_][\w.]{3,})')
+
+
+def _instead_of(rows, senses):
+    """{field: the one whose description says that only one of the two is needed}"""
+    leaves_of = {canonical(str(path_of(name)[-1])): name for name in rows}
+    found = {}
+    for name, sense in senses.items():
+        for one in (_EITHER.finditer(sense.text) if sense.told and name in rows else ()):
+            other = leaves_of.get(canonical((one[1] or one[2]).rstrip('.').split('.')[-1]))
+            if other and other != name:
+                found[other] = name
     return found
 
 
@@ -301,7 +326,8 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
     # With one phone number, who pays is who gets it. With two, the other one belongs to somebody else.
     payers = [name for name, sense in senses.items() if sense.part == 'phone' and sense.chance >= READ and name in rows]
     # A number at a mobile network is a phone number, also where it is called an account.
-    listed = lambda sense: len(sense.codes) > 1 and sum(re.sub(r'[^a-z0-9]', '', value.lower()) in _RIVALS or 'airtel' in value.lower() for value in sense.codes) * 2 > len(sense.codes)
+    network = lambda value: 'airtel' in value.lower() or bool({re.sub(r'[^a-z0-9]', '', value.lower()), *re.findall(r'[a-z0-9]+', value.lower())} & _RIVALS)
+    listed = lambda sense: len(sense.codes) > 1 and sum(map(network, sense.codes)) * 2 > len(sense.codes)
     networks = [name for name, sense in senses.items() if name in rows and (listed(sense) or sense.part == 'operator' and sense.chance >= .5 and not re.search(r'(?i)\bbank', sense.text))]
     accounts = [name for name, sense in senses.items() if name in rows and name not in networks and sense.part == 'account' and sense.chance >= .45]
     of_wallet = accounts[0] if len(accounts) == 1 and networks and not any(sense.part in ('phone', 'receiver phone') and sense.chance >= .5 for name, sense in senses.items() if name in rows) else ''
@@ -337,6 +363,12 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
                 row.pop(key, None)
             settled.add(name)
             continue
+        if not ours_in and listed(sense) and (part_of.get(source) in ('channel', 'biller', 'kind of transaction') or sense.part in ('operator', 'channel', 'payment method')):
+            row.update(source_field='', reason=f'{sense.quote() if sense.told else "It lists networks"}. None of these is Airtel', confidence=0, check=True)
+            for key in ('suggestions', 'fixed'):
+                row.pop(key, None)
+            settled.add(name)
+            continue
         if name == of_wallet and mine.get('phone') and not re.search(r'(?i)\bbank\b', sense.text):
             form = field_sense.phone_form(sense.text, example, country) if example != '' else None
             turned = field_sense.phone_conversion(form, flat.get(mine['phone'][0]), country) if form else ''
@@ -346,6 +378,12 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
             settled.add(name)
             if turned:
                 formats[name] = turned
+            continue
+        if sense.told and _FILLED_LATER.search(sense.text) and not sense.fixed:
+            row.update(source_field='=', reason=f'{sense.quote()}. So the partner fills it', confidence=.9, check=False)
+            for key in ('suggestions', 'fixed'):
+                row.pop(key, None)
+            settled.add(name)
             continue
         if part_of.get(source) == 'reference' and not _could_be('reference', example):
             row.update(source_field=f'={example}', confidence=.8, check=True, reason=f"{sense.quote() + '. ' if sense.told else ''}Its example, {example}, is no number of a payment")
@@ -360,6 +398,13 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
                 row.update(source_field='=' + styled('airtel' + (money[1] + 'money' if money else ''), example), reason=f'{example} is another operator. Ours is Airtel', confidence=.95, check=False)
                 for key in ('suggestions', 'fixed'):
                     row.pop(key, None)
+                settled.add(name)
+            elif part_of.get(source) == 'reference' and sense.part == 'session' and sense.chance >= .6:
+                row.update(check=True, confidence=.8, reason='A session is not the payment. It can be one that an earlier call opened')
+                settled.add(name)
+            elif sense.part == 'payment method' and sense.chance >= .6 and _words_of(example) & _CASH and not _words_of(example) & (_PAID_WITH[0] | _PAID_WITH[1]):
+                row.update(source_field=f'={example}', check=True, confidence=.8, reason=OTHER_WAY.format(example))
+                row.pop('fixed', None)
                 settled.add(name)
             elif source and part_of.get(source) in ('country', 'currency') and example != '':
                 form = field_sense.country_form('', example, leaf) if part_of[source] == 'country' else field_sense.currency_form('', example)
@@ -457,6 +502,11 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
             continue
         fits = filled and same(part_of.get(source, ''), part)
         wrong = filled and contradicts(sense, source, part_of)
+        held = part_of.get(source) if filled else None
+        if held and sense.told and not fits and not wrong and not row.get('check') and dict(sense.ranked).get(held, 0) < .3 and canonical(leaf) != canonical(source.split('.')[-1]):
+            row.update(check=True, confidence=.8, reason=f'{sense.quote()}. Is that what {source} holds?')
+            settled.add(name)
+            continue
 
         if part == 'receiver phone' and any(other != name and values.get(other) != values.get(name) for other in payers):
             ask()  # Of somebody else: the payer has his own field.
@@ -666,6 +716,8 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
                 give(f'={example}', True, f'{sense.quote()}. Which of these is ours, the document does not say')
             elif sense.default:
                 give('=' + sense.default)
+            elif part == 'payment method' and example != '' and _words_of(example) & _CASH and not _words_of(example) & (_PAID_WITH[0] | _PAID_WITH[1]):
+                give(f'={example}', True, f'{sense.quote()}. {OTHER_WAY.format(example)}')
             elif part == 'language' and not example:
                 give('=' + ('fr' if country in places.FRENCH else 'pt' if country in places.PORTUGUESE else 'en'), True)
             elif filled:
@@ -684,6 +736,10 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
                 row.update(reason=sense.quote(), check=False)
         elif part in NOT_OURS and (wrong or not source or source.startswith('@now')):
             ask()
+    for name, other in _instead_of(rows, senses).items():
+        if name not in keep and not rows[name].get('check') and (rows[name].get('source_field') or '=')[0] != '=':
+            rows[name].update(check=True, confidence=.8, reason=f'{senses[other].quote()}. So only one of the two is sent')
+            settled.add(name)
     for name, other in _of_another(rows, senses, values, part_of, keep).items():
         told = f'{senses[name].quote()}. ' if name in senses and senses[name].told else ''
         rows[name].update(check=True, confidence=.8, reason=told + ANOTHER_NUMBER.format(values[name], other))
@@ -704,7 +760,8 @@ def constants(rows, senses, values, ruled=()):
         if not row.get('fixed') or row.get('check') or name in ruled or value in ('', None) or isinstance(value, (bool, dict, list)):
             continue
         sense = senses.get(name)
-        if _ONE_THING.search(str(value)) and not (sense and str(value) in sense.codes):
+        around = next((str(part) for part in reversed(path_of(name)) if not isinstance(part, int)), '')
+        if (_ONE_THING.search(str(value)) or _in_list(name) and set(words(around)) & {'id', 'ids', 'code', 'codes', 'sku', 'skus'}) and not (sense and str(value) in sense.codes):
             row.update(check=True, reason=OF_ONE.format(str(value)[:40]))
         elif sense and len(sense.codes) > 1 and str(value) in sense.codes and sense.part not in ('switch', 'language', 'version', 'kind of account') and not re.search(r'(?i)\bdefault', sense.text):
             row.update(check=True, reason=f'{sense.quote()}. {WHICH}' if sense.told else WHICH)
@@ -790,10 +847,10 @@ def _own_reference(senses, fresh, good, preset):
             continue
         each, named = dict(sense.ranked), set(words(path_of(name)[-1]))
         # “Your reference” is ours, sent back. A transaction ID that we did not send is the partner's.
-        if sense.told and sense.part == 'reference' and _SENT_BACK.search(sense.text) and not _THEIRS.search(sense.text):
+        if sense.told and sense.part == 'reference' and each.get('partner reference', 0) < .3 and _SENT_BACK.search(sense.text) and not _THEIRS.search(sense.text):
             continue
         much = each.get('partner reference', 0) + .8 * each.get('reference', 0)
-        if named & {'external', 'client', 'merchant', 'partner', 'vendor', 'order', 'customer', 'bill', 'invoice'} and not (sense.told and sense.part == 'partner reference'):
+        if (named & {'external', 'client', 'merchant', 'partner', 'vendor', 'order', 'customer', 'bill', 'invoice'} or named <= {'request', 'id', 'trace', 'correlation', 'x', 'number'} and named & {'request', 'trace', 'correlation'} or named & {'auth', 'authentication', 'verification', 'otp', 'redirect'} and not re.search(r'(?i)approv', sense.text)) and not (sense.told and sense.part == 'partner reference' and sense.chance >= READ):
             much *= .5  # Ours, or the one of the bill, sent back.
         elif sense.told and _THEIRS.search(sense.text):
             much = max(much, .8)
@@ -994,7 +1051,9 @@ def _says_why(senses, good, bad):
         much += .4 if words_in_it > 1 else -.3 if words_in_it == 1 and re.fullmatch(r'[A-Z0-9_.-]+', str(shown)) else 0
         ranked.append((round(much - (.3 if _in_list(name) else 0) - .1 * min(name.count('.'), 3), 2), name))
     ranked.sort(key=lambda one: (-one[0], one[1].count('.'), one[1]))
-    return [name for much, name in ranked if much >= .5 or name == ranked[0][1]][:2]
+    first = [name for much, name in ranked if much >= .5 or name == ranked[0][1]][:2]
+    theirs = next((name for much, name in ranked if name in bad and much >= .3), '')
+    return first if not theirs or set(first) & set(bad) else [theirs, *first]  # A call that is refused has its own form.
 
 
 def explained(rows):
@@ -1011,7 +1070,7 @@ def explained(rows):
 def _message(name, value, row, filled, source, good, bad, senses, status_rule, preset, rules, give, spoken):
     """Our message: the partner's text about what happened. Many partners send one only when it failed, or in another field then."""
     beside = lambda one: {word for other in good if other != one and path_of(other)[:-1] == path_of(one)[:-1] for word in words(path_of(other)[-1])}
-    about_it = [one for one, sense in senses.items() if not sense.told and set(words(path_of(one)[-1])) <= {'description', 'narration', 'detail', 'note', 'remark'} and beside(one) & {'amount', 'currency', 'price'}]
+    about_it = [one for one, sense in senses.items() if not sense.told and set(words(path_of(one)[-1])) <= {'description', 'narration', 'detail', 'details', 'note', 'notes', 'remark', 'remarks', 'comment', 'comments'} and beside(one) & {'amount', 'currency', 'price'}]
     text = _best({one: sense for one, sense in senses.items() if one not in about_it}, 'result text', good, .5)
     # “Reason when it is N” stands in a good answer as well, only empty.
     reasons = _says_why(senses, good, bad)

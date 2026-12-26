@@ -204,11 +204,15 @@ def same_address(one, other):
 
 # ---------------------------------------------------------------- a sample's side
 
+# const result = await client.charge({
+_CODE_LINE = re.compile(r'\s*(?:(?:const|let|var|await|return|import|from|def|function|try|catch|if|else|for|while|public|private|final)\b.*[({;=]|[\w.$]+\s*=\s*(?:await|new)\b|[\w.]+\([^)]*\)\s*[;{]\s*$|//|#!)')
+
+
 def role_of(text):
     """(request, response or None, is it a failed one, is this a label) of a line such as "Sample response (400):", or None."""
     said = re.sub(r'\s+', ' ', english(text[:400])).strip().lower()
     said = re.sub(r'^(?:\d+(?:\.\d+)+\.?|\d{1,2}[.)]|[a-z][.)])\s+', '', said).strip(' •*–-')
-    if not said:
+    if not said or _CODE_LINE.match(text):
         return None
     ends = bool(re.search(r'[:=>]\s*-?\s*$|:\s*-+$|:-$', text.strip()))
     count = len(re.findall(r'[a-z]+', said))
@@ -509,6 +513,15 @@ def field_list(lines, announced, address):
 
 MOST_LINES = 6000  # Of one API, or of what stands before the first one. More than that is a log or a dump, and says nothing new.
 SAMPLE = re.compile(r'\{\s*["“”\']|\[\s*\{|<[A-Za-z_][\w:.-]*(?:\s[^<>]*)?>')
+_HEADER_NAME = re.compile(r'(?i)content-type|content-encoding|accept(?:-[a-z]+)?|authorization|host|user-agent|cache-control|cookie|origin|x-[\w-]+|[a-z]+(?:-[a-z]+)*-(?:key|id|token|signature|timestamp|nonce|secret|version|channel|country|currency)|api_?key')
+
+
+def only_headers(payload):
+    """Is this object what is sent around a message, such as {"Authorization": "…", "Content-Type": "application/json"}?"""
+    return isinstance(payload, dict) and bool(payload) and all(_HEADER_NAME.fullmatch(str(name)) and not isinstance(value, (dict, list)) for name, value in payload.items()) \
+        and any(str(name).lower() in ('content-type', 'authorization', 'accept') for name in payload)
+
+
 CARD = {'name', 'about', 'url', 'method', 'headers', 'request', 'response', 'error'}
 TITLE = re.compile(r"(?:(?:step|etape|étape|passo)\s*\d+\s*[:.)–-]\s*|\d{1,2}(?:\.\d{1,2}){0,4}[.)]?\s+|\(?[a-zA-Z][.)]\s+|[•*-]\s+)?[A-ZÀ-Þa-z\"'(][\w /&()'’,+.–-]{2,80}\s*(?::-?|-|=>)?", re.I)
 NUMBERED = re.compile(r"\s*(?:\d+(?:\.\d+)*[.)]?|(?:step|etape|étape|passo)\s*\d+\s*[:.)–-])\s+[A-ZÀ-Þ][\w /&()'’–-]{2,70}\s*(?::-?|-)?\s*", re.I)
@@ -670,6 +683,15 @@ class Sections:
         return False
 
     def sample(self, fmt, payload, repairs, page):
+        if fmt == 'JSON' and isinstance(payload, dict) and sum(isinstance(value, str) and bool(re.match(r'process\.env\b|import\.meta\.env\b|os\.(?:environ|getenv)\b|env\(', value)) for value in payload.values()) > 1:
+            return 'headers', {'format': fmt, 'payload': payload, 'page': page}  # The settings of a program that calls it.
+        if fmt == 'JSON' and only_headers(payload):
+            # "Request headers" shown as JSON: they say how to call it, and are no message.
+            self.open(page)
+            for name, value in payload.items():
+                self.header(str(name), str(value))
+            self.in_headers = False
+            return 'headers', {'format': fmt, 'payload': payload, 'page': page}
         item = self.open(page)
         answer = looks_like_response(payload, fmt)
         certain = bool(self.role) and self.label and not self.used

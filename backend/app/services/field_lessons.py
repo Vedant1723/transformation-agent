@@ -47,7 +47,7 @@ def _reads(source):
 
 @traced('app.services.field_lessons.filled_before', level=10)
 def filled_before(direction, ours, fmt, partner, user, db):
-    """How this person filled this very message when its template was saved or approved: {'mappings', 'conditions', 'formats', 'lacking'}, or None.
+    """How this person filled this very message when its template was saved or approved: {'mappings', 'conditions', 'formats', 'lacking', 'checks', 'known'}, or None.
 
     The partner's message has the same fields and it goes through the same request or response of ours. lacking: {input field that it reads and that the sample does not have yet: an example}."""
     sent = direction == 'REQUEST'
@@ -103,7 +103,8 @@ def filled_before(direction, ours, fmt, partner, user, db):
     if not mappings and not conditions:
         return None
     kept = value.get('formats') or {}
-    return {'mappings': mappings, 'conditions': conditions, 'formats': {name: kept.get(name) or conversions.AS_IS for name, source in mappings.items() if source[0] not in '=@'}, 'lacking': lacking}
+    return {'mappings': mappings, 'conditions': conditions, 'formats': {name: kept.get(name) or conversions.AS_IS for name, source in mappings.items() if source[0] not in '=@'}, 'lacking': lacking,
+            'checks': value.get('checks'), 'known': meta.get('source_paths') or []}
 
 
 

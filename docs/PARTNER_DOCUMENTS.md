@@ -43,6 +43,8 @@ Ours are JSON. Those of the partner are JSON, XML or ISO 8583, and the page show
 | A sample | From the sample. ISO 8583 is read as `3=000000`, `DE3: 000000`, `[003] 000000`, `<isomsg>`, JSON with a key for each field, and as it is sent (type, bitmap, values). JSON with numbered fields that goes to an HTTP address stays JSON. |
 | Only field tables | From what is said about this API (`Content-Type`, "the request is XML", `.asmx`, `?wsdl`), then from its other side, the other samples and the introduction. The sample is built in that type. When nothing says it, it is JSON, and a warning says so. |
 
+Headers that are shown as JSON (`{"Authorization": "…", "Content-Type": "application/json"}`) and the settings of a program (`process.env.…`) are no message.
+
 `....`, `…`, `. . .`, `etc` and `{....}` stand for what is not shown. In a list or between fields they are left out. As a value, a digital signature for
 example, the field stays and is empty. What a sample leaves out like this is added from the field table of that side, and listed in `warnings`.
 XML tags that are not closed are closed where it is clear how.
@@ -142,7 +144,8 @@ that the field accepts, how long it is, and how a phone number, a country, a cur
 
 - **The description counts more than the name.** `accountId: phone number of the player` is a phone number. Where the two do not agree, the field is marked `check`.
 - **What cannot be the same for everybody is asked.** An account of ours at the partner, the phone number of somebody else than the payer, the second of two different
-  account numbers, the ID of a thing that is no part of a payment, a password, and a sample value that belongs to one customer, such as a UUID: `check` is true, and `reason` says why.
+  account numbers, the ID of a thing that is no part of a payment, a password, a list of networks without Airtel, another way to pay than ours, and a sample value that belongs to one
+  customer, such as a UUID: `check` is true, and `reason` says why.
 - **A value from a list:** `01 = Cash, 02 = Mobile money` gives `02`. When no value is clearly ours, it is asked.
 - **In an answer** it finds the field that says how the call went and which of its values are good ones, the text of the partner (also when the call failed), the partner's own
   reference beside ours that comes back, and the state of a payment or an account, translated into our words.
@@ -165,7 +168,8 @@ document was read wrongly, write a contract like it there first. That shows whet
 not sure, the words of that description become a lesson. From the next document on they are read right, also in other sentences. A person's own lessons come first, then what
 most people taught. The names of fields in the live templates teach it as well.
 
-The same message is filled as this person saved it the last time, and `reason` says so. Only the words of descriptions are kept, without names, numbers, examples or values:
+The same message is filled as this person saved it the last time, and `reason` says so. Checks that were taken out stay out, and those that were added are there again.
+Only the words of descriptions are kept, without names, numbers, examples or values:
 rows of the types `DOCUMENT_FIELDS` and `FIELD_LESSON` in `knowledge_items`, without a migration. Deleting them makes it forget the lessons and nothing else.
 
 ### Fields that we do not send yet
@@ -198,7 +202,10 @@ that the document has decides:
 4. a field that only a good answer has, such as the receipt, the token or the name of the customer;
 5. a field that only the failed answer has, such as `error` or `faultcode`. It is added to the good sample, empty, so that the template knows it.
 
-- **PENDING is never a success.** Our status has only two values, so a person should say what it means when the document has a word for "still going on".
+- **PENDING is never a success.** Our status has only two values. When the document has a word for "still going on", such as REQUESTED or SUBMITTED, the status of a payment is marked
+  `check`, and `reason` names those words and what they count as now.
+- **`error.code` is what an error is called,** and no sign of a success, also in the sample of a schema, which shows a good and a failed answer in one. `success`, `verified` or
+  `profileSaved` say it themselves.
 - **The state of a bill or an account,** such as UNPAID, says nothing about the call: it is passed on, and the answer counts as a good one.
 - **0 and false of a sample that was built from a field table or a schema** are nobody's values (`built` on the sample, `example` on a field). With a code that the document
   never explains, our status stays a question instead of a guess.

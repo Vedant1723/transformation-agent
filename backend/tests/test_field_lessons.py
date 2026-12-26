@@ -185,3 +185,25 @@ def test_live_templates_teach_the_names(desk, monkeypatch):
     before, after = field_reader.reader().read(('traderSign',), 'Sign of the trader'), field_lessons.reader_for(desk.user, desk.session).read(('traderSign',), 'Sign of the trader')
     chance = lambda ranked: dict(ranked)['account']
     assert chance(after) > chance(before) and after[0][0] == 'account', (before[:2], after[:2])
+
+
+def test_checks_that_were_taken_out_or_added_stay_that_way(desk):
+    def checks(part):
+        return {one['message'] for one in desk.post('workbench/open', part)['checks']}
+    row, sample = '| desk | String | Yes | Desk that serves the caller |', '"desk": "MAIN"'
+    extra = ['gate', 'zone', 'clerk', 'shift', 'lane']
+    text = MARKET.replace(row, row + ''.join(f'\n| {name} | String | No | The {name} of the market |' for name in extra)).replace(sample, sample + ''.join(f', "{name}": "{name[0].upper()}1"' for name in extra))
+    part = desk.part(desk.build(text))
+    before = checks(part)
+    assert len(before) > 1, before
+    part = desk.change(part, {'drop_check': 0}, {'check': {'field': 'payer.txnAmount.total', 'type': 'min', 'value': 10, 'message': 'Pay at least 10'}})
+    saved = checks(part)
+    assert 'Pay at least 10' in saved and len(before - saved) == 1
+    desk.approve(part)
+    assert checks(desk.part(desk.build(text))) == saved
+    # Somebody else gets what the document says.
+    assert checks(desk.part(desk.be('second').build(text))) == before
+    # A field that is new in the document brings its own check.
+    more = text.replace(row, row + '\n| levy | Number | Yes | Levy of the city |').replace(sample, sample + ', "levy": 5')
+    again = checks(desk.part(desk.be('first').build(more)))
+    assert saved <= again and not (before - saved) & again and any('levy' in one for one in again)

@@ -102,7 +102,8 @@ def _called(parts):
 def _is_payment(name, senses):
     """Is each item of this list a payment? A partner that takes several at once gets ours as the only one. Its lines of an order are another thing."""
     parts = {sense.part for field, sense in senses.items() if sense.chance >= .6 and field.startswith(f'{name}.0.') and not re.search(r'\.\d+\.', field[len(name) + 3:])}
-    return 'amount' in parts and bool(parts & {'account', 'reference', 'phone', 'receiver phone'}) and 'count' not in parts and not (
+    who = parts & {'account', 'reference', 'phone', 'receiver phone'} or any(sense.part == 'customer name' and sense.told and sense.chance >= .6 for field, sense in senses.items() if field.startswith(f'{name}.0.'))
+    return 'amount' in parts and bool(who) and 'count' not in parts and not (
         {sense.part for field, sense in senses.items() if sense.chance >= .6 and '.0.' not in field} >= {'amount', 'account'})
 
 

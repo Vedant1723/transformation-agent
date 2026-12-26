@@ -120,7 +120,7 @@ def test_the_state_of_a_payment(client):  # noqa: F811
 def test_what_a_list_of_values_settles(client):  # noqa: F811
     """With PENDING in the list a person decides what that means for our status. Nobody has to ask the partner, though."""
     rule, row, data = status(client, 'Pay Bill', code='state', about='Values: PENDING, PAID, FAILED', more='note', told='Remark')
-    assert row['check'] and row['reason'] == 'The document says what “state” can be: PENDING, PAID, FAILED' and data['open'] == []
+    assert row['check'] and row['reason'] == 'The document says what “state” can be: PENDING, PAID, FAILED. PENDING means that it is still going on. Here it counts as FAILED' and data['open'] == []
     rule, row, data = status(client, 'Pay Bill', code='state', about='PAID or FAILED', more='note', told='Remark')
     assert rule == 'SUCCESS when state is PAID, otherwise FAILED' and not row['check'] and data['open'] == []
 

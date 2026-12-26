@@ -49,11 +49,16 @@ def _known_code(value):
     return bool(re.search(r'\d|_', value)) or value.isupper() and value not in ('A', 'I', 'ISO', 'API', 'URL', 'ID', 'JSON', 'XML', 'SMS', 'PIN', 'HTTP', 'UTC', 'GMT', 'E', 'O')
 
 
+_PATTERN_ONLY = re.compile(r"(?:[YyMmDdHhSsAaTtZz]{1,4}|or|and|/|[\s:.,\-T'])+")
+
+
 def codes(text, enum=()):
     """{value: what it means} for the values that a description lists, in its order; the meaning is '' where it only names them.
 
     enum: the values that a table or a schema allows."""
     text = str(text or '')
+    if _PATTERN_ONLY.fullmatch(text):
+        return {}  # “HH:MM or HH:MM:SS”
     found = {}
     for pattern in (_PAIR, _BESIDE):
         pairs = {m['value']: _clean(m['said']) for m in pattern.finditer(text) if m['said'].strip() and _known_code(m['value']) or m['value'] in ('Y', 'N', 'O', 'S', 'A', 'E', 'I')}
@@ -186,7 +191,8 @@ def phone_form(text, value='', country=''):
     dial = places.COUNTRIES[country][2] if country in places.COUNTRIES else ''
     said = str(text or '')
     for found in [value] if value not in ('', None) else re.findall(r'(?<![\w.])(?:\+|00)?\d{9,14}(?![\w])', said):
-        style = phone_style(found)
+        # 255682XXXXXX and 255682***678: a part of an example is often hidden.
+        style = phone_style(re.sub(r'(?i)[x*#]', '0', found) if isinstance(found, str) and re.fullmatch(r'(?i)\+?\d{3,}[\dx*#]*', found) else found)
         if style and style[0] == 'national' and len(re.sub(r'\D', '', str(found))) > 10:
             return '', dial  # Longer than any number without its country code, which is one that Airtel does not work in.
         if style:
@@ -331,10 +337,13 @@ _PLAIN = {'unique', 'serial', 'valid', 'full', 'registered', 'internal', 'extern
 _ABOUT_US['partner reference'] = _ABOUT_US['reference'] | {'biller', 'provider', 'receipt', 'host', 'ledger', 'book', 'booking', 'ticket', 'permit', 'token', 'record', 'certificate', 'renewal', 'payout', 'document', 'cover', 'journal', 'folio', 'approval', 'authorisation', 'authorization', 'insurer', 'company', 'reservation', 'utility'}
 
 
-def _of_something_else(part, text, known):
+def _of_something_else(part, text, known, leaf=''):
     """Is it the ID or the name of a thing that is no part of a payment, such as “ID of the billing profile”?"""
     if part not in _ABOUT_US:
         return False
+    if not text and part == 'customer name':
+        around = set(words(leaf)) - {'name', 'names', 'full', 'nom', 'nome'}
+        return bool(around) and around <= known and not around & _ABOUT_US[part]  # paramName, groupName
     head, join, whose, *_ = field_reader._phrases(text, known)
     if not set(head) & _ID_WORDS:
         return False
@@ -345,6 +354,12 @@ def _of_something_else(part, text, known):
     while head and (head[-1] in _ID_WORDS | _PLAIN or head[-1].isdigit()):
         head.pop()
     return bool(head) and head[-1] in known and head[-1] not in _ABOUT_US[part] and head[-2:] != ['third', 'party']
+
+
+# Which part of a list is wanted.
+_PAGES = {'skip', 'limit', 'offset', 'page', 'pagesize', 'perpage', 'pageno', 'pagenumber', 'pageindex', 'maxresults', 'firstresult', 'firstposition', 'resultsperpage', 'itemsperpage'}
+# In a document of the partner, your system is ours.
+_FROM_US = re.compile(r'(?i)\b(?:from|in|of|by) your (?:own )?(?:system|application|app|platform|side|database|books?|records?)\b')
 
 
 def of(path, row, value='', side='request', by=None):
@@ -366,8 +381,12 @@ def of(path, row, value='', side='request', by=None):
         ranked = (('result code', .95), *(pair for pair in ranked if pair[0] != 'result code'))  # “Status of the account validation (OK, ERROR)” says how the call went.
     if ranked[0][0] == 'account' and re.search(r'(?i)\bmsisdn\b', text) and not re.search(r'(?i)\b(?:or|and|/)\s+(?:the\s+)?msisdn\b|\bmsisdn\s*(?:or|and|/|,)|\b(?:not|no|without)\b[^.]{0,20}\bmsisdn', text):
         ranked = (('phone', max(ranked[0][1], .9)), *ranked)  # “Account number (msisdn) of the payer”
+    if leaf.lower().replace('_', '') in _PAGES:
+        ranked = (('count', .95), *(pair for pair in ranked if pair[0] != 'count'))
+    if side == 'request' and ranked[0][0] in ('account', 'earlier value', 'something else') and _FROM_US.search(text) and re.search(r'(?i)\bunique|\bnever (?:used|repeated)|\bduplicate', text) and not re.search(r'(?i)\b(?:customer|user|subscriber|member|payer|client|student)s?\b', text):
+        ranked = (('reference', max(ranked[0][1], .9)), *(pair for pair in ranked if pair[0] != 'reference'))  # “The invoice reference from your system. It must be unique”
     if ranked[0][0] in ('phone', 'receiver phone'):
         ranked = (('receiver phone' if receives(path, text) else ranked[0][0], ranked[0][1]), *ranked[1:])
     bare = lambda said: re.sub(r'[\W_]', '', unicodedata.normalize('NFKD', said)).lower()
     return Sense(ranked[0][0], ranked[0][1], text, listed, fixed(text, row) if side == 'request' else '', default(text) if side == 'request' else None, ranked[:3], bool(text) and bare(text) != bare(leaf), closed=len(enum) > 1,
-                 other=_of_something_else(ranked[0][0], text, (by or reader()).known))
+                 other=_of_something_else(ranked[0][0], text, (by or reader()).known, leaf))

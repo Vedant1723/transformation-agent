@@ -1178,6 +1178,14 @@ Id in your application, so that nothing is done twice
 Unique identifier assigned by the {us}
 Unique identifier of what is paid, assigned by the {us}
 Id that the {us} gave to the {payment}
+Order id that uniquely identifies the order
+Order id in your system
+Unique id of the order in your system
+Order number of the {us}
+The invoice reference from your system. It must be unique
+Invoice number in your own system, never used twice
+Reference of the invoice in your system, unique across all {payment}s
+Order reference of the {us}, unique for every {payment}
 names: transactionId txnId txn_id requestId request_id reference referenceNumber ref refNo transactionReference transactionRef txnRef trxId externalId externalRef externalReference partnerReference partnerRef clientReference merchantReference messageId msgId correlationId traceId stan rrn idempotencyKey uuid uniqueId paymentId paymentRef paymentReference bankReference receiptNo receiptNumber operatorReference momoRef PspReceiptNumber PayRefId batchId ourRef yourRef third_party_id thirdPartyId sourceReference referenceTransaction idTransaction numTransaction refPartenaire referenciaTransacao idTransacao transacao conversationId orderRef txn operatorTransactionId TXID txid extRef clientTxnId ClientRef externalKey transferId txn_ref originalReference paymentReferenceId origRef ticket idTransaction operatorTxn REFNO clientReferenceId EndToEndIdentification InstructionIdentification x_idempotency_key TransID TrxId PspReceiptNumber requestReference vendorReference payerTransactionID transactionNumber transid num_transaction
 
 [partner reference]
@@ -1359,6 +1367,10 @@ Echo the value that you received in the {lookup}
 Référence retournée par la vérification
 Identifiant reçu lors de la vérification
 Referência devolvida pela consulta
+Internal reference of {them} for the {payment}, empty until it is processed
+Reference that {them} fills in later
+Id of the session that was opened before
+Session that the login opened
 names: lookupId validationId validationRef enquiryId inquiryRef quoteId quotationId sessionId sessionRef lookupReference validationToken quoteRef previewId billQueryId verificationId requestToken refConsulta
 
 [date]

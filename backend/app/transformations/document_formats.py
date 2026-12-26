@@ -6,10 +6,10 @@ EXAMPLE = re.compile(r'(?i)(?:\be\.?\s?g\b\.?|\bfor example|\bexamples?\b|\bsamp
                      rf'(?:["“\'`‘](?P<quoted>[^"”\'`’]{{1,80}})["”\'`’]|(?P<bare>{_DATE}|[^\s,;)"”]{{2,60}}))')
 PATTERN = re.compile(r"(?<![A-Za-z])(?P<a>[Yy]{4}|[Yy]{2}|[Dd]{2}|[Mm]{2,3})(?P<s>[-/. ]?)(?P<b>[Mm]{2,3}|[Dd]{2})(?P=s)(?P<c>[Yy]{4}|[Yy]{2}|[Dd]{2})"
                      r"(?:(?P<gap> ?'?T'? ?| |)[Hh]{2}(?P<t>:?)[Mm]{2}(?P<sec>(?P=t)[Ss]{2})?(?P<ms>\.[Ss]{3})?)?(?P<zone>'?Z'?|XXX)?(?![A-Za-z])")
-CENTS = re.compile(r'(?i)(?<!not )(?<!never )(?<!than )\b(?:in|as|of|to)\s+(?:the\s+)?(?:cents?|kobo|pesewas?|ngwee|thebe|tambala|lisente|butut|santim|piast(?:er|re)s?|paise|centimes?|centavos?|c[êe]ntimos?|minor\s+(?:currency\s+)?units?|(?:smallest|lowest|lower|minor|smaller)\s+(?:currency\s+)?(?:units?|denominations?)(?:\s+of\s+the\s+currency)?)\b|'
+CENTS = re.compile(r'(?i)(?<!not )(?<!never )(?<!than )\b(?:in|as|of|to)\s+(?:the\s+)?(?:cents?|kobo|pesewas?|ngwee|thebe|tambala|lisente|butut|santim|piast(?:er|re)s?|paise|centimes?|centavos?|c[êe]ntimos?|minor\s+(?:currency\s+)?units?|(?:currency|money)[\'’]?s?\s+(?:minor|smallest|lowest)\s+units?|(?:smallest|lowest|lower|minor|smaller)\s+(?:currency\s+)?(?:units?|denominations?)(?:\s+of\s+the\s+currency)?)\b|'
                    r'\b(?:two|2)\s+implied\s+decimals?\b|\bmultipl\w+\s+by\s+100\b|\ben\s+centimes\b|\bem\s+c[êe]ntimos\b')
 # “Cents.”, “integer cents” and “x100 integer”, which say it without a preposition.
-CENTS_ALONE = re.compile(r'(?i)(?<![\w.])(?:x|×|\*)\s?100\b|^\W*(?:integer\s+|whole\s+)?(?:cents|kobo|pesewas?|minor units?|centimes|centavos|c[êe]ntimos)\b|\b(?:integer|whole|number of)\s+(?:cents|kobo|pesewas|centimes|centavos)\b')
+CENTS_ALONE = re.compile(r'(?i)(?<![\w.])(?:x|×|\*)\s?100\b|^\W*(?:integer\s+|whole\s+)?(?:cents|kobo|pesewas?|minor units?|centimes|centavos|c[êe]ntimos)\b|\b(?:integer|whole|number of)\s+(?:cents|kobo|pesewas|centimes|centavos)\b|\b(?-i:[A-Z]{3})\s+(?:cents|kobo|pesewas|minor units?|centimes|centavos)\b')
 INTERNATIONAL = re.compile(r'(?i)\binternational\s+format\b|\b(?:with|including|incl\.?|starting with|prefixed (?:with|by)|preceded by|avec|com)\s+(?:the\s+|l.|o\s+)?(?:country\s+code|indicatif|c[óo]digo do pa[íi]s)\b|\bE\.?\s?164\b|\bformat\s+international\b')
 
 
