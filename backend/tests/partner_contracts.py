@@ -169,11 +169,19 @@ class Printer:
     FONTS = {'text': 'Helvetica', 'bold': 'Helvetica-Bold', 'code': 'Courier'}
 
     def __init__(self):
-        self.pages, self.at = [], {}
+        self.pages, self.at, self.links = [], {}, []
 
     def new_page(self):
         self.pages.append([])
         self.at = {'left': 772, 'right': 772}
+
+    def box(self, x, y, wide, high):
+        """A cell with lines around it. y is its lower edge."""
+        self.pages[-1].append(b'0.5 w %d %d %d %d re S' % (x, y, wide, high))
+
+    def link(self, x, y, wide, uri):
+        """What was written at this place leads to an address."""
+        self.links.append((len(self.pages) - 1, f'<< /Type /Annot /Subtype /Link /Rect [{x} {y - 3} {x + wide} {y + 10}] /Border [0 0 0] /A << /S /URI /URI ({uri}) >> >>'))
 
     def write(self, x, text, size=10, font='text', side='left'):
         for line in text.split('\n'):
@@ -190,7 +198,8 @@ class Printer:
         things = [b'<< /Type /Catalog /Pages 2 0 R >>', f'<< /Type /Pages /Kids [{pages}] /Count {count} >>'.encode()]
         things += [f'<< /Type /Font /Subtype /Type1 /BaseFont /{name} /Encoding /WinAnsiEncoding >>'.encode() for name in self.FONTS.values()]
         for i, page in enumerate(self.pages):
-            things.append(f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents {7 + 2 * i} 0 R /Resources << /Font << /text 3 0 R /bold 4 0 R /code 5 0 R >> >> >>'.encode())
+            annotations = ' '.join(one for at, one in self.links if at == i)
+            things.append(f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Annots [{annotations}] /Contents {7 + 2 * i} 0 R /Resources << /Font << /text 3 0 R /bold 4 0 R /code 5 0 R >> >> >>'.encode())
             stream = b'\n'.join(page)
             things.append(b'<< /Length %d >>\nstream\n%s\nendstream' % (len(stream), stream))
         out, places = b'%PDF-1.4\n', []

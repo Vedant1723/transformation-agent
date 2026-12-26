@@ -21,7 +21,7 @@ data the a an of for and or to in api rest soap reply content type schema table 
 values codes code response-code status table-1 definition definitions raw page pages figure fig
 is with from mandatory optional required list text curl sent received returned result results answer answers normal ok note notes remark remarks nok ko
 unsuccessful acknowledgement acknowledgment name value valid invalid bad summary overview purpose usage end-point endpoints methods urls address by partner bank out variables
-standard common generic general global base default full complete simple basic snippet snippets property properties model mime application media no none any above below example-value case scenario when our your we you get this
+standard call calls command commands common generic general global base default full complete simple basic snippet snippets property properties model mime application media no none any above below example-value case scenario when our your we you get this
 webservice service operation function interface'''.split())
 # Parts that people add to an API, or once for all of them.
 PART = re.compile(r'(?i)(?:business|processing|process|validation|functional|technical|general|other|additional|important)?\s*(?:rules?|flows?|logic|diagrams?|sequence(?: diagrams?)?|notes?|remarks?|assumptions?|pre-?conditions?|post-?conditions?|'
@@ -125,7 +125,7 @@ def number_of(text):
 # ---------------------------------------------------------------- addresses
 
 # An address, a path, or either behind a placeholder: "https://host/pay", "/v2/pay", "{baseUrl}/v2/pay", "{{base_url}}/v2/pay", "<host>/v2/pay".
-_BASE = r'(?:https?://|\{\{?[\w .-]{1,40}\}?\}(?=[/:])|<[\w .-]{1,40}>(?=[/:])|\[[\w .-]{1,40}\](?=[/:])|/(?=[\w{:]))'
+_BASE = r'(?:https?://|\$?\{\{?[\w .-]{1,40}\}?\}(?=[/:])|<[\w .-]{1,40}>(?=[/:])|\[[\w .-]{1,40}\](?=[/:])|\b(?:base|api|host|server|root)_?(?:url|uri)(?=/)|/(?=[\w{:]))'
 _REST = r'(?:<(?:[\w-]{1,40}|[\w-]+ (?:ip|port|address|name|url|host|id|number))>|[^\s"\'<>|])*'
 ENDPOINT = re.compile(rf'\b({VERB})\b[\s:|`*]+(' + _BASE + _REST + r'|\{{1,2}[\w.-]*(?:url|uri|endpoint|callback)[\w.-]*\}{1,2}(?=\s|$))')
 SMALL_ENDPOINT = re.compile(rf'(?i)^\W*({VERB})\b[\s:|`*]+(' + _BASE + _REST + ')')
@@ -184,6 +184,17 @@ def across(rows):
     if len({cell for cell in links if re.match(_BASE, cell.strip())}) < 2 or len(set(names)) < len(names) or any(not name or label_kind(name) or is_generic(name) or document_links.environment(name) for name in names):
         return None
     return [list(column) for column in zip(*(row + [''] * (wide - len(row)) for row in rows))]
+
+
+_CONNECTION = re.compile(r'(?i)\W*(?:[\w/-]+ ){0,3}(?:ips?(?: address(?:es)?)?|ports?(?: number)?|protocol|scheme|host(?: ?name)?|servers?|domain|url|uri|base_?ur[li]|end-?\s?point|address|environment|time-?out|context(?: path| root)?|(?:base )?path|vpn|peer|encryption|phase ?\d|tls|ssl|format|content[ -]type|'
+                         r'charset|encoding|authentication|method|firewall|gateway|tunnel|network)(?: (?:version|type|name|value|\(.{0,30}\)))?\W*')
+
+
+def about_connection(rows):
+    """Is this a list of what a connection needs, "Server IP", "Port", "Protocol", and not one of fields?"""
+    named = [row[0] for row in rows if row and row[0].strip()]
+    return max(len(row) for row in rows) <= 4 and len(named) >= 2 and 2 * sum(bool(_CONNECTION.fullmatch(name)) or label_kind(name) == 'url' for name in named) > len(named) - (label_kind(rows[0][0]) != 'url') \
+        and any(re.search(r'https?://|\d{1,3}(?:\.\d{1,3}){3}|(?:[\w-]+\.){2,}[a-z]{2,}|^\W*\d{2,5}\W*$|^\W*https?\W*$', cell, re.I) for row in rows for cell in row[1:])
 
 
 def same_address(one, other):
@@ -503,6 +514,10 @@ NUMBERED = re.compile(r"\s*(?:\d+(?:\.\d+)*[.)]?|(?:step|etape|étape|passo)\s*\
 CONTENTS = re.compile(r'(?:\.\s?){4,}\s*\d+\s*$|…+\s*\d+\s*$|\t\d{1,3}\s*$')
 
 
+# Sections with samples that are no APIs of their own: "Successful payment", "Test case 2".
+SCENARIO = re.compile(r'(?i)\b(?:success\w*|fail\w*|errors?|samples?|examples?|scenarios?|cases?|special|tests?|valid|invalid|positive|negative|option|variant|with|without|details?|overview|description)\b')
+
+
 def key(name):
     """What two spellings of the same API have in common: "Bill Enquiry API" and "bill enquiry"."""
     words = re.sub(r'(?i)\b(?:apis?|services?|operations?|methods?|functions?|calls?|end-?points?|web ?services?|the)\b', ' ', name)
@@ -516,7 +531,7 @@ class Sections:
         self.blocks = [b for b in blocks if b.kind != 'note' and not (b.kind == 'text' and len(b.text) < 400 and CONTENTS.search(b.text))]
         self.operations, self.problems, self.preamble = [], [b.text for b in blocks if b.kind == 'note'], []
         self.scanned = {b.page for b in blocks if b.scanned}
-        self.current, self.document, self.names = None, '', {}
+        self.current, self.document, self.titled, self.names = None, '', True, {}
         self.run, self.pending, self.expect, self.wire, self.form = [], '', None, None, {}
         self.forget()
 
@@ -621,6 +636,9 @@ class Sections:
             return True
         if '/' not in text and not METHOD_ONLY.search(text):
             return False
+        said = re.search(r'https?://', text)
+        if said and document_links.OTHERS.search(text[:said.start()]) and not (self.current is not None and document_links.OTHERS.search(self.current['name'])):
+            return False  # "Callback URL of Airtel: https://...": the address of something else.
         found = ENDPOINT.search(text) or SMALL_ENDPOINT.search(text)
         if found:
             self.address(found[1], found[2], page, 3, environment)
@@ -644,7 +662,7 @@ class Sections:
             return True
         bare = URL.search(text)
         # In the introduction it is the address of all APIs, and document_address.py reads it there.
-        if bare and self.current is not None and self.current['base'] != self.document and not re.match(r'(?i)\s*(?:\w+ )?base\b', text):
+        if bare and self.current is not None and not (self.titled and self.current['base'] == self.document) and not re.match(r'(?i)\s*(?:\w+ )?base\b', text):
             said = key(title(document_links.without(text[:bare.start()] + bare[0])))
             if self.names.get(said, self.current) is self.current:  # Else it stands in a list, behind the name of another API.
                 self.address('', bare[0], page, 1, environment)
@@ -992,7 +1010,10 @@ class Sections:
                 self.line(text if beside else name, page)
             self.keep(text)
             return
-        self.document = self.document or name
+        if not self.document:
+            # A title stands above everything, and there is only one of it. Else this is the first API of a document without a title of its own.
+            above = [b.level for b in self.blocks if b.kind == 'heading' and b.level is not None]
+            self.document, self.titled = name, level is None or above.count(level) == 1 and level == min(above)
         bare, about = split_role(name)
         bare = bare or name
         only = found and name == f'{method} {link}'[:90]
@@ -1009,6 +1030,8 @@ class Sections:
             # “Payment request” and “Payment response” are two halves of one API, also when the samples come in an appendix.
             self.current = known
             known['level'], known['number'] = level, number
+            if known.get('listed') and bare == name:
+                known['name'] = bare  # A narrow column breaks "Balance Enquir y". The heading does not.
             self.forget()
             self.pending = ''
             if bare != name and known['name'] != bare and without_role(known['name']) == bare:
@@ -1107,6 +1130,11 @@ class Sections:
             return
         if wide >= 2 and len({k for k in first if k in CARD}) >= 2 and sum(k in CARD for k in first) * 3 >= len(rows):
             self.card(rows, page)
+            return
+        if not samples and about_connection(rows):
+            for row in rows:
+                self.line(': '.join(cell.strip() for cell in row if cell.strip()), page)
+            self.keep('\n'.join(row_text(row) for row in rows))
             return
         service = next((i for i, k in enumerate(top) if k == 'name' and i != header.get('name')), None)
         if service is not None and 'name' in header and len(header) >= 2 and len(rows) > 2:
@@ -1347,7 +1375,8 @@ class Sections:
             if not parts:
                 continue
             homeless = [c for c in parts if c['request'] and not c['url']]
-            if item['url'] and not filled(item) and len(homeless) >= 2 and not all(alike(homeless[0], c) for c in homeless[1:]):
+            title_of_all = self.titled and item is self.operations[0] and item['base'] == self.document and not any(SCENARIO.search(c['name']) for c in homeless)
+            if item['url'] and not filled(item) and (len(homeless) >= 2 and not all(alike(homeless[0], c) for c in homeless[1:]) or len(homeless) == 1 and title_of_all and homeless[0]['response']):
                 # One address above several APIs is where all of them are.
                 for part in homeless:
                     part['url'], part['method'], part['environment'], part['others'], part['inherited'] = item['url'], part['method'] or item['method'], item['environment'], list(item['others']), True
@@ -1364,6 +1393,11 @@ class Sections:
                 if whole(part) and whole(item):
                     continue
                 give(item, part)
+        # An address below a title such as "Partner API", which names no API, is where all of them are.
+        first, rest = self.operations[0] if self.operations else None, [o for o in self.operations[1:] if filled(o) and id(o) not in gone]
+        if first and first['url'] and first['level'] is None and not first.get('listed') and not (filled(first) or any(first['tables'].values()) or first['open_tables']) and rest and not any(o['url'] for o in rest):
+            for item in rest:
+                item['url'], item['environment'], item['others'], item['inherited'] = first['url'], first['environment'], list(first['others']), True
         # A table that lists the APIs describes the ones that have a section of their own.
         listed = [o for o in self.operations if o.get('listed') and not filled(o) and o['url']]
         for item in self.operations:

@@ -728,8 +728,8 @@ def read_pdf(data):
                 items.append((box[1], 'image', text))
             pages.append((number, height, sorted(items, key=lambda item: item[0])))
             whole.close()
-    # Samples are often printed smaller than the prose, so they must not define the body size.
-    sizes = Counter(value[1] for _, _, items in pages for _, kind, value in items if kind == 'line' and not value[3] for _ in value[0]) or \
+    # Samples are often printed smaller than the prose, so they must not define the body size. Neither do headings that are long because an address is in them.
+    sizes = Counter(value[1] for _, _, items in pages for _, kind, value in items if kind == 'line' and not value[3] for _ in document_links.without(value[0])[::2 if value[2] else 1]) or \
         Counter(value[1] for _, _, items in pages for _, kind, value in items if kind == 'line' for _ in value[0])
     if not sizes and not any(kind in ('table', 'scan') for _, _, items in pages for _, kind, _ in items):
         raise ValueError('This PDF is scanned, and its pages could not be read. Upload the original Word, Excel or text PDF.' if scanned and ocr.available() else

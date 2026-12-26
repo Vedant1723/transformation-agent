@@ -15,7 +15,7 @@ import os
 import re
 from urllib.parse import urlsplit
 
-from app.transformations.document_links import _LIVE, _TEST, better, environment, usable
+from app.transformations.document_links import _LIVE, _TEST, OTHERS, better, environment, usable
 from app.transformations.document_sections import clean_address, is_generic, label_kind, route, title
 from app.transformations.languages import english
 from app.transformations.purpose import by_name, name_words
@@ -31,10 +31,9 @@ _HERE = re.compile(r'(?i)^https?://(?:localhost|127\.|0\.0\.0\.0|\[?::1|host\.do
 # What stands before an address that is about all APIs.
 _LABEL = re.compile(r'(?i)\b(?:base|root|domain|host(?: ?name)?|servers?|gateway|service|environments?|uat|test(?:ing)?|sandbox|staging|dev(?:elopment)?|demo|pre-?prod(?:uction)?|prod(?:uction)?|live|qa|sit|api|wsdl|recette|exploitation|homologacao|producao)\b'
                     r'(?:[ _-]*(?:base|root|api|service|server|gateway|environment|env|test|web|rest|soap|primary|main))*[ _-]*(?:url|uri|address|end-?\s?points?|host|domain|link|path|server|ip|environment|wsdl|location)?s?\b[^:=|\w]{0,4}(?:\([^)]{0,40}\))?\s*(?:[:=|–-]|\bis\b|$)')
-_SAID = re.compile(r'(?i)\b(?:sent|send|submitted|posted|made|available|hosted|exposed|accessible|reachable|reached|accessed|located|found|served|listens?|runs?|call(?:s|ed)?|requests?|end-?points?|base|root|prefix(?:ed)?|relative)\b')
+_SAID = re.compile(r'(?i)\b(?:(?:one|same|single|following) (?:address|url|end-?point)|(?:address|url|end-?point) (?:for|of) (?:all|every|each)|all (?:requests|operations|services|apis|calls|methods|transactions)|sent|send|submitted|posted|made|available|hosted|exposed|accessible|reachable|reached|accessed|located|found|served|listens?|runs?|call(?:s|ed)?|requests?|end-?points?|base|root|prefix(?:ed)?|relative)\b')
 _NONE = re.compile(r'(?i)w3\.org|xmlsoap|schemas\.|openapis|swagger\.io|github|gitlab|wikipedia|postman\.com|postman\.co|google|microsoft|oracle\.com|ietf|iso\.org|jwt\.io|\bdocs?\.|/docs?\b|support|callback|webhook|notify|\.(?:png|jpe?g|gif|svg|pdf|docx?|xsd|css|js|html?|md|json|xml|ya?ml|txt|zip|py|java)$')
 _FOR_READERS = re.compile(r'(?i)\bdeveloper')  # A page for developers, unless the document says that the APIs are there.
-_CALLED = re.compile(r'(?i)callback|webhook|notif|redirect|return url|your (?:server|system|url|end-?point)|logo|website|e-?mail|contact|documentation|portal|download|backup|secondary|disaster|\bdr\b|fail-?over|token|oauth|log-?in|authenticat')
 _HOLDER = re.compile(r'(?i)^(?:(?:\{\{?[\w .-]*\}?\}|<[\w .-]*>|\[[\w .-]*\]|\$\{[\w .-]*\})|(?:\w*(?:base|api|host|server|root)_?-?(?:url|uri|name)?|\w*_?ur[li]|localhost|127\.0\.0\.1)(?=[:/]))(?::(?:\d+|\{\{?\w+\}?\}|<[\w .-]*>|\[[\w .-]*\]|\$\{\w+\}))?')
 # One page that answers for every API. No path goes behind it.
 _SCRIPT = re.compile(r'(?i)/[\w-]+\.(?:asmx|svc|jws|ashx|aspx?|php\d?|jspx?|do|cgi|pl|cfc|cfm|wsdl)$')
@@ -70,7 +69,8 @@ def _by_environment(rows):
     label = next((index for index in others if any(re.search(r'[A-Za-z]{2}', row[index]) for row in table if row is not head)), None)
     lines = []
     for index in kinds:
-        lines += [f'{head[index]} {row[label] if label is not None else ""}'.strip(' :') + f': {row[index]}' for row in table if row is not head and row[index]] + ['']
+        kind = environment(head[index])
+        lines += [f'{kind} {row[label] if label is not None else ""}'.strip(' :') + f': {row[index]}' for row in table if row is not head and row[index]] + ['']
     return lines
 
 
@@ -211,13 +211,15 @@ def bases(lines, besides=()):
             links = [m for m in _BARE.finditer(text) if not re.search(r'(?i)\.(?:json|xml|pdf|docx?|html?|md|yaml)$', m[0])] if text != label or named.end() < len(_words_of_label(text)) else []
             if not links and len(text) < 60:
                 waits = text  # "Base URL" stands above its address.
+        if not links and not waits and len(text) < 120 and text.endswith(':') and _SAID.search(text):
+            waits = text
         if label != text and re.search(r'[^\W\d_]{3}', re.sub(rf'(?i)\b(?:{_TEST}|{_LIVE})\b', '', before if links else '')):
             label = text  # A line with a name of its own needs no label from the line above.
         for number, link in enumerate(links):
             url, start = _with_scheme(_clean(link[0])), links[number - 1].end() if number else 0
             around = (label + ' ' if label != text else '') + text[max(start, link.start() - 160):link.start()]
             behind = text[link.end():links[number + 1].start() if number + 1 < len(links) else None]
-            if url in besides or _NONE.search(url) or _HERE.search(url) or _CALLED.search(text[:link.start()][-80:]) or re.search(rf'(?i)\b{VERB}\b[\s:|`]*$', text[:link.start()]):
+            if url in besides or _NONE.search(url) or _HERE.search(url) or OTHERS.search(text[:link.start()][-80:]) or re.search(rf'(?i)\b{VERB}\b[\s:|`]*$', text[:link.start()]):
                 continue
             before = _words_of_label((label + ' ' if label != text else '') + text[max(0, link.start() - 160):link.start()])
             score = 3 if _LABEL.search(before + ' ') or 'location' in before.lower() else 2 if _SAID.search(before) else 1 if re.fullmatch(r'\W*', text.replace(link[0], '')) and label != text else 0
@@ -278,6 +280,8 @@ def defined(name, lines):
         if not said or re.search(r'https?://\S*$', text[:said.start()]):
             continue
         means = _MEANS.match(text, said.end()) or _LATER.search(text, said.end())
+        if re.search(r'(?i)\b(?:replace|substitute|change)\b[^.]{0,30}$', text[:said.start()]):
+            means = re.compile(r'''[\s}\])>"'`*]*(?:with|by|to)\s+''', re.I).match(text, said.end()) or means  # "Replace [HOST] with ..."
         if not means:
             continue
         rest = text[means.end():]
@@ -299,7 +303,7 @@ def filled(url, lines, sent=()):
     told, open_ = {}, []
     for found in [*_PLACE.finditer(url), *_NAME_FIRST.finditer(url)]:
         name = next(filter(None, found.groupdict().values()))
-        if re.sub(r'[\W_]', '', name).lower() in sent or _CALLED.search(name):
+        if re.sub(r'[\W_]', '', name).lower() in sent or OTHERS.search(name):
             continue
         value = defined(name, lines)
         if value and not (found.start() and value.lower().startswith('http') and not re.fullmatch(r'(?i)https?://', url[:found.start()])):
@@ -326,7 +330,7 @@ _VERBS = re.compile(rf'(?i)\W*{VERB}\W*')
 def _is_name(text):
     said = re.sub(r'\s+', ' ', text).strip(' :*•-–')
     return 3 <= len(said) <= 90 and len(said.split()) <= 9 and bool(re.search(r'[^\W\d_]{3}', said)) and '://' not in said and not label_kind(said) and not _is_environment(said) and not _VERBS.fullmatch(said) \
-        and not _ELSEWHERE.search(said) and not _CALLED.search(said) and not is_generic(title(said)) and not re.search(r'[{}<>"=]', said)
+        and not _ELSEWHERE.search(said) and not OTHERS.search(said) and not is_generic(title(said)) and not re.search(r'[{}<>"=]', said)
 
 
 def _apart(name):
@@ -430,10 +434,31 @@ def join(base, path):
     return f'{split.scheme}://{split.netloc}' + ''.join('/' + part for part in [*own, *more]) + ('/' if more and path.split('?')[0].endswith('/') else '') + query
 
 
+_CHOOSER = re.compile(r'(?i)(?:action|method|op|operation|cmd|command|service|func|function|request|mode|type|api)')
+_SECRET = re.compile(r'(?i)api_?-?key|secret|token|passw|pwd|credential|signature|\bkey\b|authori[sz]ation')
+
+
+def for_template(url, sent=()):
+    """The address as a flow template keeps it: what is the same in every call stays, and the values of one example go.
+
+    "?action=validate" chooses the API and "&channel=airtel" never changes. "&msisdn=2567..." is a field of the request, and is named in `sent`. A key is not
+    taken out of a document, only its name."""
+    place, mark, query = url.partition('#')[0].partition('?')
+    kept = []
+    for pair in query.split('&') if mark else ():
+        name, _, value = pair.partition('=')
+        if not name or not _CHOOSER.fullmatch(name) and re.sub(r'[\W_]', '', name).lower() in sent or re.search(r'[{}<>\[\]$]', value) or not value:
+            continue
+        kept.append(f'{name}=' if _SECRET.search(name) else pair)
+    return place + ('?' + '&'.join(kept) if kept else '')
+
+
 def _path(url):
     """The path of an address without a domain, None when it has one."""
     if re.match(rf'(?i)https?://(?:{_HOST}|[a-z][\w-]*)(?=[:/?]|$)', url) and not _HERE.match(url):
         return None
+    if _HERE.match(url):
+        return re.sub(r'(?i)^https?://[^/?#]*', '', url)  # On the computer of the writer.
     if re.match(r'(?i)https?://[\w.-]*[{<\[$][\w .-]+[}>\]]{1,2}\.[\w.-]+\.[a-z]{2,}(?=[:/?]|$)', url):
         return None  # https://{environment}.partner.com/pay: only a part of the domain is open.
     url = re.sub(r'(?i)^https?://(?=[{<\[$]|localhost|127\.0\.0\.1)', '', url)
@@ -479,16 +504,21 @@ def complete(operations, lines, links=()):
     lines = sentences(lines)
     listed = matched(operations, directory([*lines, '', *links])) if operations else {}
     # An address that stands above a list is the one of all APIs, but not when the list has one for each.
+    single = {_with_scheme(_clean(link)) for group in listed.values() for _, link, *_ in group}
     for number, item in enumerate(operations):
-        if item.pop('inherited', False) and number in listed:
+        if not item.pop('inherited', False):
+            single |= {_clean(link) for _, link in [('', item.get('url') or ''), *(item.get('others') or [])] if re.match(r'(?i)https?://[^/]+/\w', link)}
+        elif number in listed:
             item['url'] = ''
-    known, given = bases([*lines, *(line for line in links if _LABEL.search(line.partition('://')[0]) and not _FOR_READERS.search(line))], {_with_scheme(_clean(link)) for group in listed.values() for _, link, *_ in group}), True
+    known, given = bases([*lines, *(line for line in links if _LABEL.search(line.partition('://')[0]) and not _FOR_READERS.search(line))], single), True
     whole = [item['url'] for item in operations if item.get('url') and _path(item['url']) is None]
     if not known:
         # One API is written out, and the others are not: they are at the same place.
         hosts = {f'{split.scheme}://{split.netloc}' for split in map(urlsplit, whole) if split.netloc and not _NONE.search(split.netloc)}
         known, given = [{'label': '', 'url': hosts.pop()}] if len(hosts) == 1 else [], False
-    written_out = [(environment(line[:found.start()][-60:], found[0]), _clean(found[0])) for line in lines if len(line) <= 600 for found in _LINK.finditer(line) if not (_NONE.search(found[0]) or _HERE.search(found[0]) or _CALLED.search(line[:found.start()][-80:]))] if operations else []
+    # One address in the whole document, and it stands at one of several APIs: the others are there too.
+    lone = _clean(whole[0]) if whole and len(set(map(_clean, whole))) == 1 and len(whole) < len(operations) and not given else ''
+    written_out = [(environment(line[:found.start()][-60:], found[0]), _clean(found[0])) for line in lines if len(line) <= 600 for found in _LINK.finditer(line) if not (_NONE.search(found[0]) or _HERE.search(found[0]) or OTHERS.search(line[:found.start()][-80:]))] if operations else []
     for number, item in enumerate(operations):
         kind, domain, others = item.pop('environment', ''), item.pop('domain', ''), item.pop('others', [])
         written = re.sub(r'\s+(?=/)', '', (item.get('url') or '').strip().strip('"\'')).rstrip(':')
@@ -537,7 +567,7 @@ def complete(operations, lines, links=()):
             # {{base_url}} beside the address of somebody else is not that address.
             if not url:
                 notes.append('The document gives no path for this API, so this is the address of all of them.')
-            url = join(known[0]['url'], path)
+            url = lone if lone and not url else join(known[0]['url'], path)
         else:
             url = dummy(item.get('name') or '', path)
             notes = ['The document does not say the domain, so this is a dummy one.' if path else 'The document has no address for this API, so this is a dummy one.']
@@ -548,11 +578,29 @@ def complete(operations, lines, links=()):
         if left and '{' + left[0] in url:
             notes.append(f'The document does not say what {{{left[0]}}} is. Put it into the address before you save.')
         item['url'], item['path'], item['addressNote'] = url, written, ' '.join(dict.fromkeys(notes))
+        if '?' in url or '#' in url:
+            item['templateUrl'] = for_template(url, sent)
         # Where else this API is, for the choice between testing and production.
         more = list(dict.fromkeys((label, _with_scheme(link)) for label, link in others if _with_scheme(link) != url))
         if more:
             item['addresses'] = [{'label': kind or environment('', url), 'url': url}] + [{'label': label, 'url': link} for label, link in more][:4]
-    return known
+    return known if given and known else _both(operations) or known
+
+
+def _both(operations):
+    """The place for testing and the one for production, when the APIs have both written out and there is only one of each."""
+    pairs = set()
+    for item in operations:
+        said = {one['label']: one['url'].split('?')[0] for one in reversed(item.get('addresses') or [])}
+        if {'UAT', 'Production'} <= said.keys():
+            test, live = said['UAT'], said['Production']
+            while test.count('/') > 2 and live.count('/') > 2 and test.rpartition('/')[2] == live.rpartition('/')[2]:
+                test, live = test.rpartition('/')[0], live.rpartition('/')[0]
+            pairs.add((test, live))
+    if len(pairs) != 1:
+        return []
+    test, live = pairs.pop()
+    return [{'label': 'UAT', 'url': test}, {'label': 'Production', 'url': live}] if all(item['url'].startswith(test) for item in operations if not item.get('dummyUrl')) else []
 
 
 def _fields(record):

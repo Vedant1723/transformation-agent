@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 
 from lxml import etree
 
-from app.transformations import contracts, document_curl, document_iso, matching
+from app.transformations import contracts, document_address, document_curl, document_iso, matching
 from app.transformations.document_dots import closed_quotes
 from app.transformations.document_parser import carried_by
 from app.transformations.document_payloads import QUOTES, find_payloads
@@ -217,12 +217,14 @@ def curl(command, text):
     """The address, headers and body of a cURL command, and the reply when it stands below. Values of secret headers are left out."""
     hidden = lambda name: matching.SECRETS.search(name) or name.lower() in ('authorization', 'cookie', 'x-api-key', 'apikey')
     path = urlsplit(re.sub(r'^(?:\{\{?[^}]*\}\}?|\$\{?\w+\}?|<[^>]*>)', '', command.url)).path
-    found = {'kind': 'curl', 'request': '', 'response': '', 'failure': '', 'url': command.url, 'method': command.method,
+    found = {'kind': 'curl', 'request': '', 'response': '', 'failure': '', 'url': '', 'method': command.method,
              'headers': {name: '' if hidden(name) else value for name, value in command.headers if name.lower() not in ('content-length', 'host', 'user-agent', 'accept-encoding')},
              'name': ' '.join(p for p in re.split(r'[/_\-.]', path) if p and not re.fullmatch(r'v?\d+|api|rest|service|services', p, re.I))[:60]}
     # What a GET sends stands in its address.
     fields = command.fields or (not command.body and (carried_by(command.url) or document_curl.written_id(command.url))) or None
     found['request'] = json.dumps(fields, ensure_ascii=False, indent=2) if fields else readable(command.body) if command.body else ''
+    sent = fields or re.findall(r'["<]([\w.-]+)[">]', command.body or '')
+    found['url'] = document_address.for_template(command.url, {re.sub(r'[\W_]', '', name).lower() for name in sent})
     below = text[command.end:].strip()
     if below:
         replies = [(before if RESPONSE_WORDS.search(before) else 'response', sample) for before, sample in samples_in(below)[:3]]

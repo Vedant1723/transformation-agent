@@ -24,6 +24,9 @@ _HOST_SAYS = r'(?i)^(?:https?://)?(?:[^/?#]*[.-])?{}(?=[.:/-]|$)'
 _TEST_HOST = re.compile(_HOST_SAYS.format(r'(?:uat\w*|\w*uat|test\w*|(?:api|web|ws|srv|server|app|gw|pay)test|sandbox\w*|staging|stage|stg|dev|demo|qa|sit|pre-?prod|recette|homolog\w*)') + r'|^(?:https?://)?[^/?#]+(?:/[\w.-]+)*?/(?:uat|test|sandbox|staging|stg|dev|demo|qa|sit)(?=[/?#]|$)', re.I)
 _LIVE_HOST = re.compile(_HOST_SAYS.format(r'(?:prod|production|live)'))
 _BEHIND = re.compile(rf'(?i)^[\s,;:]*[(\[–-]?\s*(?:(?:is |it is |used |only )?(?:for|as|in|on|is|at)\s+)?(?:(?:the|our|your|all)\s+)?({_TEST}|{_LIVE})\b')
+# What stands before the address of something else: where the partner answers to, where people read, where a token comes from.
+OTHERS = re.compile(r'(?i)call-?\s?back|web-?hook|notif|redirect|return url|your (?:server|system|url|end-?point)|logo|web-?site|e-?mail|contact|documentation|portal|download|backup|secondary|disaster|\bdr\b|fail-?over|oauth|log-?in|authenticat'
+                    r'|(?:access|auth\w*|bearer|security|session|get|generate|request|refresh)[ -]?tokens?\b|\btoken (?:url|uri|end-?\s?point|service|address|generation|request)')
 # Words that stand behind an address, and are no part of it.
 _WORDS = set('''using use used with via and or by to for from in on at as is are was be the a an this that these those it its of if when where which while who whose then than after before
 method methods post get put patch delete http https header headers body content type description request response requests responses sample example parameters parameter note notes port protocol
@@ -49,7 +52,7 @@ def environment(before, url='', behind=''):
         return 'UAT' if TEST.fullmatch(after[1]) else 'Production'
     test, live = ([m.end() for m in pattern.finditer(before or '')] for pattern in (TEST, LIVE))
     if test or live:
-        return 'UAT' if max(test, default=-1) > max(live, default=-1) else 'Production'
+        return 'UAT' if max(test, default=-1) >= max(live, default=-1) else 'Production'  # "Pre-production" has both.
     return 'Production' if _LIVE_HOST.search(url or '') else ''
 
 
@@ -126,6 +129,8 @@ def goes_on(before, after, full=None, room=None):
         return False
     if re.fullmatch(r'-[A-Za-z]|--[A-Za-z][\w-]*', first) and len(words) > 1:
         return False  # The next option of a command.
+    if re.fullmatch(r'\(?\d{1,2}[.)]', first) and len(words) > 1:
+        return False  # The next number of a list.
     if re.fullmatch(r'(?:GET|POST|PUT|PATCH|DELETE|HTTP(?:/[\d.]+)?|HTTPS|JSON|XML|SOAP|REST|API|URL|UAT)\W*', first) or re.fullmatch(r'[A-Za-zÀ-ÿ-]+:', first) and not link.endswith('/') or first.lower().strip('.,;:') in _WORDS and (len(words) > 1 or full is not True):
         return False
     piece = re.match(rf'{_PARTS}+', first)
@@ -133,10 +138,14 @@ def goes_on(before, after, full=None, room=None):
         return False  # "MOMO_RETURN_URL=https://..." is the next setting.
     # Where a line may be broken: behind / and -, and in front of ? and &. What stands before the next such place would have had to fit.
     step = re.match(r'[^/?&-]*[/-]?', first)[0] or first
+    if room is not None and not full and room < 14 and len(words) == 1 and re.match(r'[a-z\d]\S*/', first) and not re.match(r'v\d', first):
+        return True  # Nobody writes "ration/partners/pay" into a line of its own.
     if room is not None and not full and room >= len(step) + 1 and link[-1] not in '-_=&?%':
         return False
+    if '://' in after and not re.match(r'\S*[/=&?]', first) or re.match(r'[^/=&?.]{2,45}:(?:\s|$)', after.strip()):
+        return False  # The next line of a list, with an address or a label of its own.
     if link[-1] in '/-_=&?%~+':
-        if link[-1] == '/' and full is None and not (re.match(r'[a-z\d{<]', first) and (len(words) == 1 or re.search(r'[/?=&_.-]\w', first))):
+        if link[-1] == '/' and full is None and not (re.match(r'[a-z\d{<]', first) and (len(words) == 1 or re.search(r'[/?=&_.-]\w', first)) or len(words) == 1 and re.search(r'[a-z][A-Z]', first)):
             return False  # ".../token/" can also be all of it, and "Our server answers" a sentence of its own.
         return bool(re.match(r'[\w{<\[$%?&=/.:-]', first))
     if link[-1] in '.:':
@@ -182,7 +191,11 @@ def over_pages(blocks):
 
 def closed(text):
     """A text of several lines, such as a cell, with its addresses in one piece. Without its print there is only what the lines look like."""
-    if '\n' not in text or not _START.search(text) and not re.search(r'(?m)/[\w{}-]+/[\w{}/-]*$', text):
+    if '\n' not in text:
+        return text
+    if not re.search(r'[^\S\n]', text) and re.search(r'[.-]\n|\n[.-]', text) and re.fullmatch(rf'(?i)(?:{_DOMAIN})(?::\d+)?(?:/\S*)?', text.replace('\n', '')):
+        return text.replace('\n', '')  # The name of a server in a narrow cell.
+    if not _START.search(text) and not re.search(r'(?m)/[\w{}-]+/[\w{}/-]*$', text):
         return text
     lines, at = text.split('\n'), 0
     while at + 1 < len(lines):
