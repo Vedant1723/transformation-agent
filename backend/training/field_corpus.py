@@ -27,6 +27,7 @@ SLOTS = {
     'package': 'package|bundle|data bundle|bouquet|plan|tariff|subscription plan|product|offer|airtime product|service package|channel package|cover|fund|class of travel|ticket type',
     'ccy': 'KES|UGX|TZS|RWF|ZMW|NGN|MWK|USD|XAF|CDF|XOF|GHS|MZN|MGA|SCR',
     'country': 'Kenya|Uganda|Tanzania|Rwanda|Zambia|Nigeria|Malawi|Chad|Niger|Gabon|Madagascar|Congo',
+    'inst': 'school|company|hospital|institution|organisation|utility|shop|university|college|church|council|authority|clinic|business|ministry|department|merchant|biller|supplier|service provider|bank|insurer|fund|landlord|estate|outlet',
     'n': '10|12|15|20|25|30|32|36|40|50|64|100|255',
 }
 
@@ -127,7 +128,14 @@ Tel. no of depositor
 Numéro de téléphone du client avec indicatif, sans +
 Numéro du portefeuille débité
 Número da carteira que pagou
-names: msisdn phone phoneNumber mobile mobileNumber mobile_no customerPhone customer_msisdn payerPhone payer_mobile senderMsisdn tel telephone cellNumber contactNumber contact PhoneNo MSISDN paidBy payer from source_msisdn debitMsisdn walletNumber wallet numeroTelephone telefone telephoneClient PyrCellNum notifyPhone smsNumber subscriberMsisdn customerMobile initiator requestedBy localNumber gsm cell momoNumber momo_number partyIdentifier payerPartyId mob MOB PH ph CELLNO
+Mobile number of the customer making the payment
+Mobile number of the customer that paid, in international format
+Mobile number validated according to E.164
+Payer's cell phone number, 255XXXXXXXXX
+Numéro de téléphone du payeur, au format 243XXXXXXXXX
+The party number, a mobile number for MSISDN
+Number of the party that pays, for example an MSISDN
+names: msisdn phone phoneNumber mobile mobileNumber mobile_no customerPhone customer_msisdn payerPhone payer_mobile senderMsisdn tel telephone cellNumber contactNumber contact PhoneNo MSISDN paidBy payer from source_msisdn debitMsisdn walletNumber wallet numeroTelephone telefone telephoneClient PyrCellNum notifyPhone smsNumber subscriberMsisdn customerMobile initiator requestedBy localNumber gsm cell momoNumber momo_number partyIdentifier payerPartyId mob MOB PH ph CELLNO custTel PyrCellNum tel_payeur payer.partyId partyId
 
 [receiver phone]
 {phone} of the {receiver}
@@ -346,7 +354,43 @@ Unambiguous identification of the account of the debtor
 Account identification, for example an IBAN
 IBAN of the account
 IBAN
-names: account accountNumber accountNo acctNo account_id customerNumber customer_no customerId customerRef customerReference custRef meterNumber meterNo meter smartcard smartCardNumber iuc decoderNo policyNumber policyNo studentNumber studentId regNo registrationNumber admissionNo memberNo membershipNumber loanAccount loanId loanNo contractNo cardNumber billNumber billRef invoiceNo invoiceNumber controlNumber control_no PRN prn tin plateNumber plotNumber serialNumber propertyId consumerNo subscriberNo subscriberId reference referenceNumber payRef orderId order.id bookingRef BillCtrNum accountReference AccountNo farmerCode employerNo numeroCompteur numeroClient numAbonne refClient codeClient contrat numeroFacture numeroContador numeroCliente conta referencia clientNumber destinationAccount creditAccount toAccount houseNo standNo utilityref vehicleReg patientId playerId userId identifier cust CUSTNO ACNO acno meterSerial MeterSerial plate numAbonne loan policy student billRef BILLNO acc a/c accno tenant_code advice.customer customer partyIdentifier utilityAccount consumer hhid CreditorAccount.Identification DebtorAccount.Identification iban beneficiaryAccountNumber
+Payment code of the student
+Payment code of the pupil, given on the pay slip
+The unique ten digit payment code of the student
+Payment code that the school gave to the student
+Code that the customer was given to pay with
+Number that the customer pays with
+{thing} code of the {whom}
+Employer number
+Employer number at the fund
+Employee number
+Payroll number of the member
+Utility reference, like a meter number, a smart card number or an account
+Reference like a meter number or an account
+Account number for which the customer is making the payment
+Account number of the customer with the biller
+Customer's reference number with us
+Customer reference number at the corporation
+The unique identifier of the customer at the biller
+Customer control number
+Customer control number for the bill
+Control number presented by the payer
+Registration number presented by the taxpayer
+Payment registration number presented by the taxpayer
+Number shown on the demand note
+Demand note that is paid
+Assessment that is paid
+Declaration that the duty is paid for
+Number of the declaration
+Référence de l'abonné figurant sur la facture
+Référence client figurant sur la facture
+Phone number, meter number, or smartcard number
+Phone number, meter number or account number of the customer
+Meter number, phone number or account number
+Customer identifier, e.g. phone number or meter number
+Card or account number
+Account number or phone number that is credited
+names: account accountNumber accountNo acctNo account_id customerNumber customer_no customerId customerRef customerReference custRef meterNumber meterNo meter smartcard smartCardNumber iuc decoderNo policyNumber policyNo studentNumber studentId regNo registrationNumber admissionNo memberNo membershipNumber loanAccount loanId loanNo contractNo cardNumber billNumber billRef invoiceNo invoiceNumber controlNumber control_no PRN prn tin plateNumber plotNumber serialNumber propertyId consumerNo subscriberNo subscriberId reference referenceNumber payRef orderId order.id bookingRef BillCtrNum accountReference AccountNo farmerCode employerNo numeroCompteur numeroClient numAbonne refClient codeClient contrat numeroFacture numeroContador numeroCliente conta referencia clientNumber destinationAccount creditAccount toAccount houseNo standNo utilityref vehicleReg patientId playerId userId identifier cust CUSTNO ACNO acno meterSerial MeterSerial plate numAbonne loan policy student billRef BILLNO acc a/c accno tenant_code advice.customer customer partyIdentifier utilityAccount consumer hhid CreditorAccount.Identification DebtorAccount.Identification iban beneficiaryAccountNumber BillRefNumber PayCtrNum paymentCode employerNo utilityref utilityAccount custRef ref_abonne strPRN customerCode billersCode customerIdentifier param1
 
 [amount]
 {amount}
@@ -578,7 +622,20 @@ Balance the customer should pay before the due date
 Statement balance
 Total owed by the customer
 Montant total à régler
-names: amountDue dueAmount outstanding outstandingBalance balance balanceDue totalDue amountOwed due billAmount invoiceAmount arrears payable totalOutstanding openAmount debt feesDue premiumDue nextInstallment BalanceDue amount_due montantDu montantAPayer solde soldeDu resteAPayer valorDivida valorAPagar divida order.balance openBalance unpaid totalAmount BillAmt statementBalance loan.totalOutstanding outstandingAmt osBalance dueAmt amountToPay toPay payableAmount totalToPay renewalAmount
+Fees that the student has not paid
+Fees that are not paid yet
+What has not been paid yet
+Fees outstanding for the student
+Contribution that is payable for the month
+Contribution and penalty together
+Amount payable for the {thing}
+Amount payable
+Tax that has to be paid
+Duty that has to be paid
+Total payable
+Premium payable
+Debt that is still open
+names: amountDue dueAmount outstanding outstandingBalance balance balanceDue totalDue amountOwed due billAmount invoiceAmount arrears payable totalOutstanding openAmount debt feesDue premiumDue nextInstallment BalanceDue amount_due montantDu montantAPayer solde soldeDu resteAPayer valorDivida valorAPagar divida order.balance openBalance unpaid totalAmount BillAmt statementBalance loan.totalOutstanding outstandingAmt osBalance dueAmt amountToPay toPay payableAmount totalToPay renewalAmount outstandingFees total_due total_contribution amountPayable payable_amount feesBalance
 
 [fee]
 Fee of the {us}
@@ -666,7 +723,8 @@ Solde disponible
 Saldo após o pagamento
 Novo saldo
 Saldo disponível
-names: balance newBalance balanceAfter availableBalance currentBalance remainingBalance accountBalance ledgerBalance walletBalance balance_before previousBalance closingBalance vendorBalance floatBalance loanBalance nouveauSolde soldeApres novoSaldo saldo
+The current utility account balance of the organization that receives the payment
+names: balance newBalance balanceAfter availableBalance currentBalance remainingBalance accountBalance ledgerBalance walletBalance balance_before previousBalance closingBalance vendorBalance floatBalance loanBalance nouveauSolde soldeApres novoSaldo saldo OrgAccountBalance
 
 [other amount]
 Minimum amount that can be paid
@@ -749,7 +807,10 @@ Amount that was paid before
 Total paid this year
 Amount without tax
 Excise duty
-names: minAmount maxAmount minimum maximum tax vat taxAmount discount penalty interest unitPrice rate exchangeRate usdAmount limit creditLimit lastPaymentAmount paidSoFar monthlyRent installment sumInsured fixedCharge debtRecovered arrearsPaid tva penalite remise iva multa desconto tariffRate principalAmount loan.principal minimumPayment maxPayment lentAmount lastInstalment
+Maximum amount for each payment
+Maximum amount that the consent allows
+Highest amount of a single payment
+names: minAmount maxAmount minimum maximum tax vat taxAmount discount penalty interest unitPrice rate exchangeRate usdAmount limit creditLimit lastPaymentAmount paidSoFar monthlyRent installment sumInsured fixedCharge debtRecovered arrearsPaid tva penalite remise iva multa desconto tariffRate principalAmount loan.principal minimumPayment maxPayment lentAmount lastInstalment MaximumAmount.Amount maxAmount
 
 [currency]
 Currency
@@ -966,7 +1027,33 @@ Unique identification passed on unchanged throughout the entire chain
 Point to point reference, as assigned by the instructing party
 Unique request identifier, used to make the call idempotent
 Client reference that is echoed back
-names: transactionId txnId txn_id requestId request_id reference referenceNumber ref refNo transactionReference transactionRef txnRef trxId externalId externalRef externalReference partnerReference partnerRef clientReference merchantReference messageId msgId correlationId traceId stan rrn idempotencyKey uuid uniqueId paymentId paymentRef paymentReference bankReference receiptNo receiptNumber operatorReference momoRef PspReceiptNumber PayRefId batchId ourRef yourRef third_party_id thirdPartyId sourceReference referenceTransaction idTransaction numTransaction refPartenaire referenciaTransacao idTransacao transacao conversationId orderRef txn operatorTransactionId TXID txid extRef clientTxnId ClientRef externalKey transferId txn_ref originalReference paymentReferenceId origRef ticket idTransaction operatorTxn REFNO clientReferenceId EndToEndIdentification InstructionIdentification x_idempotency_key
+Unique transaction id from the payment service provider
+Receipt number issued by the PSP
+Receipt number issued by the operator
+Payment's unique id in the client's system
+The payment's unique id in the payer client's system
+The reference that uniquely identifies the transaction on the vendor side
+Unique identifier of the transaction in the vendor's system
+Unique per vendor. Use this in case of a resend
+Unique transaction ID for the payment request
+External id is used as a reference to the transaction
+Unique 12 digit reference, starting with your prefix
+Numéro unique de la transaction attribué par l'opérateur
+Unique order id provided by the merchant
+Order id provided by the {us}
+Order id that you sent
+Your order or invoice id
+The {id} that you sent
+The {id} of the request
+The {id} of the request, echoed back
+The same {id} as in the request
+Same {id} that was sent in the request
+Echo of the request id
+Client generated value, unique per request
+Is a client generated value, unique per request, used to track and trace a message
+Reference that you sent, returned unchanged
+Your reference, echoed back
+names: transactionId txnId txn_id requestId request_id reference referenceNumber ref refNo transactionReference transactionRef txnRef trxId externalId externalRef externalReference partnerReference partnerRef clientReference merchantReference messageId msgId correlationId traceId stan rrn idempotencyKey uuid uniqueId paymentId paymentRef paymentReference bankReference receiptNo receiptNumber operatorReference momoRef PspReceiptNumber PayRefId batchId ourRef yourRef third_party_id thirdPartyId sourceReference referenceTransaction idTransaction numTransaction refPartenaire referenciaTransacao idTransacao transacao conversationId orderRef txn operatorTransactionId TXID txid extRef clientTxnId ClientRef externalKey transferId txn_ref originalReference paymentReferenceId origRef ticket idTransaction operatorTxn REFNO clientReferenceId EndToEndIdentification InstructionIdentification x_idempotency_key TransID TrxId PspReceiptNumber requestReference vendorReference payerTransactionID transactionNumber transid num_transaction
 
 [partner reference]
 {id} of the {payment} at {them}
@@ -1090,7 +1177,15 @@ Número da operação na BRAND
 Unique identification as assigned by the service provider to identify the payment
 Unique identification, as assigned by the account servicing institution, for the transaction
 Identifier of the transaction in our platform
-names: receipt receiptNumber receiptNo receipt_no transactionId reference providerReference billerReference partnerReference confirmationNumber confirmationCode approvalCode authCode authorizationCode orderId payoutId depositId creditId postingId contributionId renewalId saleId paymentId id internalId internalReference systemRef hostRef vendRef voucherNo journalNo billerTxnId providerTransactionId gatewayRef txnNo ticketNo recordId numeroRecu quittance recibo referenceExterne posting ourReference transaction_ref HREF rcpt permit settlementId documentNumber starviewId rentReceipt ticketNumber numTransaction journal docNo receiptRef certificateNo coverNote fulfilment permitNo proofNumber postingRef
+Reference of the switch
+Gateway reference of the payment
+Id that the hub gave to the payment
+Receipt number from the billing system
+The number of the receipt that was created for the payment
+Unique identifier generated by the wallet
+Financial transaction id of the platform
+Numéro de la quittance
+names: receipt receiptNumber receiptNo receipt_no transactionId reference providerReference billerReference partnerReference confirmationNumber confirmationCode approvalCode authCode authorizationCode orderId payoutId depositId creditId postingId contributionId renewalId saleId paymentId id internalId internalReference systemRef hostRef vendRef voucherNo journalNo billerTxnId providerTransactionId gatewayRef txnNo ticketNo recordId numeroRecu quittance recibo referenceExterne posting ourReference transaction_ref HREF rcpt permit settlementId documentNumber starviewId rentReceipt ticketNumber numTransaction journal docNo receiptRef certificateNo coverNote fulfilment permitNo proofNumber postingRef transactionRef beepTransactionID financialTransactionId airtel_money_id num_quittance
 
 [earlier value]
 {id} returned by the {lookup}
@@ -1305,7 +1400,17 @@ Date from which the list starts
 Date up to which the list goes
 Filter: created after this time
 Latest date that is returned
-names: dueDate expiryDate expiry validUntil validFrom startDate endDate dateOfBirth dob birthDate openedOn lastPaymentDate billDate invoiceDate travelDate departureDate renewalDate nextPaymentDate period month year billingPeriod taxPeriod term expirationDate dateEcheance dateExpiration dateNaissance mois periode dataVencimento dataNascimento mes nextDueDate billMonth coverStart coverEnd expiration paymentDueDate coverEnd renewalDate nextDue validity newExpiry fromDate toDate dateFrom dateTo startTime endTime since until posted_at_start createdAfter createdBefore
+Payroll month
+Payroll month in the format MMYYYY
+Month of the payroll
+Date and time from which the consent is valid
+Date and time until which the consent is valid
+Date and time at which the consent is expected to be valid from
+Date and time at which it is valid to
+Date you wish the standing order to start
+Date you wish the standing order to stop
+Moment at which the link expires
+names: dueDate expiryDate expiry validUntil validFrom startDate endDate dateOfBirth dob birthDate openedOn lastPaymentDate billDate invoiceDate travelDate departureDate renewalDate nextPaymentDate period month year billingPeriod taxPeriod term expirationDate dateEcheance dateExpiration dateNaissance mois periode dataVencimento dataNascimento mes nextDueDate billMonth coverStart coverEnd expiration paymentDueDate coverEnd renewalDate nextDue validity newExpiry fromDate toDate dateFrom dateTo startTime endTime since until posted_at_start createdAfter createdBefore payrollMonth expiresAt expires_at ToDateTime FromDateTime EndDate StartDate
 
 [customer name]
 Name of the {payer}
@@ -1426,6 +1531,19 @@ Sobrenome
 names: lastName last_name surname familyName secondName nomFamille apelido sobrenome lname
 
 [biller]
+Name of the {inst}
+Name of the {inst}
+Name of the {inst} that is paid
+Registered name of the {inst}
+{inst} name
+Code of the {inst}
+Code of the {inst} that is paid
+{inst} code
+Id of the {inst}
+{inst} id
+{inst} that is paid
+{inst} that receives the money
+Which {inst} is paid
 Code of the biller
 Code of the biller that is paid
 Code of the biller, as in the list of billers
@@ -1470,7 +1588,20 @@ Nom du facturier
 Código da entidade
 Entidade a pagar
 Nome da entidade
-names: billerCode billerId biller biller_code merchantCode merchantId merchant payeeCode payee companyCode company institutionCode schoolCode serviceProvider spCode SpCode paybill shortCode businessShortCode till tillNumber utilityCode billerName merchantName codeFacturier facturier entidade codigoEntidade providerCode
+Name of the school
+Name of the company
+Name of the institution
+Name of the hospital
+Name of the utility that is vended for
+Name of the service provider
+Code of the school
+Code of the hospital
+Code of the service, that is the biller, that the payment is for
+Utility code from the list of billers
+Service provider code
+Shortcode of the organisation that receives the payment
+The organization's shortcode used to identify an organization and receive the transaction
+names: billerCode billerId biller school.name company.name institution.name hospital.name merchant.name biller.name schoolName companyName institutionName biller_code merchantCode merchantId merchant payeeCode payee companyCode company institutionCode schoolCode serviceProvider spCode SpCode paybill shortCode businessShortCode till tillNumber utilityCode billerName merchantName codeFacturier facturier entidade codigoEntidade providerCode school.name schoolCode utilitycode serviceCode BusinessShortCode SpCode
 
 [caller]
 Id that BRAND gave to the {us}
@@ -1572,7 +1703,18 @@ Who you are
 Your id at BRAND
 Your code at BRAND
 Code of the partner: {us}
-names: partnerId partnerCode partner clientId client_id vendorId vendorCode vendor username userName user apiUser login userId institutionId institutionCode bankCode senderId sender source sourceSystem system applicationId appId appCode agentId agentCode merchantId originator PspCode PspName channelId consumerKeyId requester requestor caller accountId partnerName codePartenaire identifiantPartenaire utilisateur utilizador codigoParceiro header.sender collectionAccount spId auth.username usr loginName partnerKey
+Unique identifier of the payment vendor, supplied by us
+Allocated by the vending host
+Allocated to the vendor by the host
+Id assigned to you by the switch
+The API username that was created for the client
+Identification of the source
+System from where the request is sent
+Name of the aggregator
+Name of the PSP, as registered
+Vendor id, the float account that is debited
+Identifiant de l'opérateur fourni par BRAND
+names: partnerId partnerCode partner clientId client_id vendorId vendorCode vendor username userName user apiUser login userId institutionId institutionCode bankCode senderId sender source sourceSystem system applicationId appId appCode agentId agentCode merchantId originator PspCode PspName channelId consumerKeyId requester requestor caller accountId partnerName codePartenaire identifiantPartenaire utilisateur utilizador codigoParceiro header.sender collectionAccount spId auth.username usr loginName partnerKey requestSource sourceId paymentVendorCode vendorNumber aggregator TerminalId PspName vendor identifiant_operateur
 
 [secret]
 Password
@@ -1696,7 +1838,15 @@ How the money came in
 Source of the money: CASH, BANK or WALLET
 Tender: cash, card, mobile
 Pay mode code
-names: paymentMethod paymentMode paymentType payment_method payMode payMethod mode method paymentChannel paymentInstrument paymentOption tenderType instrument PaymentMode pay_channel PyrPayMode UsdPayChnl channel fundingSource modePaiement moyenPaiement modeReglement formaPagamento meioPagamento tipoPagamento payType payment_type CHN tender collectionMode moneySource MODE
+CASH or CHEQUE or MOBILE
+CASH, CHEQUE, CREDITCARD, MOBILE
+Used payment channel: MOB for mobile, BANK for a branch, ATM, POS
+Canal d'encaissement : 1 = guichet, 2 = mobile money, 3 = banque
+Canal d'encaissement
+Guichet, banque ou mobile money
+Payment method selected by the user
+Id of the payment method that the user chose
+names: paymentMethod paymentMode paymentType payment_method payMode payMethod mode method paymentChannel paymentInstrument paymentOption tenderType instrument PaymentMode pay_channel PyrPayMode UsdPayChnl channel fundingSource modePaiement moyenPaiement modeReglement formaPagamento meioPagamento tipoPagamento payType payment_type CHN tender collectionMode moneySource MODE UsdPayChnl methodofPayment
 
 [operator]
 Name of the mobile operator
@@ -1860,7 +2010,12 @@ Posting type
 Business transaction code
 JACKPOT or QUICK
 Type of vend: CREDIT or FREE
-names: transactionType txnType txn_type type operation operationType action command requestType messageType serviceType transactionCode processingCode purpose purposeCode paymentPurpose category paymentCategory commandId function method txnCode typeTransaction typeOperation tipoTransacao tipo eventType paymentFor revenueType trxType documentType postingType vendType entryType txnKind DOCTYPE
+Message type indicator: 0200 for a vend request
+U50000 to vend a token, 310000 for a customer info request
+Processing code of the message
+The transaction type specified during the payment request
+Payment option of the bill: 1 - Full, 2 - Partial, 3 - Exact
+names: transactionType txnType txn_type type operation operationType action command requestType messageType serviceType transactionCode processingCode purpose purposeCode paymentPurpose category paymentCategory commandId function method txnCode typeTransaction typeOperation tipoTransacao tipo eventType paymentFor revenueType trxType documentType postingType vendType entryType txnKind DOCTYPE mti TransactionType BillPayOpt
 
 [product]
 Code of the {package}
@@ -1940,7 +2095,13 @@ Route that is booked
 Fund the money goes to
 WALLET or FIXED, the product of the account
 Product of the account that is opened
-names: packageCode package packageId bundleId bundle bundleCode bouquet bouquetCode planId plan planCode productId product productCode product_code productName itemCode item sku serviceCode serviceId service tariff tariffCode tariffClass offerId offer currentPackage currentPlan variationCode route seat seatNo codeForfait forfait codeProduit bouquetActuel codigoPacote pacote codigoProduto servico fundCode className game svc fuelType cylinderSize ticketClass account.product productKey
+Payment code of the payment item
+Code of the payment item, from the list of items
+Userkey of the product that is paid for
+Product that is vended
+Group that the member joins
+Code of the group that the member joins
+names: packageCode package packageId bundleId bundle bundleCode bouquet bouquetCode planId plan planCode productId product productCode product_code productName itemCode item sku serviceCode serviceId service tariff tariffCode tariffClass offerId offer currentPackage currentPlan variationCode route seat seatNo codeForfait forfait codeProduit bouquetActuel codigoPacote pacote codigoProduto servico fundCode className game svc fuelType cylinderSize ticketClass account.product productKey productUserkey paymentItem group_code productName
 
 [count]
 Number of months
@@ -2162,7 +2323,17 @@ Header text
 Item text
 Whatever the payer wrote
 Text for the ledger
-names: narration narrative note notes remark remarks comment comments description memo paymentDescription paymentDetails details transactionDescription reason additionalInfo info freeText libelle commentaire motif descricao observacao comentario paymentNarration text message desc order_info trxDesc headerText itemText statementText paymentText NARR narr advice.headerText bookingText
+Message that will be written in the payer transaction history message field
+Message that the payer sees in his history
+Message that will be written in the payee transaction history note field
+Shown to the customer when the operator allows it
+Shown to the customer
+Shown on the phone of the customer
+Text that the customer sees on his phone
+What the customer reads when he confirms
+Any additional information or comment that can be sent along
+Additional comment that is sent along with the request
+names: narration narrative note notes remark remarks comment comments description memo paymentDescription paymentDetails details transactionDescription reason additionalInfo info freeText libelle commentaire motif descricao observacao comentario paymentNarration text message desc order_info trxDesc headerText itemText statementText paymentText NARR narr advice.headerText bookingText payerMessage payeeNote TransactionDesc transactionDesc metadata.description payment.description
 
 [email]
 Email
@@ -2289,7 +2460,10 @@ Country of birth
 Country that issued the document
 Residence country of the customer
 Citizenship
-names: nationalId national_id idNumber idNo identityNumber passportNumber passportNo documentNumber documentType idType identityType nin nrc ssn gender sex maritalStatus occupation nationality numeroPiece typePiece sexe bilheteIdentidade numeroDocumento tipoDocumento nida birthCountry residenceCountry issuingCountry nationalityCode
+Number of the document chosen in the id type
+As on the national ID
+Type of the identity document of the member
+names: nationalId national_id idNumber idNo identityNumber passportNumber passportNo documentNumber documentType idType identityType nin nrc ssn gender sex maritalStatus occupation nationality numeroPiece typePiece sexe bilheteIdentidade numeroDocumento tipoDocumento nida birthCountry residenceCountry issuingCountry nationalityCode id_type id_number
 
 [link]
 Address that is called with the result
@@ -2438,7 +2612,9 @@ Point de vente
 Código do agente
 Balcão
 Terminal
-names: agentCode agentNumber agent tellerId teller cashier cashierId terminalId terminal terminalNumber deviceId device posId branchCode branchId outlet outletId storeId store shopId ipAddress ip clientIp imei codeAgence caissier guichet pointVente balcao operatorId enteredBy createdBy
+Terminal of the vendor
+Terminal of the vendor, POS001 when there are no terminals
+names: agentCode agentNumber agent tellerId teller cashier cashierId terminalId terminal terminalNumber deviceId device posId branchCode branchId outlet outletId storeId store shopId ipAddress ip clientIp imei codeAgence caissier guichet pointVente balcao operatorId enteredBy createdBy terminalID
 
 [result code]
 Result code
@@ -2549,7 +2725,11 @@ COMMITTED, RESERVED or ABORTED
 true when the account was created
 true when the customer was found
 Says whether the order was taken
-names: resultCode responseCode statusCode returnCode respCode code status success result rc ResultCode StatusCode TrxStsCode responseStatus state ok isSuccess successful found valid exists accepted acknowledged batchStatus resultat codeRetour codeReponse statut codigoResposta codigoRetorno resultado estado sucesso retCode resp_code outcome header.status errorFlag res RSP rsp created Outcome ack result.code status.code transferState committed sold accepted
+Status code of the post
+Outcome of the request
+131 when the authentication was successful
+7101 is Successful, others are errors
+names: resultCode responseCode statusCode returnCode respCode code status success result rc ResultCode StatusCode TrxStsCode responseStatus state ok isSuccess successful found valid exists accepted acknowledged batchStatus resultat codeRetour codeReponse statut codigoResposta codigoRetorno resultado estado sucesso retCode resp_code outcome header.status errorFlag res RSP rsp created Outcome ack result.code status.code transferState committed sold accepted TrxStsCode PostError returnCode authStatusCode response_code resultcode
 
 [result text]
 Text of the result
@@ -2613,7 +2793,11 @@ Resp text
 Resp msg
 Answer in words
 Says what happened
-names: message msg responseMessage resultMessage statusMessage description responseDescription resultDescription resultDesc ResultDesc statusDescription statusDesc responseDesc returnMessage text resultText remark narrative info detail details display libelle libelleRetour messageRetour mensagem descricao descricaoResultado mensagemResposta respDesc messageText body.narrative RMSG rmsg rd rspText msgText status.text result.text
+Short validation result description
+Meaning of the response code
+Message of the utility
+Libellé du code
+names: message msg responseMessage resultMessage statusMessage description responseDescription resultDescription resultDesc ResultDesc statusDescription statusDesc responseDesc returnMessage text resultText remark narrative info detail details display libelle libelleRetour messageRetour mensagem descricao descricaoResultado mensagemResposta respDesc messageText body.narrative RMSG rmsg rd rspText msgText status.text result.text ErrorDesc response_msg narrative
 
 [error code]
 Error code
@@ -2698,7 +2882,10 @@ Raison de l'échec
 Text, only when the status is not 0
 Only when the payment is refused
 Empty when it worked, otherwise the reason
-names: errorMessage error_message errorMsg errorDescription errorDesc errorText error error.message errors faultstring reason failureReason declineReason rejectReason cause why errorDetail errMsg info messageErreur motifRejet raison mensagemErro descricaoErro motivo remark fault.reason exception cause rejectReason motif refusalReason why errorInformation.errorDescription note
+What was wrong, one line for each problem
+List of the problems
+Problems that were found
+names: errorMessage error_message errorMsg errorDescription errorDesc errorText error error.message errors faultstring reason failureReason declineReason rejectReason cause why errorDetail errMsg info messageErreur motifRejet raison mensagemErro descricaoErro motivo remark fault.reason exception cause rejectReason motif refusalReason why errorInformation.errorDescription note errors.0 problems
 
 [token]
 Token
@@ -2749,6 +2936,9 @@ Digits that the customer types into the meter
 Digits to load the units
 Vend token
 Token number, 20 digits
+Token, units and tariff separated by |
+PIN or token for prepaid services
+Prepaid token
 names: token tokenValue tokenNumber electricityToken energyToken rechargeToken rechargeCode rechargePin voucherCode voucherPin voucher pinCode stsToken meterToken tokenCode unlockCode activationCode creditToken jeton codeRecharge codigoRecarga recarga tokens.0.value token1 prepaidToken TokenNumber tokenNo stsCode vendToken
 
 [payment state]
@@ -2790,6 +2980,8 @@ Estado do pagamento: PAGO, PENDENTE ou FALHADO
 SETTLED when the money reached the biller, REJECTED when the biller refused it
 1 = paid, 2 = still open, 3 = failed
 COMMITTED, RESERVED or ABORTED
+TS (Transaction Success), TF (Transaction Failed), TIP (Transaction in Progress)
+SUCCESS, PENDING or FAIL
 names: paymentStatus transactionStatus txnStatus trxStatus paymentState transactionState status state originalStatus payment_status statutPaiement statutTransaction estadoPagamento estadoTransacao finalStatus txn_status orderStatus processingStatus paymentState transferState settlementStatus
 
 [account state]
@@ -2891,7 +3083,12 @@ Categoria do cliente
 WALLET or FIXED
 SAVINGS, WALLET or FIXED
 Product that is opened for the customer: WALLET or FIXED
-names: accountType account_type acctType customerType customer_type customerCategory category customerClass meterType partyType payerType typeCompte typeClient tipoConta tipoCliente accountClass accountCategory memberType identifierType clientType productType
+MSISDN, EMAIL or PARTY_CODE
+MSISDN or ACCOUNT_ID
+Type of the number of the party: MSISDN, EMAIL
+Which kind of number identifies the payer: MSISDN, IBAN or EMAIL
+Kind of identifier, such as MSISDN
+names: accountType account_type acctType customerType customer_type customerCategory category customerClass meterType partyType payerType typeCompte typeClient tipoConta tipoCliente accountClass accountCategory memberType identifierType clientType productType payer.partyIdType partyIdType idType payer.idType payee.partyIdType
 
 [status we send]
 Status of the payment at the {us}
@@ -3170,7 +3367,21 @@ Amount of time to wait
 Number of units to wait before the next attempt
 Maximum number of items in the answer
 Number of messages to return
-names: title sort sortBy order orderBy filter query q search cursor nextCursor offset limit skip webhookId eventId fileId taskId ruleId jobId projectId resourceId resourceType entityType objectType object kind color colour make model width height weight size image photo picture logo attachment fileName content address chainId blockNumber gas publicKey certificate algorithm keyId risk score rating priority severity level points tags labels keywords metadata echo data permissions scope grantType tokenType expiresIn ttl timeout retries browser os menu position index relationship nextOfKin employer income frequency interval timezone encoding locationId departmentName grade class dependants
+Token that allows the payment to be completed without another authorisation
+Token for the checkout page
+Token that stands for the card
+Token of the saved card
+Signed token of the payment link
+Category code of the merchant, ISO 18245
+ISO 18245 category code
+Maximum number of instructions
+Total number of records per page
+Routing number of the bank account
+Bank account routing number
+Name of the bank where the account is held
+Bank branch of the account
+Payment context
+names: title sort sortBy order orderBy filter query q search cursor nextCursor offset limit skip webhookId eventId fileId taskId ruleId jobId projectId resourceId resourceType entityType objectType object kind color colour make model width height weight size image photo picture logo attachment fileName content address chainId blockNumber gas publicKey certificate algorithm keyId risk score rating priority severity level points tags labels keywords metadata echo data permissions scope grantType tokenType expiresIn ttl timeout retries browser os menu position index relationship nextOfKin employer income frequency interval timezone encoding locationId departmentName grade class dependants cardToken redirectAuthToken paymentToken checkoutToken routingNumber merchantCategoryCode mcc
 """
 
 # Names that say nothing or lead astray: what the description says must win over them.

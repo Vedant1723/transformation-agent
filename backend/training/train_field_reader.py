@@ -99,9 +99,9 @@ def fields(blocks, each):
         for i in range(each):
             side = rnd.choice(SIDES.get(title, BOTH))
             chance, value = rnd.random(), example_of(title) if rnd.random() < .5 else ''
-            text = '' if chance < .1 else described(lines[i % len(lines)] if i < 3 * len(lines) else rnd.choice(lines))
+            text = '' if chance < .22 else described(lines[i % len(lines)] if i < 3 * len(lines) else rnd.choice(lines))
             who = rnd.random()
-            path = restyled(rnd.choice(names)) if not text or who < .55 else [rnd.choice(VAGUE)] if who < .8 else restyled(rnd.choice(every))
+            path = restyled(names[i % len(names)] if not text and i < 4 * len(names) else rnd.choice(names)) if not text or who < .55 else [rnd.choice(VAGUE)] if who < .8 else restyled(rnd.choice(every))
             made.append((path, text, value, type_of(value), side, title))
     return made
 
@@ -138,7 +138,7 @@ def fitted(x, y, classes, allowed, strength):
     return optimize.minimize(loss, np.zeros(wide * classes), jac=True, method='L-BFGS-B', options={'maxiter': 160, 'maxcor': 8}).x.reshape(wide, classes)
 
 
-def trained(blocks, each, strength=2e-5):
+def trained(blocks, each, strength=1e-5):
     names, rows = list(blocks), fields(blocks, each)
     known = {word for lines, _ in blocks.values() for line in lines for _ in range(12) for word in field_reader.tokens(re.sub('BRAND|NOUN', ' ', filled(line)))} | {'BRAND', '#'}
     x, at = matrix(rows, known)
@@ -177,7 +177,7 @@ def score(model, rows):
 
 if __name__ == '__main__':
     asked = argparse.ArgumentParser()
-    asked.add_argument('--check', action='store_true'); asked.add_argument('--each', type=int, default=1400)
+    asked.add_argument('--check', action='store_true'); asked.add_argument('--each', type=int, default=2400)
     asked = asked.parse_args()
     blocks = corpus()
     print(len(blocks), 'kinds of fields,', sum(len(lines) for lines, _ in blocks.values()), 'sentences,', sum(len(names) for _, names in blocks.values()), 'names')

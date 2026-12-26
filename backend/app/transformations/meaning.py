@@ -89,7 +89,7 @@ error: error err erreur erro
 success: success successful succeeded succes sucesso
 external: external ext externe externo
 original: original orig origine
-expiry: expiry expiration exp echeance validade vencimento
+expiry: expiry expiration expires expire expired exp echeance validade vencimento
 birth: birth dob naissance nascimento nacimiento
 student: student pupil learner eleve etudiant aluno mwanafunzi
 policy: policy police apolice

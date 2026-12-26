@@ -19,6 +19,8 @@ READ, SURE = .75, .9  # How likely a reading has to be to count, and to need nob
 ALIKE = {'receiver phone': 'phone', 'amount due': 'amount', 'total with fee': 'amount', 'first name': 'customer name', 'last name': 'customer name'}
 # What only the customer or a person at the partner knows. Nothing that we send already can be it.
 NOT_OURS = {'product', 'count', 'other date', 'earlier value', 'identity', 'email', 'place', 'session', 'seller', 'other amount', 'balance', 'fee', 'secret', 'link'}
+# These differ from one payment to the next, so the value of an example is never the one to send.
+CHANGES = {'phone', 'receiver phone', 'account', 'amount', 'amount due', 'total with fee', 'reference', 'date', 'currency', 'country', 'customer name', 'first name', 'last name', 'note'}
 # A field called type that stands for one of these says which kind it is.
 TYPED = {'phone', 'receiver phone', 'account', 'reference', 'identity', 'customer name', 'biller', 'caller'}
 NO_CODE = 'The country code of the phone number is not known. Choose how it is written'
@@ -86,7 +88,7 @@ def contradicts(sense, source, mine):
     if not sense or not sense.told or sense.chance < READ or not source or source[0] in '=@':
         return False
     part = mine.get(source, '')
-    if same(sense.part, part) or sense.part in ('container', 'something else', 'switch', 'version'):
+    if same(sense.part, part) or sense.part in ('something else', 'switch', 'version') or sense.part == 'container' and not re.match(r'(?i)\W*(?:an? |the )?(?:json |xml )?(?:object|list|array|map|collection|set) ', sense.text):
         return False
     if not part:
         return sense.part in NOT_OURS and sense.chance >= SURE or sense.part in ('phone', 'amount', 'currency', 'country', 'date') and sense.chance >= SURE
@@ -151,10 +153,29 @@ def ours_among(part, codes, preset, about=(), country=''):
     return None
 
 
+_CASH = {'cash', 'especes', 'espece', 'numerario', 'dinheiro', 'card', 'carte', 'cartao', 'bank', 'banque', 'banco', 'cheque', 'branch', 'guichet', 'balcao', 'agent', 'pos', 'atm', 'teller', 'counter', 'transfer', 'creditcard', 'eft', 'virement', 'transferencia'}
+
+
+def _means_of_payment(codes):
+    """The value for us in a list such as cash, bank and mobile money, or ''. It has to be the only one that is ours, beside at least one that is not."""
+    if len(codes) < 2:
+        return ''
+    each = {value: _words_of(value, said) for value, said in codes.items()}
+    others = [value for value, has in each.items() if has & _CASH and not has & (_PAID_WITH[0] | _PAID_WITH[1])]
+    for wanted in _PAID_WITH[:3]:
+        ours = [value for value, has in each.items() if has & wanted and value not in others]
+        if ours:
+            return ours[0] if len(ours) == 1 and others else ''
+    return ''
+
+
 def _topic_of(codes, about):
     """The one value that is what the API is about: WATER at the water company."""
     fitting = [value for value, said in codes.items() if _words_of(value, said) & (set(about) - {'account', 'customer', 'payment', 'service', 'pay'})]
     return fitting[0] if len(fitting) == 1 else ''
+
+
+_RIVALS = {'mtn', 'safaricom', 'vodacom', 'orange', 'moov', 'tigo', 'vodafone', 'telkom', 'halotel', 'africell', 'zamtel', 'tnm', 'glo', '9mobile', 'etisalat', 'mpesa', 'tigopesa', 'togocom', 'wave', 'unitel', 'movitel', 'tmcel', 'econet', 'ecocash', 'netone', 'onemoney', 'telecel', 'lonestar', 'mixx', 'mixxbyyas', 'emola', 'mkesh', 'togo'}
 
 
 def styled(value, like):
@@ -197,10 +218,24 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
     for name, row in rows.items():
         sense = senses.get(name)
         source = str(row.get('source_field') or '')
-        if not sense or not (sense.told or sense.codes) or row.get('rule') or re.search(r'\.\d+(\.|$)', source):
+        if not sense or row.get('rule') or re.search(r'\.\d+(\.|$)', source):
             continue
         part, leaf = sense.part, str(path_of(name)[-1])
         example = values.get(name) if values.get(name) not in ('', None) else ''
+        if not (sense.told or sense.codes):
+            # Without a word about it, only what the example shows counts: another operator's name, and how a country or a currency is written.
+            rival = re.sub(r'[^a-z0-9]', '', str(example).lower())
+            if rival and any(rival == one or rival in (one + 'money', one + 'momo', one + 'mobilemoney') for one in _RIVALS) and (sense.part == 'operator' or set(words(leaf)) & {'operator', 'network', 'provider', 'telco', 'mno', 'wallet', 'carrier', 'issuer', 'correspondent', 'psp'}):
+                money = re.search(r'(?i)([ _-]?)(?:mobile[ _-]?)?(?:money|momo)$', str(example))
+                row.update(source_field='=' + styled('airtel' + (money[1] + 'money' if money else ''), example), reason=f'{example} is another operator. Ours is Airtel', confidence=.95, check=False)
+                for key in ('suggestions', 'fixed'):
+                    row.pop(key, None)
+                settled.add(name)
+            elif source and part_of.get(source) in ('country', 'currency') and example != '':
+                form = field_sense.country_form('', example, leaf) if part_of[source] == 'country' else field_sense.currency_form('', example)
+                if form:
+                    formats[name] = form
+            continue
         sure, least = field_sense.certain(sense, example, path_of(name)), READ if source else .55
         flag = isinstance(example, bool)
 
@@ -222,13 +257,37 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
             """Our field for a part: the one that fills it already, or the plainest."""
             return source if same(part_of.get(source, ''), what) and source else (mine.get(what) or [''])[0]
 
-        if 'type' in words(leaf) and example != '' and not flag and (part in TYPED and sense.chance >= .4 or part_of.get(source) in TYPED):
+        def filled_by_ours(one):
+            return bool(one) and one[0] not in '=@'
+
+        means = _means_of_payment(sense.codes)
+        if means:
+            # Cash, bank or mobile money: whatever the field is called, it asks how the customer paid.
+            give('=' + means)
+            continue
+        if 'type' in words(leaf) and len(sense.codes) > 1 and part not in ('payment method', 'kind of transaction', 'channel', 'product'):
+            # Which kind of number stands beside it: ours is a phone number.
+            numbers = [value for value, said in sense.codes.items() if _words_of(value, said) & {'phone', 'msisdn', 'mobile'}]
+            if len(numbers) == 1 and part_of.get(source, '') in ('', 'phone'):
+                give('=' + numbers[0])
+                continue
+        if 'type' in words(leaf) and example != '' and not flag and not (len(sense.codes) > 1 and str(example) not in sense.codes) and (part in TYPED and sense.chance >= .4 or part_of.get(source) in TYPED):
             # payer.idType: MSISDN says what kind of number stands beside it, and it is no number itself.
             give(f'={example}', str(example).lower() not in sense.text.lower())
             continue
         own_kind = (mine.get('kind of account') or [''])[0]
         if own_kind and str(flat.get(own_kind)).strip().casefold() in {value.casefold() for value in sense.codes} and len(sense.codes) > 1:
             give(own_kind)  # Both sides use the same words for it.
+            continue
+        changing = part in CHANGES and sense.chance >= READ or part_of.get(source) in CHANGES or roles.role(path_of(name), example)[0] in ('amount', 'account', 'phone', 'reference', 'date', 'currency')
+        if example != '' and not flag and str(example) in sense.codes and part != 'kind of account' and not matching.SECRETS.search(leaf) and (not changing or 'type' in words(leaf)) and (
+                len(sense.codes) == 1 or _topic_of(sense.codes, topic) == str(example)):
+            give(f'={example}')  # “0200 for a vend request”, “U50000 to vend a token”
+            continue
+        if set(words(leaf)) & {'type', 'mode', 'kind', 'category', 'class'} and part in CHANGES and (sense.part not in TYPED):
+            # The type of a voucher is no amount, however much its description speaks of amounts.
+            if filled_by_ours(source):
+                give(f'={example}', True) if example != '' else ask()
             continue
         if matching.SECRETS.search(leaf) and part == 'secret' or sense.chance < least and not sense.fixed:
             continue
@@ -267,7 +326,15 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
             form = f'minor:{len(str(example))}' if filled_up else 'times:100' if document_formats.in_cents(sense.text) and not (proposed and proposed[0].startswith('minor')) else ''
             if not form and re.search(r'(?i)\b(?:two|2)\s+decimals?(?:\s+places?)?\b|\bdeux d[ée]cimales\b|\bduas casas decimais\b', sense.text) and not isinstance(example, (int, float)):
                 form = 'decimals:2'
-            if form and form != 'decimals:2' and (not money or money in places.WHOLE):
+            if form == 'times:100' and money in places.WHOLE and not re.search(r'(?i)\bcents?\b|centime|\b100\b|\b\d+[.]\d\d\b', re.sub(r'(?i)\b(?:KES|USD|EUR|NGN|ZMW|TZS|GHS)\s*[\d.,]+|[\d.,]+\s*(?:KES|USD|EUR|NGN|ZMW|TZS|GHS)\b', '', sense.text)):
+                form = ''  # The smallest unit of a currency without cents is the franc or the shilling itself.
+                if not fits:
+                    give(field, not sure)
+                settled.add(name)
+                continue
+            if form == 'times:100' and re.fullmatch(r'\d+\.\d*[1-9]\d*', str(example)):
+                give(field, True, f'{sense.quote()}. Its example, {example}, is not written that way', form)
+            elif form and form != 'decimals:2' and (not money or money in places.WHOLE):
                 give(field, True, f'{sense.quote()}, {WHOLE_UNITS.format(money)}' if money else sense.quote(), form)
             elif fits and not form:
                 settled.add(name)
@@ -343,9 +410,15 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
             if field and (not fits or most):
                 give(field, not sure, '', f'max:{most}' if most and most < 100 else '')
         elif part == 'biller':
-            field = ours_for('biller')
-            if field and not fits:
-                give(field, True)
+            field, called = ours_for('biller'), set(words(leaf)) | set(tokens(sense.text)[:2])
+            better = [one for one in mine.get('biller', []) if set(words(path_of(one)[-1])) == ({'name'} if 'name' in called else {'code'})]
+            field = better[0] if better and {'name', 'code'} & called else field
+            if field and re.fullmatch(r'\d+', str(example)) and not re.fullmatch(r'\d+', str(flat.get(field))):
+                give(f'={example}', True, f'{sense.quote()}. It is a number of the partner, and ours is a word. Enter the one for this biller')
+            elif field and field != source and fits:
+                give(field, bool(row.get('check')))
+            elif field and (not fits or re.search(r'(?i)\b(?:as )?(?:registered|assigned|allocated|given|configured|issued|defined|listed)\b|\blist of\b|\bcatalogue\b', sense.text)):
+                give(field, True, f'{sense.quote()}. Is it the code that we use for this biller?')
         elif part == 'caller':
             if wrong or not source:
                 if example:
@@ -385,10 +458,19 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
             chosen = ours_among(part, sense.codes, preset, topic, country)
             if chosen:
                 give('=' + chosen[0], not chosen[1])
+            elif str(example) in sense.codes and len(sense.codes) == 1:
+                give(f'={example}')
+            elif part in ('operator', 'caller') and 'airtel' in str(example).lower():
+                give(f'={example}')
+            elif part == 'operator' and (not sense.codes or not example) and not re.search(r'(?i)\b(?:operator|network|mno|telco|wallet|psp|carrier|mobile|provider|op[ée]rat\w+|r[ée]seau|rede)\b', f'{" ".join(words(leaf))} {sense.text}'):
+                if filled:
+                    ask()
             elif part == 'operator' and (not sense.codes or not example):
                 shown = document_formats.example(sense.text) or example
                 name_us = 'airtel_money' if '_money' in str(shown).lower() else 'airtelmoney' if str(shown).lower().endswith('money') else 'airtel'
                 give('=' + styled(name_us, shown), not (sure and shown))
+            elif part in ('payment method', 'operator') and len(sense.codes) > 1 and example != '':
+                give(f'={example}', True, f'{sense.quote()}. Which of these is ours, the document does not say')
             elif sense.default:
                 give('=' + sense.default)
             elif part == 'language' and not example:
@@ -492,7 +574,7 @@ def _own_reference(senses, fresh, good, preset):
         alone = len(ranked) == 1 or ranked[0][:3] < ranked[1][:3] and (told or ranked[0][4] - ranked[1][4] >= .3 or ranked[0][0] < ranked[1][0])
         return (ranked[0][3], ranked[0][4] >= READ or len(ranked) == 1 and ranked[0][4] >= .5 or told and ranked[0][4] >= .6) if alone else ('', False)
     # Nothing is called a reference, and one number is left: the number of the permit, the ticket or the document that was made.
-    return (left[0], bool(senses[left[0]].text)) if len(left) == 1 and preset['id'] == 'ProcessTxn' else ('', False)
+    return (left[0], senses[left[0]].told and bool(set(tokens(senses[left[0]].text)) & {'id', 'number', 'reference', 'code'})) if len(left) == 1 and preset['id'] == 'ProcessTxn' else ('', False)
 
 
 def _state(name, sense, value):
@@ -642,13 +724,13 @@ def _says_why(senses, good, bad):
     ranked = []
     for name in {**bad, **good}:
         sense, shown = senses.get(name), bad.get(name) if name in bad else ''
-        if not sense or _in_list(name) or isinstance(shown, (bool, int, float)) or name not in bad and good.get(name) not in ('', None):
+        if not sense or isinstance(shown, (bool, int, float)) or name not in bad and good.get(name) not in ('', None):
             continue
         each = dict(sense.ranked)
         much = each.get('error text', 0) + each.get('result text', 0) * (1 if name in bad else 0)
         words_in_it = len(str(shown or '').split())
         if much >= .4 or much >= .2 and words_in_it > 1:
-            ranked.append((round(much + (.4 if words_in_it > 1 else 0) - (.3 if words_in_it == 1 and re.fullmatch(r'[A-Z0-9_.-]+', str(shown)) else 0), 2), -name.count('.'), name))
+            ranked.append((round(much - (.3 if _in_list(name) else 0) + (.4 if words_in_it > 1 else 0) - (.3 if words_in_it == 1 and re.fullmatch(r'[A-Z0-9_.-]+', str(shown)) else 0), 2), -name.count('.'), name))
     return max(ranked)[2] if ranked else ''
 
 

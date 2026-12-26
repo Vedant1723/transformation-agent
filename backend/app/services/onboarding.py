@@ -146,9 +146,20 @@ def with_values(payload, fmt, values):
     changed = json.loads(json.dumps(payload))
     for path, value in values.items():
         node = changed
-        for part in path[:-1]:
-            node = node[part] if isinstance(node, list) else node.setdefault(part, {})
-        node[path[-1]] = value
+        for part, after in zip(path[:-1], path[1:]):
+            fresh = [] if isinstance(after, int) else {}
+            if isinstance(node, list):
+                if part >= len(node):
+                    node.append(fresh)
+                node = node[part]
+            else:
+                if node.get(part) is None:
+                    node[part] = fresh
+                node = node[part]
+        if isinstance(node, list) and path[-1] >= len(node):
+            node.append(value)
+        else:
+            node[path[-1]] = value
     return changed
 
 
@@ -336,14 +347,20 @@ def run_tests(data, context, source, failure, preset, user, db):
 
 def quoted(side, rows):
     """The checks that the document plan has for a request, each with the words of the document, and blanks for what may be missing. rows: the mapping as it is now."""
-    filling, converted = {}, set()
+    filling, converted, planned = {}, set(), {}
     for name, source in (side.get('mappings') or {}).items():
+        planned.setdefault(source, []).append(name)
         if (rows.get(name) or {}).get('source_field') == source:
             filling.setdefault(source, []).append(name)
             if (rows[name].get('format') or 'none') != 'none':
                 converted.add(name)
     # A field that something else fills now, and a value that is converted on its way, are not checked with the plan's limits.
-    holds = lambda rule: rule['field'] in filling and (rule['type'] == 'required' or not all(name in converted for name in filling[rule['field']]))
+    def holds(rule):
+        still = filling.get(rule['field'], [])
+        # One field of ours can fill two of the partner's. The line of the document says which of them a rule is about.
+        about = [name for name in planned.get(rule['field'], []) if re.search(rf'(?<![\w.]){re.escape(label(name))}(?!\w)', rule['evidence'])]
+        still = [name for name in still if not about or name in about]
+        return bool(still) and (rule['type'] == 'required' or not all(name in converted for name in still))
     rules = [{'field': r['field'], 'type': r['type'], **({'value': r['value']} if r['value'] is not None else {}),
               'message': _why_stopped(r), 'on_failure': 'stop'} for r in side.get('rules') or [] if holds(r)]
     needed = {r['field'] for r in rules}
@@ -387,7 +404,7 @@ def build(direction, ours, partner, preset, failure, request, user, db):
                 reasons[one['target']] = rows[one['target']]['reason']
             ruled |= {one['target'] for one in turned}
             changes['conditions'] = [c for c in first['conditions'] if c['target'] not in ruled] + turned
-            payload, more = request_gaps.fill(rows, payload, partner.fields, values, preset['id'], {*said, *settled, *ruled}, made, asked, {name: understanding.ALIKE.get(sense.part, sense.part) for name, sense in senses.items() if sense.told and sense.chance >= understanding.READ})
+            payload, more = request_gaps.fill(rows, payload, partner.fields, values, preset['id'], {*said, *settled, *ruled}, made, asked, {name: understanding.ALIKE.get(sense.part, sense.part) for name, sense in senses.items() if sense.told and sense.chance >= (.5 if sense.part == 'something else' else understanding.READ)})
             added += more
             unknown = made | {name for name, value in values.items() if value in ('', None)}
             more, written, look = document_formats.conversions_for({name: row for name, row in rows.items() if name not in formats and name not in ruled}, {f.path: f.description or '' for f in partner.fields if f.path}, unknown, fields_of(payload, fmt))
@@ -525,6 +542,11 @@ def build(direction, ours, partner, preset, failure, request, user, db):
         row['reason'] = reasons.get(row['target_field']) or row['reason']
         if row['target_field'] in unsure:
             row['check'] = True
+        sense = senses.get(row['target_field'] if sent else row['source_field'])
+        if row['reason'] == 'Explicit mapping' and sense and sense.told and sense.chance >= .6:
+            row['reason'] = sense.quote()  # What the plan is sure of, it is sure of because the document says so.
+        if row['source_field'] in added and set(matching.words(label(row['target_field']))) == {'name'} and not structure.party(tuple(row['target_field'].split('.'))) and row['target_field'] not in reasons and not (senses.get(row['target_field']) and senses[row['target_field']].told):
+            row['check'] = True  # A name alone can be the one of anybody.
         if row['source_field'] in added and not row.get('check'):
             row['reason'] = f"{row['source_field']} was added to our request, because this partner needs it"
         whole = next((one for one in lists if row['source_field'].startswith(one + '.')), None)

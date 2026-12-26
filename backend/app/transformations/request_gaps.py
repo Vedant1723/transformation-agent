@@ -185,7 +185,7 @@ def fill(rows, ours, fields, values, preset, said=(), made=(), asked=None, reads
     for name, row in rows.items():
         if name in said or name in before or name in asked or not telling(name) or isinstance(values.get(name), bool) or in_list(name) or row.get('rule') or not (open_one(row) or row.get('fixed') or row.get('check')) or matching.SECRETS.search(name.split('.')[-1]):
             continue
-        part, sure = roles.by_description(described[name])
+        part, sure = roles.by_description(described[name]) if not set(roles.words(_leaf(name))) & {'type', 'mode', 'kind'} else ('', False)
         quoted = f'The document says: “{described[name].strip().rstrip(".")[:120]}”'
         if not sure or reads.get(name) and reads[name] != part:
             continue

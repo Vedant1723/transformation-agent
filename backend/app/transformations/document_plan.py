@@ -16,8 +16,10 @@ from lxml import etree
 
 from app.transformations import billing_terms, document_codes, matching, purpose, reply_outcome
 from app.transformations.document_parser import canonical
+from app.transformations.field_reader import reader
 from app.transformations.languages import english
-from app.transformations.structure import ALIASES, local_name, opposite
+from app.transformations.meaning import words
+from app.transformations.structure import ALIASES, local_name, of_another, opposite
 from app.transformations.workbench import leaves, normalize, path_name
 
 PROMPT = Path(__file__).with_name('prompts') / 'document_plan.md'
@@ -295,17 +297,18 @@ def in_list(path):
     return any(isinstance(p, int) for p in path)
 
 
-def described_concept(text):
-    """The billing concept a field description names, such as "your unique transaction reference"."""
-    words = re.findall(r'[a-z0-9]+', str(text or '').lower())
-    found = []
-    for size in (3, 2, 1):
-        for start in range(len(words) - size + 1):
-            hit = billing_terms.ORDER.get(''.join(words[start:start + size]))
-            if hit and (size > 1 or words[start] not in ('name', 'number', 'id', 'code', 'reference', 'ref', 'message', 'description')):
-                found.append(hit[0])
-    return found[0] if len(set(found)) == 1 else None
+# What the field reader finds in a description, by the names of billing_terms.
+_READ_AS = {'phone': 'phone', 'account': 'account', 'amount': 'amount', 'amount due': 'amount due', 'currency': 'currency', 'reference': 'our reference', 'partner reference': 'partner reference', 'customer name': 'customer name', 'token': 'token',
+            'result code': 'result code', 'result text': 'result text', 'note': 'note', 'payment state': 'payment status', 'date': 'payment time', 'biller': 'biller code'}
 
+
+@functools.lru_cache(maxsize=4096)
+def described_concept(path, text, side='request'):
+    """The billing concept that a field description names beyond doubt, such as "your unique transaction reference"."""
+    if not text:
+        return None
+    part, chance = reader().read(path, text, '', '', side)[0]
+    return _READ_AS.get(part) if chance >= .9 else None
 
 
 @functools.lru_cache(maxsize=16384)
@@ -319,8 +322,8 @@ def _leaf(path):
     return canonical(local_name(str(path[-1])))
 
 
-def concept_of(path, description=None):
-    return _concept(tuple(path)) or described_concept(description)
+def concept_of(path, description=None, side='request'):
+    return _concept(tuple(path)) or described_concept(tuple(path), description, side)
 
 
 def match(target, targets_described, pool, pool_described, flag=False):
@@ -328,6 +331,11 @@ def match(target, targets_described, pool, pool_described, flag=False):
     leaf, listed = _leaf(tuple(target)), in_list(target)
     result = not listed and matching.is_result_code(tuple(target))  # Our "code" says how it went, and a product code does not.
     allowed = {n: p for n, p in pool.items() if in_list(p) == listed and not opposite(target, p) and (not result or matching.speaks_of_outcome(tuple(p))) and not matching.of_the_payment(tuple(p), list(map(tuple, pool.values())))}
+    # The maximum amount is not the amount, and “name” or “code” alone is not the one of the biller.
+    around = {w for p in target if not isinstance(p, int) for w in words(local_name(str(p)))}
+    if around & {'maximum', 'minimum', 'max', 'min', 'limit'}:
+        allowed = {n: p for n, p in allowed.items() if _concept(tuple(p)) != 'amount'}
+    allowed = {n: p for n, p in allowed.items() if not of_another(target, p)}
     same = [n for n, p in allowed.items() if _leaf(tuple(p)) == leaf]
     if len(same) == 1:
         return same[0]
@@ -341,7 +349,7 @@ def match(target, targets_described, pool, pool_described, flag=False):
     wanted = concept_of(target, targets_described.get(path_name(target)))
     if not wanted or wanted == 'our reference' and billing_terms.from_before(targets_described.get(path_name(target))):
         return None
-    hits = [n for n, p in allowed.items() if concept_of(p, pool_described.get(n)) == wanted]
+    hits = [n for n, p in allowed.items() if concept_of(p, pool_described.get(n), 'response') == wanted]
     if not hits and wanted == 'amount due':
         # "amount: Amount to be paid" is what is due, because the document says so. An amount without such a description stays a question.
         hits = [n for n, p in allowed.items() if concept_of(p) == 'amount' and billing_terms.DUE.search(str(pool_described.get(n) or ''))]

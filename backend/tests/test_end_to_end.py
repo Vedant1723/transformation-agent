@@ -219,6 +219,7 @@ def test_building_from_the_document_plan_renders(client):
         assert data['problems'] == {}
         for side in ('request', 'response'):
             plan = item['plan'][side + '_plan']
-            rows = {r['target_field']: r['source_field'] for r in data[side]['result']['mappings']}
-            assert all(rows[target] == source for target, source in plan['mappings'].items() if target in rows)
+            rows = {r['target_field']: r for r in data[side]['result']['mappings']}
+            # Only where the partner takes other values than ours, such as USSD, APP and WEB for our own "leap", it is another one, and a person looks at it.
+            assert all(rows[target]['source_field'] == source or rows[target]['check'] for target, source in plan['mappings'].items() if target in rows)
             assert data[side]['tests'] and all(t['ok'] for t in data[side]['tests']), [(t['name'], t['result']['error']) for t in data[side]['tests']]

@@ -184,6 +184,15 @@ def party(path):
     return ''
 
 
+VAGUE = {'name', 'code', 'type', 'id', 'number'}
+
+
+def of_another(target_path, source_path):
+    """Is "name", "code" or "type" of the source the one of a party that the target does not speak of? "description" is not the name of the biller."""
+    whose = party(tuple(source_path))
+    return bool(whose) and re.sub(r'[_\s-]+', '', local_name(str(source_path[-1]))).lower() in VAGUE and party(tuple(target_path)) != whose
+
+
 def opposite(target_path, source_path):
     """True when the target belongs to one party and the source to the other, such as payer and payee, or customer and biller."""
     mine, theirs = _roles(tuple(target_path)), _roles(tuple(source_path))
@@ -202,6 +211,8 @@ def choose(target_path, candidates):
     scored = []
     for name, (path, value) in candidates.items():
         source_leaf = canonical(path[-1])
+        if of_another(target_path, path):
+            continue
         score = 1.0 if source_leaf == leaf else .94 if source_leaf in aliases else 0
         # Only close lexical matches; unrelated "id" fields must not win on a generic suffix.
         if not score:

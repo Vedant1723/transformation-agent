@@ -18,7 +18,7 @@ from app.transformations.meaning import CURRENCIES, kind_of, read_date
 
 _CODE = r'(?:-?\d{1,6}|[A-Z][A-Z0-9]*(?:[_-][A-Z0-9]+)*|[a-z][a-z0-9]*(?:_[a-z0-9]+)+|[A-Z]{1,4}\d{1,4}|true|false)'
 _QUOTE = r'["“”\'‘’`*]?'
-_IS = r'(?:=>|->|→|=|:|–|—|\s-\s|-(?=\s)|\(|\b(?:means?|stands? for|is for|is|for|if|when|on|signifie|pour|significa|para|si|quando)\b)'
+_IS = r'(?:=>|->|→|=|:|–|—|\s-\s|-(?=\s)|\(|\b(?:means?|stands? for|is for|is|for|to|if|when|on|signifie|pour|significa|para|si|quando)\b)'
 # 01 = Cash, 02 = Mobile money. The words end where the next value begins.
 _PAIR = re.compile(rf'(?<![\w.-]){_QUOTE}(?P<value>{_CODE}){_QUOTE}\s*{_IS}\s*(?:the |an? |une? |uma? )?{_QUOTE}(?P<said>[A-Za-zÀ-ÿ][^,;|/\n()=]*?(?:\s\([^()\n]{{2,40}}\))?)(?=\s*(?:[,;|/\n()]|$|\.(?:\s|$)|\s(?:and|or|et|ou|e)\s+{_QUOTE}{_CODE}{_QUOTE}\s*{_IS}|\s{_QUOTE}{_CODE}{_QUOTE}\s*(?:=>|->|→|=|:|–|—|\s-\s)))')
 # Mobile money = 02; cash (1), mobile money (2).
@@ -29,6 +29,10 @@ _BESIDE = re.compile(rf'(?:^|[,;|/\n:(]|\b(?:and|or|et|ou)\b)\s*{_QUOTE}(?P<valu
 _ITEM = r'(?:[A-Za-zÀ-ÿ][\w-]*(?: [A-Za-zÀ-ÿ][\w-]*){0,2}|\d{1,3})'
 _WORDS = re.compile(rf'(?:^|:\s*|\(|\b(?:one of|either|values?(?: are| is)?|options?(?: are)?|such as|can be|may be|must be|is|are|e\.g\.?|for example|soit|pode ser|peut être|parmi)\s*:?\s*){_QUOTE}(?P<all>{_ITEM}{_QUOTE}(?:\s*[,/|]\s*{_QUOTE}{_ITEM}{_QUOTE})*\s*,?\s*(?:/|\||,|\bor\b|\band\b|\bou\b|\bet\b)\s*{_QUOTE}{_ITEM}){_QUOTE}(?=\s*(?:[.;:)]|$|\())')
 _NOT_VALUES = set('the a an in on of to and or with from by for is as it if not no when yes text string number date phone name amount format mandatory optional required length max min characters digits letters country currency zone customer bank reference'.split())
+
+
+# With one of these in it, a piece of a sentence is no value.
+_SPEAKS = set('for from of in by to with at on as if when that which who is are was were be been has have it its this the a an not than via per after before until de du des pour par sur dans avec do da dos das para por com em'.split())
 
 
 def _clean(text):
@@ -69,7 +73,7 @@ def _listed(text):
     for match in _WORDS.finditer(text):
         some = [_clean(one) for one in re.split(r'\s*(?:,|/|\||\bor\b|\band\b|\bou\b|\bet\b)\s*', match['all']) if one.strip()]
         some = [re.sub(r'^(?:either|one of)\s+', '', one) for one in some]
-        if 1 < len(some) <= 30 and not any(one.lower() in _NOT_VALUES or re.fullmatch(r'(?i)[ymdhs]{2,4}', one) for one in some):
+        if 1 < len(some) <= 30 and not any(one.lower() in _NOT_VALUES or re.fullmatch(r'(?i)[ymdhs]{2,4}', one) or set(one.lower().split()) & _SPEAKS for one in some):
             return some
     return []
 
@@ -78,6 +82,8 @@ def _listed(text):
 
 _VALUE = r'(?:"[^"\n]{1,60}"|“[^”\n]{1,60}”|\'[^\'\n]{1,60}\'|‘[^’\n]{1,60}’|`[^`\n]{1,60}`|\*\*[^*\n]{1,60}\*\*|[A-Za-z0-9][\w.:/+-]{0,59})'
 _OURS = re.compile(rf'(?i)\b(?:for|with|of|pour|para)\s+(?:us\b|airtel(?:\s+(?:money|africa|\w+))?)[^.;\n]{{0,25}}?\s*(?:it\s+is|this\s+is|is|use|send|enter|put|=|:|c[’\']est|é|utiliser)\s*(?:always\s+)?(?P<value>{_VALUE})')
+# AIRTELMONEY for Airtel Money; POWERTEL for all vendors.
+_FOR_US = re.compile(rf'(?<![\w-])(?P<value>"[^"\n]{{1,60}}"|\'[^\'\n]{{1,60}}\'|{_CODE})\s+(?:is\s+)?(?:for|if you are)\s+(?:airtel(?:\s+(?:money|\w+))?|(?i:all|every|each|any)\s+(?:\w+\s+)?(?:vendors?|partners?|clients?|operators?|requests?|messages?|calls?|transactions?|payments?))\b', re.I)
 _TOLD = re.compile(rf'(?i)(?<!not )(?<!never )\b(?:(?:must|should|shall|has to|needs? to|will|is to|doit|deve)\s+(?:always\s+)?(?:be|contain|have|equal|carry|être|ser)(?:\s+(?:set\s+to|equal\s+to|the\s+(?:fixed\s+|constant\s+)?value))?|(?:use|send|pass|put|enter|set(?:\s+(?:it|this))?(?:\s+to)?|hard-?code[d]?(?:\s+to)?|fixed(?:\s+(?:to|as|at|value|code))?|constant(?:\s+value)?|value(?:\s+is)?|equals?(?:\s+to)?|only|toujours|sempre|always)(?:\s+(?:the\s+)?(?:value|code|text|constant))?)\s*[:=]?\s*(?P<value>{_VALUE})(?P<behind>[^.;\n]{{0,40}})')
 _ANNOUNCED = re.compile(rf'(?i)\b(?:fixed|constant|static|same)(?:\s+\w+){{1,6}}?\s*[:=]\s*(?P<value>{_VALUE})(?=\s*(?:$|[.;,)]))')
 _PLAIN = set('''a an the this that it one your our you we they he she its his her their any all each every same own only null empty blank none nil unique valid correct exact exactly numeric number string text value values digits characters letters positive
@@ -95,7 +101,7 @@ def _is_value(value, quoted):
     return bool(value) and (quoted and value.lower() not in ('', 'the') or bool(re.search(r'\d|_', value)) and not re.fullmatch(r'(?i)[ymdhs]+', value) or len(value) > 1 and value.isupper() and value.lower() not in _PLAIN or value.lower() in ('true', 'false'))
 
 
-_MEASURE = re.compile(r'(?i)^\s*(?:-|to\b|or\b|and\b)?\s*(?:digits?|char\w*|letters?|bytes?|places|positions?|decimals?|days?|hours?|minutes?|seconds?|months?|years?|times|%|percent|chiffres?|caract\w+|d[íi]gitos?|numbers?)\b')
+_MEASURE = re.compile(r'(?i)^\s*(?:-|to\b|or\b|and\b)?\s*(?:(?:numeric|alphanumeric|alphabetic|decimal|random|hex(?:adecimal)?|upper ?case|lower ?case)\s+)?(?:digits?|char\w*|letters?|bytes?|places|positions?|decimals?|days?|hours?|minutes?|seconds?|months?|years?|times|%|percent|chiffres?|caract\w+|d[íi]gitos?|numbers?)\b')
 
 
 def fixed(text, row=None):
@@ -107,6 +113,10 @@ def fixed(text, row=None):
     for found in _OURS.finditer(text):
         value = _bare(found['value'])
         if _is_value(value, found['value'][:1] in '"“\'‘`*') and holds(value):
+            return value
+    for found in _FOR_US.finditer(text):
+        value = _bare(found['value'])
+        if _is_value(value, found['value'][:1] in '"\'') and value == value.upper() and holds(value):
             return value
     said = fixed_in(text, row)
     if said:
@@ -169,6 +179,8 @@ def phone_form(text, value='', country=''):
     said = str(text or '')
     for found in [value] if value not in ('', None) else re.findall(r'(?<![\w.])(?:\+|00)?\d{9,14}(?![\w])', said):
         style = phone_style(found)
+        if style and style[0] == 'national' and len(re.sub(r'\D', '', str(found))) > 10:
+            return '', dial  # Longer than any number without its country code, which is one that Airtel does not work in.
         if style:
             return style[0], style[1] or dial
     shape = _SHAPE.search(said)
@@ -281,6 +293,8 @@ def of(path, row, value='', side='request'):
     """The Sense of a field. row: its line of the field table: name, description, type, enum."""
     text = str(row.get('description') or '')
     ranked = tuple(reader().read(path, text, value, row.get('type') or '', side))
+    if ranked[0][1] < .9 and document_formats.date_pattern(text) and len(re.sub(r"(?i)[ymdhs:./\-\s'tz]|format|time|date", '', text)) <= 6:
+        ranked = (('date', .95), *(pair for pair in ranked if pair[0] != 'date'))  # “MMDDYYHHMMSS” and nothing else.
     for whole, alike in FAMILIES[side]:
         # Whose phone it is changes little about what fills it.
         if ranked[0][0] in (whole, *alike):

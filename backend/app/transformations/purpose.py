@@ -242,6 +242,10 @@ def says(sentence):
     # What is written like_this is the name of a field or a code, and says nothing about the API.
     text = re.sub(r'\b\w+_\w*\b|\b[a-z]+[A-Z]\w*\b', ' it ', english(sentence[:STATEMENT])).lower().replace('’', "'")
     text = re.sub(r"\bused of\b", 'used to', text)
+    # “The transaction enquiry API is used to check …”, “used by the provider to post …”: what follows is what it does.
+    used = re.match(r"[^.;:]{0,90}?\b(?:is |are |can be |may be |will be |should be |must be )?used (?:by (?:the |a |an |our |your )?(?:[\w'-]+ ){1,5}?)?to (?=[a-z])", text)
+    if used and not re.search(r'\b(?:when|if|before|after|once|not)\b', used[0]):
+        text = text[used.end():]
     its_job = NOT_ITS_JOB.sub(' ', text)
     # "Called when the customer pays" names no action of its own, so when it is called is a hint. "Called before ..." is none.
     for one, certain in ((_without_when(its_job), True), (its_job, False)):

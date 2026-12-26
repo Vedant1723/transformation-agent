@@ -378,6 +378,8 @@ def field_sides(rows, way=None):
         if required is not None:
             item['required'] = required
         length = cell(row, 'length') or ' '.join(re.findall(r'\((?:max\s*)?(\d+)\)', cell(row, 'type')))
+        host = re.fullmatch(r'(?i)\s*(?:a|an|ans|as|ns|x|varchar|char|alphanum(?:eric)?)\s?\.{0,3}\s?(\d{1,4})\s*', cell(row, 'type')) if not length else None  # an12 and ans..40
+        length = length or (host[1] if host else '')
         bounds = [int(n) for n in re.findall(r'\d+', length)]
         if bounds and max(bounds) <= 5000 and item.get('type') not in ('array', 'object'):
             if len(bounds) > 1 and re.search(r'\d\s*(-|–|to|\.\.)\s*\d', length):
