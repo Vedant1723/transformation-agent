@@ -113,6 +113,10 @@ class TransformationChatRequest(MappingDiscoveryRequest):
     mappings: Dict[str, str] = Field(default_factory=dict,
         description='Optional target-to-source overrides. Omit or send an empty value for automatic mapping.')
     use_learned: bool = False
+    descriptions: Dict[str, str] = Field(default_factory=dict, max_length=3000,
+        description="Optional: what the partner's document says about its fields, by field name. The partner is the target of a REQUEST and the source of a RESPONSE.")
+    field_types: Dict[str, str] = Field(default_factory=dict, max_length=3000, description="Optional: the types that the partner's document gives for its fields, by field name.")
+    use_meaning: bool = Field(default=True, description='Optional: whether a field that nothing else fills may be filled by what it means. Such a mapping is always marked to be checked.')
     filters: list[Dict[str, Any]] = Field(default_factory=list, max_length=20)
     formats: Dict[str, str] = Field(default_factory=dict, max_length=500,
         description='Optional: how an output value is written, by target field, such as date:yyyy-MM-dd>dd/MM/yyyy, phone:+250, decimals:2, times:100, upper, lower or none. Omit for what both samples show.')

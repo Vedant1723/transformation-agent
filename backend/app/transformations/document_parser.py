@@ -407,6 +407,8 @@ def as_text(name, blocks, sheet=False):
         block.rows = [[document_links.plain(document_links.closed(cell)) if cell else cell for cell in row] for row in block.rows]
     blocks = document_links.over_pages(document_braces.mended(blocks))
     operations, problems, heading, preamble = Sections(blocks).read()
+    from app.transformations import document_facts  # It needs the plan, which needs this module.
+    said_where = document_facts.passages(blocks)
     if longer:
         problems.append('This document is very long, so only its beginning was read. Upload the pages that describe the APIs.')
     sections = list(operations)
@@ -428,7 +430,7 @@ def as_text(name, blocks, sheet=False):
     # Sections that gave nothing; one that only holds, say, the authentication line was used.
     left_out = [section['name'] for section, lines in zip(others, used) if section.get('text') and not lines]
     general = said(preamble) + [line for lines in used for line in lines]
-    return {'operations': operations, 'problems': problems, 'title': heading, 'left_out': left_out, 'running': running, 'lines': [line for block in blocks for line in document_address.lines_of(block)], 'links': document_address.links_of(blocks),
+    return {'operations': operations, 'problems': problems, 'title': heading, 'left_out': left_out, 'running': running, 'passages': said_where, 'lines': [line for block in blocks for line in document_address.lines_of(block)], 'links': document_address.links_of(blocks),
             'text': general + [line for item in operations for block in item.get('text') or [] for line in useful(block)]}
 
 
@@ -559,6 +561,11 @@ def together(problems):
     return said
 
 
+class Document(dict):
+    """What was read. passages: the sentences of the whole document with their headings and pages, for searching it. They are not sent to anybody."""
+    passages = ()
+
+
 @traced('app.transformations.document_parser.parse_document', level=20)
 def parse_document(filename, data):
     from app.transformations.document_plan import redact_text  # Quotes are checked against the text with its secrets removed.
@@ -607,6 +614,8 @@ def parse_document(filename, data):
     for item in operations:
         document_parameters.settle(item)
     document_shared.access(operations, text)
-    return {'partner': partner or re.sub(r'[_\s]+', ' ', re.split(r'[\\/]', filename)[-1].rsplit('.', 1)[0]).strip()[:60] or filename[:60],
+    document = Document({'partner': partner or re.sub(r'[_\s]+', ' ', re.split(r'[\\/]', filename)[-1].rsplit('.', 1)[0]).strip()[:60] or filename[:60],
             'filename': filename, 'kind': documents[0][1] if len(documents) == 1 else 'archive', 'operations': copy.deepcopy(operations), 'warnings': together(dict.fromkeys(problems)), 'text': redact_text(text[:MOST_TEXT]),
-            'domains': domains, 'leftOut': [name for part in found for name in part['left_out']][:40]}
+            'domains': domains, 'leftOut': [name for part in found for name in part['left_out']][:40]})
+    document.passages = [one for part in found for one in part.get('passages') or []]
+    return document

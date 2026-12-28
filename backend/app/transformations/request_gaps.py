@@ -169,12 +169,12 @@ def _of_every_call(name, row, rule, text, number=False):
     return True
 
 
-def fill(rows, ours, fields, values, preset, said=(), made=(), asked=None, reads=None):
+def fill(rows, ours, fields, values, preset, said=(), made=(), asked=None, reads=None, meaning=None):
     """(our request, the paths that were added to it). rows are changed in place.
 
     rows: {partner field: mapping row} of the first matching; fields: the partner's field table; values: its sample; said: what the plan is sure of;
     made: the fields whose value in the sample is nobody's, such as 0 for "a number"; asked: {partner field: what it is} for what nothing of ours can be, by its description;
-    reads: {partner field: what it is} where the description leaves no doubt."""
+    reads: {partner field: what it is} where the description leaves no doubt; meaning: fills rows that are still open by what they mean, before anything is added to our request."""
     asked, reads = asked or {}, reads or {}
     ours, added = copy.deepcopy(ours), []
     described, rules = {f.path: f.description or '' for f in fields if f.path}, {f.path: f for f in fields if f.path}
@@ -227,6 +227,8 @@ def fill(rows, ours, fields, values, preset, said=(), made=(), asked=None, reads
                     added.append(where)
             if key in holders:
                 give(left[0], holders[key], IDENTIFIES, len(rows) > 1)
+    if meaning:
+        meaning({name: row for name, row in rows.items() if open_one(row) and name not in said and name not in before and not matching.SECRETS.search(name.split('.')[-1])})
     # What nobody but the customer knows.
     contract = {}
     for name, row in rows.items():

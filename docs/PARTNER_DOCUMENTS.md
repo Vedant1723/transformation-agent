@@ -399,6 +399,44 @@ Only what the plan needs is used. Everything else is left out, and the page of t
   off. While somebody waits for the answer it starts no picture after 30 seconds, because a proxy gives up after 60. In the background it reads
   all pages of a scanned manual. Lines of a sample that make no sense are read a second time, larger and smaller. Each picture runs in its own process with a 20-second limit, and nothing leaves the server.
 
+## Fields matched by what they mean
+
+`app/transformations/semantic.py` has our own embeddings. A field becomes a vector from the words of its name and its description, the things of our glossary that
+these words speak of, the letters of its name (acct is near account), and the shape of its example. The name and the description count most. The vectors are built in some
+milliseconds from the glossary in that file, `billing_terms.py`, the standard APIs, those that somebody saved included, and the mappings that people approved. No model or
+service from outside is used, and nothing is downloaded. They are built again when an approval or a saved standard API changes; rejected and replaced approvals no longer count.
+
+The order is: explicit mapping, approved mapping, exact name, field model, billing terms and the rules around them, and embeddings last. They only fill what is still open.
+
+- **A match is used only** with a cosine of at least 0.56 (`SEMANTIC_MIN_SCORE`), at least 0.12 ahead of the second (`SEMANTIC_MIN_MARGIN`), and a word that says what the field is:
+  id, number and code alone are never enough. Its confidence is at most 0.80, its reason names the words, "Similar meaning: subscriber, phone", and it is always marked to be checked.
+- **A word that nobody taught leaves the field open.** "Name of the mother of the customer" is close to the name of the customer, and is not it.
+- **Never mixed up,** however alike: what was paid and what is still due, who pays and who is paid, debit and credit, our reference and the partner's, the date of the
+  payment and another date, one sum and another (fee, tax, maximum), values of different types. `unsafe` says why.
+- **What stays open** has `candidates` in its mapping row: the three likeliest fields with their scores and words. `unmapped_fields` is a list of names as before.
+- **For the API:** `POST /generate` takes `descriptions` and `field_types` by field name, both optional. They belong to the partner: the target of a REQUEST, the source of a RESPONSE.
+  `use_meaning: false` turns this step off.
+
+`tests/semantic_cases.py` has fields with unusual names in English and French, and traps. On the part that was written last and measured once, 12 of 16 fields were
+filled and none of 19 traps. When a real field is matched wrongly, add it there first, with a made-up name.
+
+## What a document says, and what it leaves open
+
+`app/transformations/document_facts.py` cuts a document into passages with their heading and page, and searches them for ten topics: `amount_unit`, `currency`, `date_format`, `timezone`,
+`msisdn_format`, `authentication`, `duplicate_handling`, `timeout_retry`, `pending_status` and `reversal`. Each operation has them in `facts`:
+
+```json
+{"topic": "amount_unit", "status": "STATED", "page": 22, "quote": "Amount in cents", "heading": "10.4 Pay bill", "confidence": 0.91}
+{"topic": "reversal", "status": "NOT_FOUND", "page": null, "quote": null, "confidence": 0.0}
+{"topic": "timeout_retry", "status": "STATED", "page": null, "quote": null, "confidence": 0.5, "conflicts": [{"page": 17, "quote": "..."}, {"page": 140, "quote": "..."}]}
+```
+
+- The section of the API comes first, then what applies to all of them. What stands in the section of another API is never used, and neither is the layout of a settlement file.
+- A passage counts only when it says the thing itself. An example ("e.g. UGX") is no statement. Nothing is filled in from what is usual.
+- Statements that contradict each other are all given with their pages, and none is chosen.
+- What matters and is missing or contradictory becomes a question in `questions` of the document: `{topic, question, operations}`.
+- Quotes are word for word, without passwords, tokens, keys, PINs, phone numbers, e-mail addresses and long numbers of customers.
+
 ## Large documents
 
 ingress-nginx refuses requests over 1 MB unless `proxy-body-size` is raised, and the service never sees them. So a document can also be

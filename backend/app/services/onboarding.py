@@ -10,7 +10,7 @@ from app.core.observability import exception_event, traced
 from app.schemas.onboarding import FieldRule, OnboardRequest, PartnerSide
 from app.schemas.transformations import TransformationChatRequest, TransformationTestRequest
 from app.services import address_work, answer_form, document_choices, own_format, presets, readings, transformations, uploads
-from app.transformations import billing_terms, business_conditions, condition_ideas, document_codes, document_formats, document_plan, iso20022, matching, outcome_rules, places, reply_outcome, request_gaps, roles, structure, understanding, value_meanings
+from app.transformations import billing_terms, business_conditions, condition_ideas, document_codes, document_formats, document_plan, iso20022, matching, outcome_rules, places, reply_outcome, request_gaps, roles, semantic, structure, understanding, value_meanings
 from app.transformations.address_template import PREFIX
 from app.transformations.document_parser import STATUS_NAMES, canonical, parse_document
 from app.transformations.payload_generator import generate_payload
@@ -135,7 +135,10 @@ def read_document(request, user, db, job=None):
     planned = {op['name']: op for op in plan['operations']}
     answer_form.name_questions(plan, everything)
     decided = {item['id']: outcome_of(item, available.get((planned.get(item['name']) or {}).get('preset')), planned.get(item['name']), user, db) for item in result['operations']}
+    from app.transformations import document_facts
+    asked = document_facts.read(result, {name: one['preset'] for name, one in planned.items() if one.get('preset')})
     attach_plan(result, plan)
+    result['questions'] = asked
     for item in result['operations']:
         item['outcome'] = decided[item['id']]
     found = len(result['operations'])
@@ -470,8 +473,9 @@ def build(direction, ours, partner, preset, failure, request, user, db, beside=(
     marked to be looked at where that is not certain. beside: headers and additional properties that come with our request.
     entered: a person wrote our sample, so nothing is added to it.
     decide: only say what decides, as (conditions, {our field: mapping row}, reasons, the fields to look at), and write no template."""
-    from app.services import field_lessons, live_templates, template_work
+    from app.services import field_learning, field_lessons, live_templates, template_work
     sent, added, lists = direction == 'REQUEST', [], []
+    space = semantic.space_of(field_learning.current_model(user.id, db) if request.use_learned else None)
     fmt = 'XML' if isinstance(ours, str) else 'JSON'
     told = [f.model_dump() for f in partner.fields]
     about = {**((request.plan or {}).get('about') or {})}
@@ -512,7 +516,10 @@ def build(direction, ours, partner, preset, failure, request, user, db, beside=(
     if last:
         said = {**{name: filled for name, filled in said.items() if name not in keep}, **last['mappings']}
         conditions = [c for c in conditions if c['target'] not in keep] + last['conditions']
-    context = TransformationChatRequest(direction=direction, use_learned=request.use_learned, mappings=said, conditions=conditions, headers=beside[0], additionalProperties=beside[1],
+    described = {f.path: (f.description or '', f.type or '') for f in partner.fields if f.path}
+    # Descriptions belong to the partner. Its rules below know more than the names alone, so what fields mean is asked last.
+    context = TransformationChatRequest(direction=direction, use_learned=request.use_learned, use_meaning=False, mappings=said, conditions=conditions, headers=beside[0], additionalProperties=beside[1],
+        descriptions={name: text for name, (text, _) in described.items() if text}, field_types={name: kind for name, (_, kind) in described.items() if kind},
         source={'format': source[0], 'payload': source[1]}, target={'format': target[0], 'payload': target[1]})
     first, notes = transformations.preview(context, user, db), []
     rows, changes, unsure, reasons = {r['target_field']: dict(r) for r in first['mappings']}, {}, set(), {}
@@ -528,7 +535,8 @@ def build(direction, ours, partner, preset, failure, request, user, db, beside=(
             decided = {one['target'] for one in turned}
             ruled |= decided
             changes['conditions'] = [c for c in first['conditions'] if c['target'] not in decided] + turned
-            payload, more = request_gaps.fill(rows, payload, partner.fields, values, preset['id'], {*said, *settled, *ruled}, made, asked, {name: understanding.ALIKE.get(sense.part, sense.part) for name, sense in senses.items() if sense.told and sense.chance >= (.5 if sense.part == 'something else' else understanding.READ)})
+            payload, more = request_gaps.fill(rows, payload, partner.fields, values, preset['id'], {*said, *settled, *ruled}, made, asked, {name: understanding.ALIKE.get(sense.part, sense.part) for name, sense in senses.items() if sense.told and sense.chance >= (.5 if sense.part == 'something else' else understanding.READ)},
+                meaning=lambda open_ones: semantic.fill({name: row for name, row in open_ones.items() if name not in settled and name not in ruled}, values, fields_of(context.source.payload, fmt), described, space, 'target'))
             added += more
             understanding.constants(rows, senses, values, {*said, *settled, *ruled})
             unknown = made | {name for name, value in values.items() if value in ('', None)}
@@ -717,6 +725,9 @@ def build(direction, ours, partner, preset, failure, request, user, db, beside=(
         changes['formats'] = {**formats, **(last['formats'] if last else {})}
         for name, form in formats.items():
             rows[name]['format'] = form
+        # What nothing else filled, by what it means.
+        close = {name: value for name, value in whole.items() if name not in made or name in described}
+        semantic.fill({name: row for name, row in rows.items() if name not in ruled and name not in said and row['reason'] not in (matching.SECRET, matching.NO_OUTCOME)}, fields_of(ours, fmt), close, described, space, 'source')
         # What the partner does not send stays empty: a value of our own example would look like a real one.
         for row in rows.values():
             if not row['source_field'] and row['target_field'] not in ruled:
@@ -778,7 +789,7 @@ def build(direction, ours, partner, preset, failure, request, user, db, beside=(
         if row['target_field'] in reasons and row['target_field'] in ruled:
             row['check'] = False
         else:
-            row.update({key: before[key] for key in ('confidence', 'reason', 'check', 'suggestions', 'fixed') if key in before})
+            row.update({key: before[key] for key in ('confidence', 'reason', 'check', 'suggestions', 'fixed', 'candidates', 'semantic') if key in before})
         row['reason'] = reasons.get(row['target_field']) or row['reason']
         if row['target_field'] in unsure:
             row['check'] = True

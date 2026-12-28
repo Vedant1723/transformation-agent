@@ -346,7 +346,7 @@ def generate(request, learned=None, similar=(), model=None, live=(), learned_for
         if name in targets and not conversions.valid(conversion):
             raise ValueError(f'The format {conversion!r} for {name} is not known. Use for example date:yyyy-MM-dd>dd/MM/yyyy, phone:+250, decimals:2, times:100, upper, lower or none.')
     mapped, rows, warnings, computed, constants, converted = {}, [], list(loop_warnings), {}, {}, {}
-    from app.transformations import billing_terms, roles
+    from app.transformations import billing_terms, roles, semantic
     from app.transformations.business_conditions import prepare as prepare_conditions, render as render_conditions
     conditions = [*(getattr(request, 'conditions', []) or [])]
     business_rules = prepare_conditions(conditions, sources, targets, request.target.format.upper())
@@ -435,6 +435,17 @@ def generate(request, learned=None, similar=(), model=None, live=(), learned_for
             return chosen, *((.95, LIVE_REASON) if name in live else (.9, SIMILAR_REASON) if name in similar else (1.0, CONFIRMED_REASON))
         return None
 
+    space, partner_side = semantic.space_of(model), 'target' if request.direction.upper() == 'REQUEST' else 'source'
+    told_about, told_type = getattr(request, 'descriptions', None) or {}, getattr(request, 'field_types', None) or {}
+
+    def as_field(name, path, value, side):
+        theirs = side == partner_side
+        return semantic.Field(tuple(path), told_about.get(name, '') if theirs else '', told_type.get(name, '') if theirs else '', value)
+
+    def by_meaning(name, path, value):
+        """What the embeddings say about an output that nothing else fills: a semantic.Match, or None."""
+        return space.best(as_field(name, path, value, 'target'), {n: as_field(n, source, other, 'source') for n, (source, other) in pool_for(path).items()})
+
     # All fields are matched before any is written: what one of them is follows from what the others are.
     guesses, closed, doubt = {}, {}, {}
     secrets, asking = {}, request.direction.upper() == 'REQUEST'
@@ -467,6 +478,12 @@ def generate(request, learned=None, similar=(), model=None, live=(), learned_for
             if ours:
                 guesses['id'] = (min(ours, key=lambda name: (billing_terms.concept(offered[name][0]) or ('', 99))[1]), .8, 'The number of the message itself')
 
+    if getattr(request, 'use_meaning', True) and told_about:
+        # Taken because nothing else was left, or because the names are alike. What the document says about the field can speak against it.
+        for name, (chosen, confidence, _) in list(guesses.items()):
+            if chosen in sources and confidence <= .86 and semantic.unsafe(as_field(name, *targets[name], 'target'), as_field(chosen, *sources[chosen], 'source')):
+                guesses[name] = ('', 0, matching.NOTHING)
+                doubt.pop(name, None)
     for name, (path, value) in targets.items():
         if path in business_rules:
             rows.append({'target_field':name,'source_field':'','confidence':1.0,'reason':'Explicit business conditions', 'rule': matching.in_words(business_rules[path])})
@@ -504,6 +521,13 @@ def generate(request, learned=None, similar=(), model=None, live=(), learned_for
                     reason = why
                 if not fixed:
                     extra = {'suggestions': matching.suggestions(path, value, pool_for(path))}
+                if getattr(request, 'use_meaning', True) and not fixed and not chosen and why not in (matching.SECRET, matching.NO_OUTCOME):
+                    meant = by_meaning(name, path, value)
+                    if meant and meant.accepted:
+                        chosen, confidence, reason = meant.name, min(round(meant.score, 2), semantic.MOST_SURE), meant.reason
+                        extra = {'check': True, 'semantic': {'score': meant.score, 'margin': meant.margin, 'words': list(meant.words)}}
+                    elif meant and meant.others:
+                        extra['candidates'] = meant.others
         if isinstance(chosen, str) and chosen.startswith('=') and chosen not in sources:
             constants[path] = fixed_value(chosen[1:], value, request.target.format.upper(), name)
             rows.append({'target_field':name,'source_field':chosen,'confidence':1.0,'reason':'Fixed value'})
