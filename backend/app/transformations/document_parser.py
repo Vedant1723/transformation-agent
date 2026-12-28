@@ -346,10 +346,20 @@ def quote_schema_fields(operations, raw):
                         row['evidence'], row['required_evidence'] = quoted(defined, leaf), quoted(needed, leaf)
 
 
+_FILE = re.compile(r'(?i)\b(?:settlement|reconciliation|recon|batch|clearing|daily|nightly|end[- ]of[- ]day|eod|export|report|statement|detail|header|trailer)\w* (?:files?|records?|layouts?)\b|\bfile (?:layout|format|structure|name)\b|\bs?ftp\b|\.(?:csv|txt|dat)\b')
+
+
+def _is_file(item):
+    """The layout of a file that is exchanged at night is a table of fields as well, and no API."""
+    samples = [item[side] for side in ('request', 'response') if item[side]]
+    return not item['url'] and not item['method'] and len(samples) < 2 and all(one.get('built') for one in samples) and bool(_FILE.search(' '.join(str(line) for line in item.get('text') or [])[:4000]))
+
+
 def without_fragments(operations):
     """Where nearly every API has its address, half a message without one is an example or a list of values, unless its text says what it does."""
     from app.transformations.document_plan import understand
     from app.transformations.purpose import OTHER
+    operations = [item for item in operations if not _is_file(item)]
     if len(operations) < 3 or sum(bool(item['url']) for item in operations) < .6 * len(operations):
         return operations
     return [item for item in operations if item['url'] or item['request'] and item['response'] or understand(item)['purpose'] not in (None, OTHER)]
@@ -533,6 +543,22 @@ def host_name(url):
     return parts[-1].replace('-', ' ').capitalize() if parts else ''
 
 
+def together(problems):
+    """The same said about three pages and more is said once: “Pages 49, 56 and 60: ...”."""
+    pages = {}
+    for problem in problems:
+        found = re.match(r'Page (\d+): (.+)', problem, re.S)
+        pages.setdefault(found[2] if found else problem, []).append(found[1] if found else '')
+    said = []
+    for text, where in pages.items():
+        where = [page for page in where if page]
+        if len(where) < 3:
+            said += [f'Page {page}: {text}' for page in where] or [text]
+        else:
+            said.append(f'Pages {", ".join(where[:11])}{" and more" if len(where) > 12 else " and " + where[-1] if len(where) == 12 else ""}: {text}' if len(where) > 11 else f'Pages {", ".join(where[:-1])} and {where[-1]}: {text}')
+    return said
+
+
 @traced('app.transformations.document_parser.parse_document', level=20)
 def parse_document(filename, data):
     from app.transformations.document_plan import redact_text  # Quotes are checked against the text with its secrets removed.
@@ -582,5 +608,5 @@ def parse_document(filename, data):
         document_parameters.settle(item)
     document_shared.access(operations, text)
     return {'partner': partner or re.sub(r'[_\s]+', ' ', re.split(r'[\\/]', filename)[-1].rsplit('.', 1)[0]).strip()[:60] or filename[:60],
-            'filename': filename, 'kind': documents[0][1] if len(documents) == 1 else 'archive', 'operations': copy.deepcopy(operations), 'warnings': list(dict.fromkeys(problems)), 'text': redact_text(text[:MOST_TEXT]),
+            'filename': filename, 'kind': documents[0][1] if len(documents) == 1 else 'archive', 'operations': copy.deepcopy(operations), 'warnings': together(dict.fromkeys(problems)), 'text': redact_text(text[:MOST_TEXT]),
             'domains': domains, 'leftOut': [name for part in found for name in part['left_out']][:40]}

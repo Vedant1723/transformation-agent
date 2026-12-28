@@ -70,6 +70,7 @@ def label_kind(text):
 def title(text, limit=90):
     """A heading without its number: "4.2 Bill Enquiry:" and "Step 2: Bill Enquiry" are "Bill Enquiry"."""
     text = re.sub(r'^\s*(?:(?:section|chapter)\s+)?[\dIVX]+(?:\.\d+)*[.):]?\s+', '', text.strip())
+    text = re.sub(r'^\s*(?:(?i:annex(?:e|ure)?|appendix|schedule)\s+)?[A-Z]\.\d{1,3}(?:\.\d{1,3})*[.):]?\s+(?=\S)', '', text)  # “D.12 Vend Token” of an appendix.
     text = re.sub(r'(?i)^\s*(?:step|etape|étape|passo)\s*\d+\s*[:.)–-]+\s*(?=\S)', '', text)
     text = re.sub(r'^\s*(?:\d{1,2}(?:\.\d+)*[.)]|\(?[a-zA-Z][.)]|[•*–-])\s*(?=[A-Za-zÀ-ÿ])', '', text)
     return re.sub(r'\s+', ' ', text).strip(' :.-–—•*=>|')[:limit]
@@ -133,8 +134,12 @@ def split_role(name):
 
 def number_of(text):
     """(4, 2) of "4.2 Bill Enquiry", or None."""
-    found = re.match(r'\s*(\d{1,2}(?:\.\d{1,2}){0,5})[.)]?\s+\S', text)
-    return tuple(int(n) for n in found[1].split('.')) if found else None
+    found = re.match(r'\s*(\d{1,2}(?:\.\d{1,3}){0,5})[.)]?\s+\S', text)
+    if found:
+        return tuple(int(n) for n in found[1].split('.'))
+    # An appendix has a letter: (904, 12) of “D.12 Vend Token”, so that it is in no chapter.
+    found = re.match(r'\s*(?:(?i:annex(?:e|ure)?|appendix|schedule)\s+)?([A-Z])((?:\.\d{1,3})+)[.):]?\s+\S', text) or re.match(r'\s*(?i:annex(?:e|ure)?|appendix|schedule)\s+([A-Z])()\b', text)
+    return (900 + ord(found[1]) - 64, *(int(n) for n in found[2].split('.') if n)) if found else None
 
 
 # ---------------------------------------------------------------- addresses
@@ -234,12 +239,20 @@ def same_address(one, other):
 _CODE_LINE = re.compile(r'\s*(?:(?:const|let|var|await|return|import|from|def|function|try|catch|if|else|for|while|public|private|final)\b.*[({;=]|[\w.$]+\s*=\s*(?:await|new)\b|[\w.]+\([^)]*\)\s*[;{]\s*$|//|#!)')
 
 
+# “The acquirer reviews every month the list of authorised users”: what a party has to do, and nothing that an API does.
+DUTY = re.compile(r"(?i)^\W*(?:(?:the|each|every|all|both|any|our|your|le|la|les|o|a)\s+)?(?:[\w-]+\s+){0,2}?(?:part(?:y|ies|ners?)|operators?|teams?|acquirers?|issuers?|banks?|desks?|billers?|officers?|departments?|vendors?|merchants?|providers?|managers?|committees?|mnos?|switch|companies|company|clients?|staff|personnel|auditors?|administrators?)\s+"
+                   r"(?:(?:shall|must|will|should|may|agrees? to|undertakes? to|has to|have to|needs? to)\s+(?:not\s+|also\s+|always\s+|then\s+)?(?:maintain|inform|keep|review|monitor|agree|ensure|be responsible|report|escalate|notify|provide|appoint|sign|comply|protect|store|retain|submit|nominate|bear|indemnif)\w*"
+                   r"|(?:is|are) (?:responsible|liable|obliged|required to (?:maintain|keep|inform|ensure))|(?:maintains?|reviews?|keeps?|monitors?|agrees?|ensures?|appoints?|nominates?|confirms? (?:by|in writing)|bears?|retains?)\b)")
+
+
 def role_of(text):
     """(request, response or None, is it a failed one, is this a label) of a line such as "Sample response (400):", or None."""
     said = re.sub(r'\s+', ' ', english(text[:400])).strip().lower()
     said = re.sub(r'^(?:\d+(?:\.\d+)+\.?|\d{1,2}[.)]|[a-z][.)])\s+', '', said).strip(' •*–-')
-    if not said or _CODE_LINE.match(text):
+    if not said or _CODE_LINE.match(text) or DUTY.match(text):
         return None
+    # “the response times of this manual”, “a change request”: these are about the project, and no message.
+    said = re.sub(r'\bresponses? (?:times?|rates?|teams?|plans?)\b|\b(?:change|support|service|access|purchase|leave|user|customer) requests?\b(?! (?:body|payload|message|sample|example|format|parameters?))|\brequests? (?:for (?:change|access|support|information|proposal)|management)\b', 'x', said)
     ends = bool(re.search(r'[:=>]\s*-?\s*$|:\s*-+$|:-$', text.strip()))
     count = len(re.findall(r'[a-z]+', said))
     code = STATUS_CODE.search(said)
@@ -251,7 +264,7 @@ def role_of(text):
         asked = None
     if asked and answered:
         # “Response to a payment request” is about the response, and "request and response" about neither.
-        if re.search(r'\brequests?\W{1,3}(?:and |& |/ ?)?(?:sample |example )?responses?\b', said) and not code:
+        if re.search(r'\brequests?\W{1,3}(?:and |& |/ ?)?(?:the )?(?:sample |example )?responses?\b', said) and not code:
             return None if label else None
         role = 'request' if asked.start() < answered.start() or answered[0] == 'callback' else 'response'
     elif asked or answered:
@@ -571,6 +584,19 @@ def looks_like_a_name(word):
 _NUMBERED_FIELD = re.compile(r'\s*\d+[.)]\s*["\'`“]?[A-Za-z_][\w.\[\]]*["\'`”]?\s*(?:\s[–—-]\s|:\s|=\s|\()\s*\S')
 
 
+_BULLET = re.compile(r'\s*(?:[•*·▪‣◦●○■–-]|\d{1,2}[.)])\s+')
+
+
+def goes_on(last, line, found):
+    """Does this line belong to the field in the line above, whose description was too long for one line? found: field_line(line)."""
+    last, line = last.rstrip(), line.strip()
+    if not last or re.match(r'[{}<>\[\]"]|https?:|(?:GET|POST|PUT|PATCH|DELETE)\b|[\w.]+\s+(?:is|=)\s+(?:either |one of )?["“\'‘]?[A-Z0-9]{2}', line) or _BULLET.match(line) or line.endswith(':') or len(line) > 300:
+        return False
+    if found:
+        return bool(_BULLET.match(last)) and last[-1] in ',;(=' and not found[1]
+    return last[-1] in ',;(=/' or bool(re.match(r'[a-zà-ÿ(]', line)) and len(last) >= 45 and last[-1] not in '.!?:;'
+
+
 def field_line(text):
     """(row [name, type, need, length, description, example], is it surely a field) of one line, or None."""
     found = FIELD_LINE.fullmatch(text.strip()) if len(text) < 600 and '{' not in text[:200] and not re.search(r';\s*$|=\s*[\w.]+\(', text) and not re.match(r'\W*\S+\s*[:=–-]?\s*[(\[]?\S*://', text) else None
@@ -874,6 +900,10 @@ class Sections:
                 item['errorResponse'] = item['errorResponse'] or record
             elif item['response'] is None:
                 item['response'] = record
+            elif certain and not looks_bad and not item['response'].get('sure') and item['response']['format'] == fmt and not names_of(payload, fmt) & names_of(first['payload'], fmt):
+                # “You get no receipt but {"problem": "…"}” in the text, and below “Response:” the one that is meant.
+                item['errorResponse'] = item['errorResponse'] or item['response']
+                item['response'] = record
             elif not looks_bad and not item['response'].get('sure') and looks_failed(item['response']['payload'], item['response']['format']):
                 # The failed example was shown first.
                 item['errorResponse'] = item['errorResponse'] or item['response']
@@ -1114,6 +1144,7 @@ class Sections:
                     for line, _, page in group:
                         self.line(line, page)
                 group.clear()
+            before_it = False  # Whether a line stands right above this one.
             for line in text[begin:end].splitlines(keepends=True):
                 if line.strip():
                     bare = line.rstrip('\n')
@@ -1121,12 +1152,15 @@ class Sections:
                         # "Request:" above a list of fields is its label, not the first of them.
                         label = bare.rstrip().endswith((':', '**', '：')) and (role_of(bare) or label_kind(bare))
                         found = field_line(bare) if self.wire is None and not label else None
-                        if found:
+                        if group and not label and before_it and goes_on(group[-1][0], bare, found) and (whole := field_line(f'{group[-1][0].rstrip()} {bare.strip()}')):
+                            group[-1] = (f'{group[-1][0].rstrip()} {bare.strip()}', whole, group[-1][2])
+                        elif found:
                             group.append((bare, found, page_of(position)))
                         else:
                             listed()
                             self.line(bare, page_of(position))
                     self.keep(bare)
+                before_it = bool(line.strip())
                 position += len(line)
             listed()
         def commands():

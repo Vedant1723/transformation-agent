@@ -80,7 +80,7 @@ def paragraphs(lines):
         parts = found[-1] if found else []
         last = parts[-1] if parts else ''
         goes_on = parts and len(parts) < 40 and '|' not in line and '|' not in last and last[-1:] not in '.!?:' and len(last) >= max(45, .72 * wide) and parts[0][:1] not in '{<[' and not re.match(
-            r'[{}<>\[\]"]|[•▪‣◦●○■*–-]\s|\d+(?:\.\d+)*[.)]?\s|(?:GET|POST|PUT|PATCH|DELETE)\b|https?:|-?\w{1,12}\s*(?:[:=–—]|-\s)', line)
+            r'[{}<>\[\]"]|[•▪‣◦●○■*–-]\s|(?:GET|POST|PUT|PATCH|DELETE)\b' if last[-1:] in ',;(' else r'[{}<>\[\]"]|[•▪‣◦●○■*–-]\s|\d+(?:\.\d+)*[.)]?\s|(?:GET|POST|PUT|PATCH|DELETE)\b|https?:|-?\w{1,12}\s*(?:[:=–—]|-\s)', line)
         if goes_on:
             parts.append(line)
         else:
@@ -99,6 +99,10 @@ def meanings(operations, general):
         if not record:
             continue
         own = paragraphs([line.strip() for text in item.get('text') or [] for line in str(text).splitlines() if line.strip()])
+        for side in ('request', 'response', 'errorResponse'):
+            for field in ((item.get(side) or {}).get('fields') or []):
+                if '\n' in str(field.get('description') or ''):
+                    field['description'] = re.sub(r'\s*\n\s*', ' ', field['description']).strip()  # A narrow column breaks a sentence anywhere.
         rows = {field.get('path'): field for field in record.get('fields') or [] if field.get('path')}
         for name, value in list(_shown(record).items())[:MOST_FIELDS]:
             row, leaf = rows.get(name) or {}, name.split('.')[-1]

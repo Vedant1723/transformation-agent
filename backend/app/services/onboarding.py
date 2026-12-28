@@ -9,7 +9,7 @@ from app.core import activity
 from app.core.observability import exception_event, traced
 from app.schemas.onboarding import FieldRule, OnboardRequest, PartnerSide
 from app.schemas.transformations import TransformationChatRequest, TransformationTestRequest
-from app.services import address_work, answer_form, document_choices, own_format, presets, transformations, uploads
+from app.services import address_work, answer_form, document_choices, own_format, presets, readings, transformations, uploads
 from app.transformations import billing_terms, business_conditions, condition_ideas, document_codes, document_formats, document_plan, iso20022, matching, outcome_rules, places, reply_outcome, request_gaps, roles, structure, understanding, value_meanings
 from app.transformations.address_template import PREFIX
 from app.transformations.document_parser import STATUS_NAMES, canonical, parse_document
@@ -46,13 +46,29 @@ def turn(size, patience=15):
         turns.release()
 
 
-def parsed(request, user, db):
-    """The document as operations. Once it is read, whatever came of it, nothing of the file is left behind."""
+@contextmanager
+def turn_of(job, size):
+    """The same for a document that is read in the background: it waits, and says that it does."""
+    if size <= LARGE:
+        yield
+        return
+    while not turns.acquire(timeout=1):
+        job.is_at('waiting')
+    try:
+        yield
+    finally:
+        turns.release()
+
+
+def parsed(request, user, db, job=None):
+    """The document as operations. Once it is read, whatever came of it, nothing of the file is left behind.
+
+    job: it is read in the background, where it can wait for its turn as long as it takes."""
     waits = False
     try:
         data = uploads.received(request, user, db)
         db.rollback()  # Reading takes a while. Nobody needs a connection of the database meanwhile, and there are only a few.
-        with turn(len(data)):
+        with turn(len(data)) if job is None else turn_of(job, len(data)):
             try:
                 return parse_document(re.split(r'[\\/]', request.filename)[-1], data)
             except ValueError as exc:
@@ -104,8 +120,14 @@ def outcome_of(item, preset, mine, user, db):
 
 
 @traced('app.services.onboarding.read_document', level=10)
-def read_document(request, user, db):
-    result = parsed(request, user, db)
+def read_document(request, user, db, job=None):
+    if request.background and job is None:
+        if request.upload:
+            uploads.complete(request, user, db)  # What did not arrive is said at once.
+        return readings.start(request.upload, lambda who, own, job: read_document(request, who, own, job), user, db)
+    result = parsed(request, user, db, job)
+    if job:
+        job.is_at('sorting', always=True)
     everything, learned = presets.all_presets(user, db), document_choices.learned(result['operations'], user, db)
     available = {key: answer_form.plain(one) for key, one in everything.items()}
     db.rollback()

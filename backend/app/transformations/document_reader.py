@@ -4,8 +4,8 @@ Word, Excel, PowerPoint, PDF, OpenDocument, RTF, web pages, mail, archives, text
 they show on the page. The contracts that programs read (OpenAPI, Postman, WSDL ...) are in document_specs.py.
 """
 import io
+import os
 import re
-import time
 import zipfile
 from collections import Counter
 from dataclasses import dataclass, field
@@ -14,10 +14,19 @@ from lxml import etree
 
 from app.transformations import document_links, ocr
 
-MAX_BYTES = 10_000_000
-MAX_UNPACKED = 60_000_000
-MAX_PAGES = 400           # Of a PDF: about 20 pages are read in a second.
-MAX_SECONDS = 35          # For a PDF. A gateway in front of the server waits 60 seconds for an answer.
+
+
+def setting(name, usual, least, most):
+    """A whole number from an optional environment variable. Whatever else stands there, the usual one counts."""
+    found = re.match(r'\s*(\d{1,6})\s*$', os.getenv(name, ''))
+    return min(max(int(found[1]), least), most) if found else usual
+
+
+MAX_MB = setting('DOCUMENT_MAX_MB', 10, 1, 200)
+MAX_BYTES = MAX_MB * 1_000_000
+MAX_UNPACKED = max(60_000_000, 3 * MAX_BYTES)
+MAX_PAGES = setting('DOCUMENT_MAX_PAGES', 400, 1, 5000)  # Of a PDF: one processor reads about ten in a second.
+MAX_SECONDS = 35          # For a PDF while somebody waits for the answer: a gateway in front of the server waits 60 seconds. See document_pages.Reading.
 MAX_FILES = 40            # Documents that are read from one archive or mail.
 MAX_CELL = 20_000         # Characters of one cell.
 WORD = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
@@ -675,22 +684,147 @@ def slanted(chars):
     return found if len(found) * 2 < len(chars) else set()
 
 
-def read_pdf(data):
+def levels_of(page, tables):
+    """The horizontal lines of a page that no table has yet, from top to bottom: [(y, [(from, to)])]. Next to each other they are the cells of one row."""
+    found = {}
+    for item in [*page.rects, *page.lines]:
+        wide, high = item['x1'] - item['x0'], abs(item['bottom'] - item['top'])
+        if wide < 12 or high > 3 or any(t.bbox[1] - 2 <= item['top'] <= t.bbox[3] + 2 for t in tables):
+            continue
+        found.setdefault(round(item['top'] + item.get('height', 0) / 2), []).append((item['x0'], item['x1']))
+    levels = []
+    for y in sorted(found):
+        if levels and y - levels[-1][0] <= 2:
+            levels[-1][1].extend(found[y])
+        else:
+            levels.append([y, list(found[y])])
+    return [(y, sorted(set((round(a), round(b)) for a, b in some))) for y, some in levels]
+
+
+def ruled_tables(page, tables):
+    """Tables that only have lines between their rows, as web pages and modern documents print them: [a table of pdfplumber].
+
+    Where every cell has a line of its own, the lines say where the columns are. A line over the whole width leaves that to the words of the header."""
+    levels = levels_of(page, tables)
+    if len(levels) < 2:
+        return []
+    lines, found, at = sorted(page.extract_text_lines(return_chars=True), key=lambda one: one['top']), [], 0
+    span = lambda some: (some[0][0], max(b for _, b in some))
+
+    def one_row(above, below, cells):
+        """Is what stands between two lines one row of this table? Between two tables of the same width there are sentences and samples."""
+        here = [line for line in lines if line['top'] >= above - 1 and line['bottom'] <= below + 2]
+        if not here:
+            return below - above < 40
+        size = max(here[0]['bottom'] - here[0]['top'], 6)
+        # A sample in a cell, and another one in the cell beside it.
+        beside = lambda line: any(a['x1'] <= cut + 1 and b['x0'] >= cut - 1 for a, b in zip(line['chars'], line['chars'][1:]) for _, cut in cells[:-1])
+        if here[0]['top'] - above > 1.5 * size or any(re.match(r'\s*[{}<\[]', line['text']) for line in here) and not beside(here[0]) or any(b['top'] - a['bottom'] > 1.2 * size for a, b in zip(here, here[1:])):
+            return False
+        inner = [b for _, b in cells[:-1]]
+        return not any(a['x1'] < cut + 1 and b['x0'] > cut - 1 and b['x0'] - a['x1'] < size * .4 for line in here for a, b in zip(line['chars'], line['chars'][1:]) for cut in inner) \
+            and not any(char['x0'] < cut - 1 and char['x1'] > cut + 1 for line in here for char in line['chars'] if char['text'].strip() for cut in inner)
+    while at < len(levels):
+        y, cells = levels[at]
+        end = at + 1
+        # The rows of one table have the same width, and the same cells.
+        while end < len(levels) and all(abs(a - b) <= 3 for a, b in zip(span(levels[end][1]), span(cells))) and (len(cells) < 2 or len(levels[end][1]) == len(cells) and all(abs(a[1] - b[1]) <= 3 for a, b in zip(levels[end][1], cells))) and one_row(levels[end - 1][0], levels[end][0], cells):
+            end += 1
+        run, at = levels[at:end], end
+        left, right = span(cells)
+        if end == len(levels) and len(cells) > 1:
+            # Samples side by side that go on over the page have no line below them here.
+            rest = [line for line in lines if line['top'] >= run[-1][0] - 1 and line['x0'] >= left - 6 and line['top'] < .93 * page.height]
+            if rest and re.match(r'\s*[{<\[]', rest[0]['text']) and rest[-1]['bottom'] - rest[0]['top'] < 1.9 * sum(line['bottom'] - line['top'] for line in rest) and one_row(run[-1][0], rest[-1]['bottom'] + 1, cells):
+                run = [*run, (rest[-1]['bottom'] + 2, cells)]
+        if len(run) < 2 and len(cells) < 2 or right - left < 90 or len(cells) > 12:
+            continue
+        inside = lambda line: line['x0'] >= left - 6 and line['x1'] <= right + 6
+        # The header stands above the first line, close to it, unless that line is the upper edge of the table.
+        top, header = run[0][0], []
+        for line in sorted((one for one in lines if one['bottom'] <= run[0][0] + 2 and inside(one)), key=lambda one: -one['bottom']):
+            size = max(line['bottom'] - line['top'], 6)
+            if top - line['bottom'] > (1.3 if not header else .45) * size:
+                break
+            header.append(line)
+            top = line['top']
+        if not header and len(run) < 3:
+            continue
+        if len(cells) > 1:
+            columns = [left, *(b for _, b in cells[:-1]), right]
+        else:
+            first = sorted(header or [one for one in lines if run[0][0] - 1 <= one['top'] and one['bottom'] <= run[1][0] + 2 and inside(one)], key=lambda one: one['top'])[:1]
+            pieces = pieces_of(document_links.glyphs(first[0]['chars']), first[0]['bottom'] - first[0]['top']) if first else []
+            if not 2 <= len(pieces) <= 9 or len(run) < 2:
+                continue
+            columns = [min(left, pieces[0][1] - 1), *(a - 2 for _, a, _ in pieces[1:]), right]
+            # Words that run over a column say that these are no columns.
+            body = [char for line in lines if line['top'] >= run[0][0] and line['bottom'] <= run[-1][0] + 2 and inside(line) for char in line['chars'] if char['text'].strip()]
+            if sum(char['x0'] < c < char['x1'] - .5 for char in body for c in columns[1:-1]) > .03 * len(body):
+                continue
+        rows = [*([top - 1] if header else []), *(y for y, _ in run)]
+        if len(rows) < 3 and not (len(cells) > 1 and len(rows) == 2 and header):
+            continue
+        box = (max(columns[0] - 1, page.bbox[0]), max(rows[0] - 1, page.bbox[1]), min(columns[-1] + 1, page.bbox[2]), min(rows[-1] + 1, page.bbox[3]))
+        some = page.crop(box, strict=False).find_tables({'vertical_strategy': 'explicit', 'horizontal_strategy': 'explicit', 'explicit_vertical_lines': columns, 'explicit_horizontal_lines': rows, 'snap_tolerance': 1, 'join_tolerance': 1})
+        for table in some[:1]:
+            text = [cell or '' for row in table.extract() for cell in row]
+            if sum(bool(cell.strip()) for cell in text) >= .4 * len(text):
+                found.append(table)
+    return found
+
+
+@dataclass
+class Page:
+    """What one page of a PDF shows, before it is seen together with the others."""
+    number: int
+    height: float
+    parts: list                                  # Lines [(top, text, size, ...)] in the order they are read. Two columns are one part.
+    columns: bool = False
+    tables: list = field(default_factory=list)   # [(top, rows)] with lines around them.
+    links: list = field(default_factory=list)    # [(words, address)] that the text does not show.
+    pictures: list = field(default_factory=list) # [(top, what OCR read)]
+    scan: list | None = None                     # What OCR read, when the whole page is a picture. Empty: nothing.
+
+
+def open_pdf(data):
     import pdfplumber
     from pdfplumber.utils.exceptions import PdfminerException
-
-    from app.transformations.document_payloads import ocr_repair
-    from app.transformations.document_sections import is_generic, label_kind
     try:
         document = pdfplumber.open(io.BytesIO(data))
+        return document, len(document.pages)
     except (PdfminerException, ValueError, KeyError, TypeError) as exc:
         raise ValueError('This PDF is damaged or password protected. Save it again without a password.') from exc
-    pages, pictures, scanned, unread, carry, cut, behind = [], ocr.Allowance(), 0, 0, None, '', {}
+
+
+def scan_of(page, picture, box):
+    """The picture of a scanned page as the scanner made it, enlarged to what OCR reads best. Drawing the page first makes its letters softer."""
+    from PIL import Image
+    dots, png = 260, io.BytesIO()
+    try:
+        whole = box[2] - box[0] > .97 * page.width and box[3] - box[1] > .97 * page.height
+        if whole and not page.rotation and str(picture['stream'].get('Filter', '')).strip("/'") == 'DCTDecode':
+            image = Image.open(io.BytesIO(picture['stream'].get_rawdata())).convert('L')
+            dots_of_it = image.width * 72 / float(page.width)
+            scale = 300 / dots_of_it if dots_of_it < 170 else 1
+            if abs(image.height / image.width - page.height / page.width) < .02 and image.width > 700:
+                (image.resize((round(image.width * scale), round(image.height * scale)), Image.LANCZOS) if scale > 1 else image).save(png, 'PNG', compress_level=1)
+                return png.getvalue()
+    except (OSError, ValueError, TypeError, KeyError, Image.DecompressionBombError):
+        png = io.BytesIO()
+    page.to_image(resolution=dots).original.convert('L').save(png, 'PNG', compress_level=1)
+    return png.getvalue()
+
+
+def read_page(page, number, pictures):
+    """One page of a PDF. pictures: how many of them OCR may still read."""
+    from app.transformations.document_sections import label_kind
+    width, height, whole, behind = page.width, page.height, page, []
 
     def lines_of(area):
         found = []
         printed, kept = document_links.printed([{**line, 'width': width} for line in area.extract_text_lines(return_chars=True)], links)
-        behind.setdefault(number, []).extend(kept)
+        behind.extend(kept)
         for line in printed:
             chars = document_links.glyphs(line['chars'])
             size = sorted(c['size'] for c in chars)[len(chars) // 2]
@@ -702,106 +836,159 @@ def read_pdf(data):
                 text = f'{pieces[0][0]}: {pieces[1][0]}'  # "Method          POST"
             found.append((line['top'], text, round(size, 1), bold, mono, line['x1'] / width, close, words_of(chars, size)))
         return found
+    hidden = document_links.unseen(page.chars) | slanted(page.chars)
+    if hidden:
+        page = page.filter(lambda item: id(item) not in hidden)
+    # Drawings with thousands of lines are no tables, and looking for one in them takes minutes.
+    tables = page.find_tables() if len(page.edges) < 6000 else []
+    tables += ruled_tables(page, tables) if len(page.edges) < 6000 else []
+    links = links_on(page)
 
-    def with_tables(lines):
+    def outside(item):
+        x, y = (item['x0'] + item['x1']) / 2, (item['top'] + item['bottom']) / 2
+        return not any(t.bbox[0] <= x <= t.bbox[2] and t.bbox[1] <= y <= t.bbox[3] for t in tables)
+    rest = page.filter(lambda o: o['object_type'] != 'char' or outside(o)) if tables else page
+    rows = {}
+    for char in rest.chars:
+        if char['text'].strip():
+            rows.setdefault(round(char['bottom'] / 4), []).append(char)
+    spans, kept_in = [], []
+    for row in rows.values():
+        row.sort(key=lambda c: c['x0'])
+        spans.append([one for one in pieces_of(row, row[0]['size']) if one[0]])
+        kept_in.append(row)
+    middle = gutter(spans, width) if not tables else None
+    if middle:
+        # Two columns: what stands on the right belongs to the heading on the left at the same height.
+        # A line that runs over both of them, such as a long address, stays in one piece on the left.
+        over = {id(char) for row, pieces in zip(kept_in, spans) for _, a, b in pieces if a < middle - 4 and b > middle + 4 for char in row if a - 1 <= char['x0'] <= b + 1}
+        left, right = (lines_of(rest.filter(lambda o, side=side: o['object_type'] != 'char' or (id(o) in over or o['x0'] + o['x1'] < 2 * middle) == side)) for side in (True, False))
+        size = sorted(l[2] for l in left)[len(left) // 2]
+        samples = sum(bool(l[4] or re.match(r'\s*[{}<\[\]"]', l[1])) for l in right) >= .4 * len(right)
+        tops = [l[0] for l in left if l[2] > size * 1.08 or l[3] and len(l[1]) < 90] if samples else []
+        lines = []
+        for low, high in zip([-1] + tops, tops + [height + 1]):
+            lines += [l for l in left if low - 4 <= l[0] < high - 4] + [l for l in right if low - 4 <= l[0] < high - 4]
+        whole.close()
+        return Page(number, height, lines, columns=True, links=behind)
+    found = Page(number, height, lines_of(rest), links=behind)
+    for table in tables:
+        cells, kept = whole_cells(page, table, links)
+        behind.extend(kept)
+        found.tables.append((table.bbox[1], cells))
+    printed = sum(len(line[1]) for line in found.parts) + sum(len(c) for _, cells in found.tables for row in cells for c in row)
+    for picture in page.images:
+        # Pictures inside a table are part of the table; tiny ones are icons.
+        box = (max(picture['x0'], 0), max(picture['top'], 0), min(picture['x1'], width), min(picture['bottom'], height))
+        if box[2] - box[0] < 40 or box[3] - box[1] < 15 or not outside({'x0': box[0], 'x1': box[2], 'top': box[1], 'bottom': box[3]}):
+            continue
+        if printed < 40 and (box[2] - box[0]) * (box[3] - box[1]) > .5 * width * height:
+            found.scan = []  # The page is a scan.
+            if pictures.another():
+                found.scan = ocr.page(scan_of(page, picture, box))
+            break
+        text = ''
+        if pictures.another():
+            # Pictures are read now, while the page is open; only as many as OCR will look at.
+            png = io.BytesIO()
+            page.crop(box).to_image(resolution=200).original.save(png, 'PNG')
+            text = ocr.read(png.getvalue())
+        found.pictures.append((box[1], text))
+    whole.close()
+    return found
+
+
+_SECTION = re.compile(r'\s*(?:[A-Z]\.)?(\d{1,3}(?:\.\d{1,3}){1,4})\.?\s+[A-ZÀ-Þ]')
+
+
+def scanned_lines(scans):
+    """[(page number, [what OCR read])] without the lines at the top and at the bottom that every page has, and with the headings as ('heading', text, True, level).
+
+    OCR says neither how large nor how bold something is printed. How high its letters are tells the first."""
+    # “7.3 Pay Bill” and “7.4 Pay Bill” are two headings, while “Page 3 of 9” and “Page 4 of 9” are one line.
+    letters = lambda text: text.strip() if _SECTION.match(text) else re.sub(r'[^a-zà-ÿ]', '', text.lower())[:60]
+    ends = Counter(key for _, some in scans for key in {letters(one[1]) for one in (*some[:2], *some[-2:]) if one[0] == 'line'} if len(key) > 5)
+    sizes = Counter()
+    for _, some in scans:
+        for one in some:
+            if one[0] == 'line' and one[3]:
+                sizes[one[3]] += len(one[1])
+    body = sizes.most_common(1)[0][0] if sizes else 0
+    # Pages are not all scanned alike, so its neighbours count for as much as it does.
+    body = sum(size * count for size, count in sizes.items() if abs(size - body) <= 2) / max(1, sum(count for size, count in sizes.items() if abs(size - body) <= 2))
+    found = []
+    for number, some in scans:
+        kept = []
+        for at, one in enumerate(some):
+            if one[0] == 'line' and len(scans) > 2 and (at < 2 or at >= len(some) - 2) and ends[letters(one[1])] >= max(3, .3 * len(scans)):
+                continue
+            text = one[1].strip() if one[0] == 'line' else ''
+            section = _SECTION.match(text)
+            if text and (one[2] or not kept) and len(text) < 90 and not re.search(r'[{}<>"|=]|://|[.;,:]$|\s{3,}|(?:\. ?){4}', text) and re.search(r'[A-Za-zÀ-ÿ]{3}', text) and body and \
+                    (one[3] >= 1.14 * body or section and (not one[3] or one[3] >= .94 * body)):
+                kept.append(('heading', text, True, section[1].count('.') + 1 if section else 1 if one[3] >= 1.5 * body else None))
+            else:
+                kept.append(one)
+        found.append((number, kept))
+    return dict(found)
+
+
+def begins(row, before):
+    """Is the first row of a page the header of another table than the one before? That one goes on without a header, or with its own once more."""
+    from app.transformations.document_sections import columns, role_of
+    if row == before[0]:
+        return False
+    sides = {found[0] for cell in row if cell.strip() and len(cell) < 60 for found in [role_of(cell)] if found and found[2]}
+    return len(sides) == 2 and len([cell for cell in row if cell.strip()]) <= 3 or 'name' in columns(row) and len(columns(row)) >= 2 and len(columns(row)) == sum(bool(cell.strip()) for cell in row) and columns(row) != columns(before[0])
+
+
+def read_pdf(data):
+    from app.transformations import document_pages
+    from app.transformations.document_sections import is_generic, label_kind
+    pages, scanned, unread, carry, behind = [], 0, 0, None, {}
+    found, cut, damaged = document_pages.of(data)
+
+    def with_tables(lines, height):
         """[(top, line or table, value)] of a page; a table without lines may go on from the page before."""
         nonlocal carry
         before = carry
-        found, carry, goes_on = loose_tables(lines, height, before)
+        some, carry, goes_on = loose_tables(lines, height, before)
         if goes_on and before[2] and pages:
             # Only the header stood on the page before.
             items = pages[-1][2]
             at = next((i for i in range(len(items) - 1, -1, -1) if items[i][1] == 'line' and len(items[i][2][5]) == len(before[0]) and abs(items[i][2][5][0][1] - before[0][0]) < .1), None)
             if at is not None:
                 items[at] = (items[at][0], 'table', [[piece[0] for piece in items[at][2][5]]])
-        return [(value[0], 'line', value[1:]) if kind == 'line' else (value[0], 'table', value[1]) for kind, value in found]
-    with document:
-        until = time.monotonic() + MAX_SECONDS
-        for number, page in enumerate(document.pages, 1):
-            if number > MAX_PAGES or number > 1 and time.monotonic() > until:
-                cut = f'Only the first {number - 1} of {len(document.pages)} pages were read. Upload the pages that describe the other APIs on their own.'
-                break
-            width, height, whole = page.width, page.height, page
-            hidden = document_links.unseen(page.chars) | slanted(page.chars)
-            if hidden:
-                page = page.filter(lambda item, hidden=hidden: id(item) not in hidden)
-            # Drawings with thousands of lines are no tables, and looking for one in them takes minutes.
-            tables = page.find_tables() if len(page.edges) < 6000 else []
-            links = links_on(page)
-
-            def outside(item):
-                x, y = (item['x0'] + item['x1']) / 2, (item['top'] + item['bottom']) / 2
-                return not any(t.bbox[0] <= x <= t.bbox[2] and t.bbox[1] <= y <= t.bbox[3] for t in tables)
-            rest = page.filter(lambda o: o['object_type'] != 'char' or outside(o)) if tables else page
-            rows = {}
-            for char in rest.chars:
-                if char['text'].strip():
-                    rows.setdefault(round(char['bottom'] / 4), []).append(char)
-            spans, kept_in = [], []
-            for row in rows.values():
-                row.sort(key=lambda c: c['x0'])
-                spans.append([one for one in pieces_of(row, row[0]['size']) if one[0]])
-                kept_in.append(row)
-            middle = gutter(spans, width) if not tables else None
-            if middle:
-                # Two columns: what stands on the right belongs to the heading on the left at the same height.
-                # A line that runs over both of them, such as a long address, stays in one piece on the left.
-                over = {id(char) for row, pieces in zip(kept_in, spans) for _, a, b in pieces if a < middle - 4 and b > middle + 4 for char in row if a - 1 <= char['x0'] <= b + 1}
-                left, right = (lines_of(rest.filter(lambda o, side=side: o['object_type'] != 'char' or (id(o) in over or o['x0'] + o['x1'] < 2 * middle) == side)) for side in (True, False))
-                size = sorted(l[2] for l in left)[len(left) // 2]
-                samples = sum(bool(l[4] or re.match(r'\s*[{}<\[\]"]', l[1])) for l in right) >= .4 * len(right)
-                tops = [l[0] for l in left if l[2] > size * 1.08 or l[3] and len(l[1]) < 90] if samples else []
-                lines = []
-                for low, high in zip([-1] + tops, tops + [height + 1]):
-                    lines += [l for l in left if low - 4 <= l[0] < high - 4] + [l for l in right if low - 4 <= l[0] < high - 4]
-                pages.append((number, height, [(height / 2 if kind == 'table' else top, kind, value) for top, kind, value in with_tables(lines)]))
-                whole.close()
-                continue
-            items = with_tables(lines_of(rest))
-            for table in tables:
-                rows, kept = whole_cells(page, table, links)
-                behind.setdefault(number, []).extend(kept)
-                items.append((table.bbox[1], 'table', rows))
-            printed = sum(len(value[0]) for _, kind, value in items if kind == 'line') + sum(len(c) for _, kind, value in items if kind == 'table' for row in value for c in row)
-            for picture in page.images:
-                # Pictures inside a table are part of the table; tiny ones are icons.
-                box = (max(picture['x0'], 0), max(picture['top'], 0), min(picture['x1'], width), min(picture['bottom'], height))
-                if box[2] - box[0] < 40 or box[3] - box[1] < 15 or not outside({'x0': box[0], 'x1': box[2], 'top': box[1], 'bottom': box[3]}):
-                    continue
-                if printed < 40 and (box[2] - box[0]) * (box[3] - box[1]) > .5 * width * height:
-                    # The page is a scan.
-                    scanned += 1
-                    found = []
-                    if pictures.another():
-                        png = io.BytesIO()
-                        page.to_image(resolution=220).original.convert('L').save(png, 'PNG')
-                        found = ocr.page(png.getvalue())
-                    unread += not found
-                    items = [(index, 'scan', one) for index, one in enumerate(found)]
-                    break
-                text = ''
-                if pictures.another():
-                    # Pictures are read now, while the page is open; only as many as OCR will look at.
-                    png = io.BytesIO()
-                    page.crop(box).to_image(resolution=200).original.save(png, 'PNG')
-                    text = ocr.read(png.getvalue())
-                items.append((box[1], 'image', text))
-            pages.append((number, height, sorted(items, key=lambda item: item[0])))
-            whole.close()
+        return [(value[0], 'line', value[1:]) if kind == 'line' else (value[0], 'table', value[1]) for kind, value in some]
+    read = scanned_lines([(page.number, page.scan) for page in found if page.scan])
+    for page in found:
+        behind[page.number] = page.links
+        items = with_tables(page.parts, page.height)
+        if page.columns:
+            pages.append((page.number, page.height, [(page.height / 2 if kind == 'table' else top, kind, value) for top, kind, value in items]))
+            continue
+        items += [(top, 'table', rows) for top, rows in page.tables] + [(top, 'image', text) for top, text in page.pictures]
+        if page.scan is not None:
+            scanned += 1
+            unread += not page.scan
+            items = [(index, 'scan', one) for index, one in enumerate(read.get(page.number, []))]
+        pages.append((page.number, page.height, sorted(items, key=lambda item: item[0])))
     # Samples are often printed smaller than the prose, so they must not define the body size. Neither do headings that are long because an address is in them.
     sizes = Counter(value[1] for _, _, items in pages for _, kind, value in items if kind == 'line' and not value[3] for _ in document_links.without(value[0])[::2 if value[2] else 1]) or \
         Counter(value[1] for _, _, items in pages for _, kind, value in items if kind == 'line' for _ in value[0])
     if not sizes and not any(kind in ('table', 'scan') for _, _, items in pages for _, kind, _ in items):
         raise ValueError('This PDF is scanned, and its pages could not be read. Upload the original Word, Excel or text PDF.' if scanned and ocr.available() else
-                         'This PDF has no readable text, so it is probably scanned. Upload the original Word, Excel or text PDF.')
+                         'This PDF is scanned, and this server has no OCR to read pictures with. Upload the original Word, Excel or text PDF, or have OCR installed on the server.' if scanned else
+                         'This PDF has no readable text. Upload the original Word, Excel or text PDF.')
     body = sizes.most_common(1)[0][0] if sizes else 10
 
     def edge(top, height):
         return top < height * .08 or top > height * .91
     # Running headers and footers would otherwise land in the middle of a payload.
     # The lines of a sample can stand there too, so only prose at the same height on several pages counts.
-    running = lambda text, top, mono: None if mono or re.match(r'\s*[{}\[\]"<]|\s*[\w.]+"\s*:', text) or label_kind(text) in ('request', 'response', 'error') else (re.sub(r'\d+', '#', text), round(top / 6))
-    repeated = Counter(running(value[0], top, value[3]) for _, height, items in pages
+    # A line of the contents is no running header because its heading stands at the same height: that one is printed larger.
+    running = lambda text, top, mono, size: None if mono or re.match(r'\s*[{}\[\]"<]|\s*[\w.]+"\s*:', text) or label_kind(text) in ('request', 'response', 'error') else (re.sub(r'(?<!\d)(?<!\d\.)\d+(?!\.?\d)', '#', text), round(top / 6), size)
+    repeated = Counter(running(value[0], top, value[3], value[1]) for _, height, items in pages
                        for top, kind, value in items if kind == 'line' and edge(top, height))
 
     def is_heading(value):
@@ -819,6 +1006,9 @@ def read_pdf(data):
         for top, kind, value in items:
             if kind != 'line':
                 above = None
+            if kind == 'scan' and value[0] == 'heading':
+                blocks.append(Block('heading', value[1], page=number, level=value[3], scanned=True))
+                continue
             if kind == 'scan' and value[0] == 'line':
                 blocks.append(Block('text', value[1], page=number, scanned=True, gap=value[2]))
                 continue
@@ -827,10 +1017,10 @@ def read_pdf(data):
                 previous = blocks[-1] if blocks else None
                 # A table that continues on the next page repeats no header row.
                 if previous and previous.kind == 'table' and previous.page == number - 1 and previous.rows and value and \
-                        len(previous.rows[0]) == len(value[0]):
+                        len(previous.rows[0]) == len(value[0]) and not begins(value[0], previous.rows):
                     rows = value[1:] if value[0] == previous.rows[0] else value
                     last = previous.rows[-1]
-                    if rows and (len(last) > 1 and not rows[0][0].strip() and any(c.strip() for c in rows[0]) and last[0].strip() or len(last) == 1 and open_sample(last[0])):
+                    if rows and (len(last) > 1 and not rows[0][0].strip() and any(c.strip() for c in rows[0]) and last[0].strip() or any(open_sample(cell) for cell in last)):
                         # The page ended in the middle of a row, so its cells go on.
                         previous.rows[-1] = [f'{a}\n{b}' if a.strip() and b.strip() else a or b for a, b in zip(last, rows[0])]
                         rows = rows[1:]
@@ -845,7 +1035,7 @@ def read_pdf(data):
             text, size, bold, mono, reach = value[:5]
             printed = PAGE_NUMBER.fullmatch(text)
             footer = re.fullmatch(r'(?i)[^{}<>:]{0,60}\bpage\s+(\d+)(?:\s*(?:of|/)\s*\d+)?', text)
-            if edge(top, height) and (printed or footer and int(footer[1]) == number or running(text, top, mono) and repeated[running(text, top, mono)] > 1) or printed and top > height * .85 and not mono and abs(int(printed[1]) - number) <= 1:
+            if edge(top, height) and (printed or footer and int(footer[1]) == number or running(text, top, mono, size) and repeated[running(text, top, mono, size)] > 1) or printed and top > height * .85 and not mono and abs(int(printed[1]) - number) <= 1:
                 if document_links.says_address(text):
                     said.append(text)
                 elif not printed:
@@ -883,6 +1073,8 @@ def read_pdf(data):
     blocks = with_headers(blocks, said, top_and_bottom)
     if cut:
         blocks.append(Block('note', cut))
+    if damaged:
+        blocks.append(Block('note', f'Page{"s" if len(damaged) > 1 else ""} {", ".join(map(str, damaged[:12]))} could not be read. Check whether an API is missing.'))
     if unread:
         blocks.append(Block('note', f'{unread} scanned page{"s" if unread > 1 else ""} could not be read' + ('' if ocr.available() else ', because this server has no OCR') + '. Upload the original document if an API is missing.'))
     return blocks
@@ -960,7 +1152,7 @@ def read(filename, data, depth=0):
     if not data:
         raise ValueError('This file is empty.')
     if len(data) > MAX_BYTES:
-        raise ValueError('Upload a document of at most 10 MB.')
+        raise ValueError(f'Upload a document of at most {MAX_MB} MB.')
     one = lambda kind, content: [(filename, kind, content)]
     if b'%PDF-' in data[:1024]:
         return one('pdf', read_pdf(data))
@@ -1002,7 +1194,7 @@ def read(filename, data, depth=0):
         found = ocr.page(data)
         if not found:
             raise ValueError('No text could be read in this picture. Paste its text into a document and upload that.')
-        return one('image', mended([Block('text', value, scanned=True, gap=gap) if kind == 'line' else Block('table', rows=value, scanned=True) for kind, value, gap in found]))
+        return one('image', mended([Block('text', value, scanned=True, gap=gap) if kind == 'line' else Block('table', rows=value, scanned=True) for kind, value, gap, _ in found]))
     if data[:4] == b'Rar!' or data[:6] == b"7z\xbc\xaf'\x1c" or data[:2] == b'\x1f\x8b':
         raise ValueError('This archive cannot be opened here. Pack the documents as a ZIP, or upload them one by one.')
     if data[:5] == b'{\\rtf':

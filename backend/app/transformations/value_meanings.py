@@ -136,6 +136,9 @@ def values_in(text, shown=''):
         if not turned and not said[i] and re.fullmatch(r'[\s"“”\'`]*(?:,|/|&|\bor\b|\band\b|\bou\b|\bet\b|\be\b)[\s"“”\'`]*', text[kept[i][1]:kept[i + 1][0]]):
             listed = kind in ('number', 'code') and re.search(r'or|and|ou|et|\be\b|/|&', text[kept[i][1]:kept[i + 1][0]])  # “200 or 201 success”
             said[i] = said[i + 1] if said[i + 1] and (listed or re.match(r'["”\'`\s]*(?:=|:|–|—|-|means?\b|is\b|are\b|when\b|if\b)', text[kept[i + 1][1]:])) else ''
+    if len(said) > 1 and not turned and said[-1] and all(re.match(r'[a-zà-ÿ]', one) for one in said if one):
+        # “…, 90 = returned to sender The support desk answers within a day”: the next sentence of the page is not about the last value.
+        said[-1] = re.split(r'(?<=[a-zà-ÿ)]) (?=[A-ZÀ-Þ][a-zà-ÿ]*(?: [\w-]+){4,})| (?=[-•▪*] [\w.]+ ?[(:=])', said[-1])[0]
     for (_, _, what), words in zip(kept, said):
         key = str(sorted(what.items()))
         if key not in place:
@@ -291,6 +294,14 @@ def list_of_results(lines):
     return list(dict.fromkeys(kept))
 
 
+def _around(line, names):
+    """A very long paragraph as the parts of it that begin with a name of the field."""
+    if len(line) < 1200:
+        return [line]
+    starts = sorted({m.start() for name in names for m in re.finditer(rf'(?<![\w.]){re.escape(name)}(?![\w])', line)})[:6]
+    return [line[max(at - 80, 0) if line[max(at - 80, 0):at].count('. ') == 0 else at:at + 900] for at in starts]
+
+
 def of_field(path, shown, description, own, general):
     """[{value.., means}] of a field: from its description, the sentences about it, or a list of values. own, general: the lines of the API and those outside all APIs."""
     kind, names, best = kind_of(shown), _names(path), []
@@ -305,7 +316,9 @@ def of_field(path, shown, description, own, general):
         if len(some) > 1 and (told(some), len(some)) > (told(best), len(best)):
             best = some
     better(values_in(description, shown))
-    if best and all(one['means'] for one in best):
+    # The table or the page can have cut the description where the sentence in the text goes on.
+    more = str(description or '').strip()[-60:]
+    if best and all(one['means'] for one in best) and not re.search(r'[,;:=(/|]$', more) and not (len(more) > 20 and any(more in line and not line.rstrip().endswith(more) for line in own)):
         return best
     for lines, near in ((own, True), (general, False)):
         for head, rows in _tables(lines, kind, shown):
@@ -313,11 +326,17 @@ def of_field(path, shown, description, own, general):
                 better(rows)
             elif kind in ('code', 'capitals', 'word') and len(str(shown)) > 2 and any(one.get('value') == str(shown) and one['means'] for one in rows):
                 better(rows)  # Its value is in the list, and no other field has such a one.
+        # Prose that follows without an end belongs to the sentence only by the look of it. What is said about a field stands right behind its name.
+        lines = [piece for line in lines for piece in _around(line, names)]
         said = re.compile(rf'["“”\'‘’`*]{re.escape(str(shown))}["“”\'‘’`*]') if kind in ('word', 'capitals') else None
         for i, line in enumerate(lines):
             if len(line) < 1500 and (_mentions(line, names) or said and near and said.search(line)) and not re.match(r'\s*(?:[{<\[]|"[^"]*"\s*:)', line) and line.count('|') < 2:
                 # A sentence can go on in the next lines.
-                whole = ' '.join([line, *(one for one in lines[i + 1:i + 3] if not re.match(r'\s*[{<\[#|]', one))]) if not re.search(r'[.!?]\s*$', line) else line
+                whole = line
+                for one in lines[i + 1:i + 3]:
+                    if re.search(r'[.!?]\s*$', whole) or re.match(r'\s*(?:[{<\[#|]|[-•▪*]\s)', one) or not re.search(r'[,;:=(–-]\s*$', whole) and re.match(r'[A-ZÀ-Þ][a-zà-ÿ]*(?: [\w-]+){5}', one):
+                        break  # The next sentence, or something else.
+                    whole = f'{whole} {one}'
                 for text in dict.fromkeys((line, whole)):
                     better(values_in(re.sub(r'\([^()]*\bexample\b[^()]*\)', '', text), shown))
         if near and not best and re.search(r'(?i)code|result|status|state|outcome|retour|retorno|statut|estado|^(?:rc|rs|r|s|st|sts|ret|res|resp|response|answer|reply|phase|stage|step|flag)$', names[0]):

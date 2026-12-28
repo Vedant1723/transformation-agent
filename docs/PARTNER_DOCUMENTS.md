@@ -6,6 +6,7 @@ All paths are under `/transformation-agent/api/v2/transformations`. No new prope
 |---|---|
 | `POST /documents` | Read a partner document and return its operations, samples and field rules |
 | `GET /presets`, `POST /presets` | The organisation's standard API formats (list; save or delete) |
+| `GET /documents/jobs/{job}` | How far a long document is, and the document itself when it is read. See [Large documents](#large-documents) |
 | `POST /documents/parts` | One part of a large document. See [Large documents](#large-documents) |
 | `POST /documents/plan` | The document's mapping plan in the planning prompt's format; with `plan`, runs the prompt's final check on a plan written elsewhere; with `include_prompt`, returns the filled-in prompt |
 | `POST /documents/choice` | What a person says an operation is: one of the standard APIs, or `null` for none. See [Learning from choices](#learning-from-choices) |
@@ -395,8 +396,8 @@ Only what the plan needs is used. Everything else is left out, and the page of t
   - Without OCR, or when a picture cannot be read, the sample is never guessed: a blocking question says which sample is a picture, on
     which page, and asks for it as text.
 - **OCR is optional.** Build the image with `--build-arg INSTALL_OCR=true` to install Tesseract, and set `DOCUMENT_OCR=off` to turn it
-  off. It reads at most 25 pictures per document and starts none after 30 seconds, so that the answer comes before a proxy gives up (usually
-  after 60). Each runs in its own process with a 20-second limit, and nothing leaves the server.
+  off. While somebody waits for the answer it starts no picture after 30 seconds, because a proxy gives up after 60. In the background it reads
+  all pages of a scanned manual. Lines of a sample that make no sense are read a second time, larger and smaller. Each picture runs in its own process with a 20-second limit, and nothing leaves the server.
 
 ## Large documents
 
@@ -404,7 +405,7 @@ ingress-nginx refuses requests over 1 MB unless `proxy-body-size` is raised, and
 sent in parts, and the UI does this by itself:
 
 1. `POST /documents/parts` for each part: `{"upload": "<32 hex characters, new for each upload>", "index": 0, "content": "<base64>"}`.
-   At most 200 parts of about 750 KB each. Sending a part again replaces it.
+   At most 750 KB each. Sending a part again replaces it.
 2. `POST /documents`: `{"filename": "...", "upload": "...", "parts": 2, "size": 913000}` joins and reads them. `size` is the number of
    bytes sent, and is optional.
 
@@ -412,10 +413,21 @@ sent in parts, and the UI does this by itself:
 - **Any instance can take any part.** Parts wait in the shared database (`knowledge_items`, type `UPLOAD_PART`), without a migration.
 - **They are not kept.** They are deleted once the document has been read, even when it could not be read. An upload that was never finished
   is deleted after 30 minutes, also when nobody uploads anything else.
-- **Large documents take turns.** One of more than 1 MB is read at a time by each instance, so everything else stays quick. Others wait for 15 seconds and
-  then get a 429 with their parts kept; the page asks again by itself.
+- **Manuals of 100 pages and more are read in the background.** With `"background": true`, which the page sends for files over 100 KB, the
+  answer is the document itself when it is read within 4 seconds. Otherwise it is a job, `{"job", "state", "page", "pages"}`, and
+  `GET /documents/jobs/{job}` gives the same until it answers with the document. `state` is `waiting` (another large document is before it),
+  `reading` or `sorting`. No gateway has to wait for longer than some seconds, and a document may take up to 25 minutes.
+- **Any instance can be asked about a job.** What it says and what was read stand in the shared database (`knowledge_items`, type
+  `DOCUMENT_JOB`), for 10 minutes and only for the one who sent the document. When the instance that reads a document is stopped, the answer is a 410 and
+  the page sends the document again.
+- **Several processes read the pages.** A document of more than 16 pages is read by helper processes, one for each processor of the container
+  (at most 6) as far as its memory allows, so the service itself stays quick. `DOCUMENT_WORKERS` sets their number, and 0 turns them off. A page that a helper
+  stops at costs that page only, and a warning names it.
+- **What it takes:** about 10 pages a second for each processor, so a manual of 200 pages takes about 10 to 15 seconds with two of them. A scanned page takes 2 to 3 seconds of one processor.
+- **Large documents take turns.** One of more than 1 MB is read at a time by each instance. In the background the others wait; without
+  `background` they wait for 15 seconds, then get a 429 with their parts kept, and the page asks again by itself.
 - **Uploads are kept apart by their random ID,** not by person: behind the ingress every request has the same service identity.
-- **The limit is 10 MB,** however the document is sent, and also after unzipping. `"encoding": "gzip"` on `POST /documents` says that the
+- **The limit is 10 MB and 400 pages** unless `DOCUMENT_MAX_MB` or `DOCUMENT_MAX_PAGES` says otherwise, however the document is sent, and also after unzipping. `"encoding": "gzip"` on `POST /documents` says that the
   document, or its joined parts, is gzipped.
 - **The file never reaches the log,** also with `LOG_PAYLOADS=full`: only its name and length do.
 
@@ -432,6 +444,7 @@ and attributes of XML as fields. Level 11: suggested flow names, and tests that 
 
 `backend/tests/partner_contracts.py` writes made-up partners down in more than twenty forms, and `test_partner_contracts.py` expects the same APIs, fields and
 standard APIs from every one of them. When a real document is read wrongly, add its way of writing there first, with made-up names.
-`test_document_purpose.py` has the sentences and names that decide which API an operation is, `test_document_reading.py` damaged samples, field
+`test_large_documents.py` prints a manual with contents, running headers, chapters about duties and tables without lines at their sides, and reads it with
+helpers and in the background. `test_document_purpose.py` has the sentences and names that decide which API an operation is, `test_document_reading.py` damaged samples, field
 lists, scans and very large files, `test_partner_templates.py` what the templates send and answer, and `test_document_codes.py` and
 `test_document_formats.py` documents that only have field tables.

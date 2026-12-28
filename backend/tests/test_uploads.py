@@ -16,6 +16,7 @@ from sqlalchemy.exc import OperationalError
 from app.core.auth import get_current_user
 from app.database.session import get_db
 from app.knowledge.db_models import KnowledgeItemModel as Item
+from app.schemas.onboarding import MAX_PARTS
 from app.services import onboarding, uploads
 from test_generation_acceptance import client  # noqa: F401
 
@@ -107,7 +108,7 @@ def test_a_contract_zipped_and_in_parts(client):
     assert names(read(client, 'contract.json', upload=upload, parts=3, size=len(packed), encoding='gzip')) == ['Bill Enquiry']
 
 
-def test_ten_megabytes_is_the_limit_however_it_is_sent(client, monkeypatch):
+def test_there_is_one_limit_however_it_is_sent(client, monkeypatch):
     sizes = []
     monkeypatch.setattr(onboarding, 'parse_document', lambda name, data: sizes.append(len(data)) or {'operations': [], 'warnings': [], 'text': ''})
     whole = b' ' * uploads.MAX_DOCUMENT
@@ -116,10 +117,10 @@ def test_ten_megabytes_is_the_limit_however_it_is_sent(client, monkeypatch):
         fits = len(data) == uploads.MAX_DOCUMENT
         for answer in (read(client, content=b64(gzip.compress(data)), encoding='gzip'), read(client, content=b64(data)),
                        read(client, upload=send(client, piece(data)), parts=len(piece(data)))):
-            assert answer.status_code == (200 if fits else 422) and (fits or 'larger than 10 MB' in answer.text), answer.text[:200]
+            assert answer.status_code == (200 if fits else 422) and (fits or f'larger than {uploads.MAX_MB} MB' in answer.text), answer.text[:200]
     assert sizes == [uploads.MAX_DOCUMENT] * 3
     # A small file that unzips to something huge is stopped early.
-    assert 'larger than 10 MB' in read(client, content=b64(gzip.compress(b' ' * 60_000_000)), encoding='gzip').text
+    assert f'larger than {uploads.MAX_MB} MB' in read(client, content=b64(gzip.compress(b' ' * (uploads.MAX_DOCUMENT + 20_000_000))), encoding='gzip').text
 
 
 @pytest.mark.parametrize('body, says', [
@@ -134,7 +135,7 @@ def test_damaged_or_unclear_requests_say_so(client, body, says):
     assert answer.status_code == 422 and says in answer.json()['data']['detail']
 
 
-@pytest.mark.parametrize('part', [{'upload': 'not-an-id'}, {'upload': 'a%' * 16}, {'index': 200}, {'index': -1}, {'content': ''}, {'content': 'x' * 1_000_001}, {'content': '%%%'}])
+@pytest.mark.parametrize('part', [{'upload': 'not-an-id'}, {'upload': 'a%' * 16}, {'index': MAX_PARTS}, {'index': -1}, {'content': ''}, {'content': 'x' * 1_000_001}, {'content': '%%%'}])
 def test_bad_parts_are_refused(client, db, part):
     assert client.post(API + 'documents/parts', json={'upload': 'a' * 32, 'index': 0, 'content': 'AA==', **part}).status_code == 422
     assert kept(db) == []

@@ -13,6 +13,7 @@ configuration. Every address that is more than a copy of what is written says so
 """
 import os
 import re
+from collections import Counter
 from urllib.parse import urlsplit
 
 from app.transformations.document_links import _LIVE, _TEST, OTHERS, better, environment, usable
@@ -194,8 +195,8 @@ def bases(lines, besides=()):
     """[{'label', 'url'}]: the addresses that a document gives for all of its APIs, those for testing first.
 
     besides: addresses that are known to be the one of a single API."""
-    found, waits = {}, ''
-    for line in [*connections(lines), *lines]:
+    found, waits, put_together, written = {}, '', connections(lines), set()
+    for at, line in enumerate([*put_together, *lines]):
         text = re.sub(r'^\[\s*(?=\w[\w ]*:)|(?<=\w)\s*\]$', '', str(line).strip())  # [ Base URL: api.partner.com/v2 ]
         if not text:
             continue
@@ -217,6 +218,11 @@ def bases(lines, besides=()):
             label = text  # A line with a name of its own needs no label from the line above.
         for number, link in enumerate(links):
             url, start = _with_scheme(_clean(link[0])), links[number - 1].end() if number else 0
+            if '://' not in link[0] and re.fullmatch(r'https?://[\w.-]+', url):
+                # “UAT | 10.20.30.40 | 8443 | HTTPS”: a row of a table with the port and the protocol beside the address.
+                port = re.match(r'\s*\|\s*(\d{2,5})\s*(?:\||$)', text[link.end():])
+                scheme = 'https' if re.search(r'(?i)\|\s*https\b(?!:)', text[link.end():]) or port and port[1] == '443' else 'http' if re.search(r'(?i)\|\s*http\b(?!:)', text[link.end():]) else url.split(':')[0]
+                url = f"{scheme}://{url.partition('://')[2]}" + (f':{port[1]}' if port and port[1] not in ('80', '443') else '')
             around = (label + ' ' if label != text else '') + text[max(start, link.start() - 160):link.start()]
             behind = text[link.end():links[number + 1].start() if number + 1 < len(links) else None]
             if url in besides or _NONE.search(url) or _HERE.search(url) or OTHERS.search(text[:link.start()][-80:]) or re.search(rf'(?i)\b{VERB}\b[\s:|`]*$', text[:link.start()]):
@@ -230,8 +236,10 @@ def bases(lines, besides=()):
             kind = environment(around[-60:], url, behind)
             if url not in found or found[url][0] < score:
                 found[url] = (score, kind)
+                if score == 3 and '://' in link[0] and at >= len(put_together):  # It comes before a server and a port that were put together.
+                    written.add(url)
     best = max((score for score, _ in found.values()), default=0)
-    ranked = [(url, kind) for url, (score, kind) in found.items() if score == best or kind]
+    ranked = [(url, kind) for url, (score, kind) in sorted(found.items(), key=lambda one: -one[1][0] - (one[0] in written) if one[1][0] > 2 else 0) if score == best or kind]
     # The same server with its port says more than without it.
     whole = {urlsplit(url).hostname for url, _ in ranked if urlsplit(url).port}
     ranked = [(url, kind) for url, kind in ranked if urlsplit(url).port or urlsplit(url).hostname not in whole] or ranked
@@ -597,7 +605,21 @@ def complete(operations, lines, links=()):
         more = list(dict.fromkeys((label, _with_scheme(link)) for label, link in others if _with_scheme(link) != url))
         if more:
             item['addresses'] = [{'label': kind or environment('', url), 'url': url}] + [{'label': label, 'url': link} for label, link in more][:4]
-    return known if given and known else _both(operations) or known
+    return _used(known, operations) if given and known else _both(operations) or known
+
+
+def _used(known, operations):
+    """The domains with the one first that the APIs are at. A manual also names the servers of a file transfer, a VPN and a test tool, and calls them its hosts."""
+    origins = Counter('://'.join(urlsplit(item['url'])[:2]) for item in operations if item.get('url') and not item.get('dummyUrl'))
+    under = lambda url: sum(item['url'] == url or item['url'].startswith(url.rstrip('/') + '/') for item in operations if item.get('url'))
+    if not origins:
+        return known
+    most, count = origins.most_common(1)[0]
+    if count * 2 <= len(operations) or under(known[0]['url']) * 4 > count:
+        return known
+    first = next((one for one in known if under(one['url']) * 2 > len(operations)), None) or {'label': environment('', most), 'url': most}
+    # What no API is at, and is only a number, is no choice for them.
+    return [first, *(one for one in known if one is not first and not one['url'].startswith(first['url'] + '/') and (under(one['url']) or not re.fullmatch(r'[\d.]+(?::\d+)?', urlsplit(one['url']).netloc)))]
 
 
 def _both(operations):

@@ -2,20 +2,23 @@
 from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.transformations.document_reader import MAX_BYTES, MAX_MB
+
 UPLOAD_ID = r'^[a-f0-9]{32}$'
-MAX_PARTS = 200  # 10 MB in parts of 50 KB, the smallest the UI falls back to.
+MAX_PARTS = -(-MAX_BYTES // 50_000)  # In parts of 50 KB, the smallest the UI falls back to.
 
 
 class DocumentRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
     filename: str = Field(min_length=1, max_length=255)
-    content: str = Field(default='', max_length=13_400_000, description='The file, base64 encoded. At most 10 MB before encoding.')
-    # gzip: the browser compressed the file first, so a contract fits under a proxy's request limit. At most 10 MB once unzipped.
+    content: str = Field(default='', max_length=MAX_BYTES * 4 // 3 + 70_000, description=f'The file, base64 encoded. At most {MAX_MB} MB before encoding.')
+    # gzip: the browser compressed the file first, so a contract fits under a proxy's request limit. The same limit counts once it is unzipped.
     encoding: Literal['gzip'] | None = None
     # Instead of content: a file already sent in parts (POST /documents/parts), so that no request is over a proxy's limit.
     upload: str | None = Field(default=None, pattern=UPLOAD_ID)
     parts: int | None = Field(default=None, ge=1, le=MAX_PARTS)
-    size: int | None = Field(default=None, ge=1, le=10_000_000, description='Bytes of all parts together, to check that everything arrived.')
+    size: int | None = Field(default=None, ge=1, le=MAX_BYTES, description='Bytes of all parts together, to check that everything arrived.')
+    background: bool = Field(default=False, description='Answer with a job when reading takes longer than some seconds: GET /documents/jobs/{job} says how far it is, and has the document in the end.')
 
 
 class DocumentPart(BaseModel):

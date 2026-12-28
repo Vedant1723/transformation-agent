@@ -12,14 +12,14 @@ import shutil
 import subprocess
 import time
 
-from PIL import Image, ImageDraw, ImageOps, ImageStat, UnidentifiedImageError
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps, ImageStat, UnidentifiedImageError
 
-MAX_PICTURES = 25          # Per document: OCR is slow, and a document rarely has more sample pictures than this.
+MAX_PICTURES = 600         # Per document. What limits it is the time.
 MAX_PIXELS = 12_000_000    # Larger pictures are scaled down first.
 TIMEOUT = 20
 # Samples and tables are written with straight quotes. Left to itself, Tesseract mixes in curly ones, often both at once.
 NOT_IN_SAMPLES = '“”‘’«»„'
-BUDGET = 30                # Seconds from the start of a document in which pictures are still read: proxies usually stop waiting after 60.
+BUDGET = 30                # Seconds from the start of a document in which pictures are still read while somebody waits: proxies usually stop waiting after 60.
 
 
 def available():
@@ -29,8 +29,9 @@ def available():
 class Allowance:
     """How many pictures of one document may still be read. The rest are reported like any unreadable picture, never guessed."""
 
-    def __init__(self):
-        self.seen, self.until = 0, time.monotonic() + BUDGET
+    def __init__(self, seconds=None):
+        """seconds: the time for the whole document, when it is read in the background."""
+        self.seen, self.until = 0, time.monotonic() + (seconds or BUDGET)
 
     def another(self):
         self.seen += 1
@@ -66,16 +67,48 @@ def opened(data):
     return ImageOps.expand(image, 30, fill=int(image.getpixel((1, 1))))  # Letters at the very edge are lost.
 
 
-def recognise(image, *how):
+def recognise(image, *how, way='6'):
     png = io.BytesIO()
     image.save(png, 'PNG')
     try:
         # --psm 6: one block of text, which keeps a sample's lines and indentation in order.
-        done = subprocess.run(['tesseract', 'stdin', 'stdout', '--psm', '6', '-c', 'preserve_interword_spaces=1', '-c', f'tessedit_char_blacklist={NOT_IN_SAMPLES}', *how],
+        done = subprocess.run(['tesseract', 'stdin', 'stdout', '--psm', way, '-c', 'preserve_interword_spaces=1', '-c', f'tessedit_char_blacklist={NOT_IN_SAMPLES}', *how],
                               input=png.getvalue(), capture_output=True, timeout=TIMEOUT, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return ''
     return done.stdout.decode('utf-8', errors='replace') if done.returncode == 0 else ''
+
+
+# A line of a JSON sample: "name": value, a brace, or a value of a list. What only begins like one was read wrong.
+_SAMPLE_LINE = re.compile(r'\s*(?:["\'*]|[\w.*\'"]+"\s*[:;?]|[{}\[\]].{0,3}$|<[A-Za-z/])')
+_WHOLE_LINE = re.compile(r'\s*(?:[{}\[\]]{1,2}\s*,?|[}\]],\s*[{\[]|"[\w@$][\w.@$:-]*"\s*:\s*(?:"[^"]*"|-?\d+(?:\.\d+)?|true|false|null|[{\[]|\[\s*\]|\{\s*\})\s*,?|"[^":]*"\s*,?|-?\d+\s*,?)\s*$')
+_XML_LINE = re.compile(r'\s*(?:<([\w:.-]+)(?:\s[^<>]*)?>[^<>]*</\1>|</?[\w:.-]+(?:\s+[\w:.-]+="[^"]*")*\s*/?>)\s*$')
+
+
+def sound(text):
+    return bool(_WHOLE_LINE.match(text) or _XML_LINE.match(text))
+
+
+AGAIN = 24  # Lines of one page that are looked at once more.
+
+
+def second_look(image, box, text):
+    """The text of a line of a sample. When it makes no sense, the line alone is read again, larger and smaller."""
+    if len(text) > 200:
+        return text
+    left, top, right, bottom = box
+    high = bottom - top
+    line = image.crop((max(left - high, 0), max(top - high // 4, 0), min(right + high, image.width), min(bottom + high // 4, image.height)))
+    for scale in (1, 1.6, .8, 2.2):
+        larger = ImageOps.expand(line.resize((max(1, int(line.width * scale)), max(1, int(line.height * scale))), Image.LANCZOS), 20, fill=255)
+        again = recognise(larger, way='7').strip()
+        if sound(again) and 2 * abs(len(again) - len(text)) <= max(len(text), 6):
+            return again
+        # Two short lines were taken for one.
+        both = [one.strip() for one in recognise(larger).splitlines() if one.strip()] if high > 45 else []
+        if len(both) == 2 and all(map(sound, both)):
+            return '\n'.join(both)
+    return text
 
 
 def read(data):
@@ -88,7 +121,10 @@ def read(data):
 
 def straight(image):
     """The long horizontal lines of a picture: [(y, from, to, how much it falls from left to right)]."""
-    dark = image.point(lambda v: 255 if v < 150 else 0).reduce((STEP, 1)).point(lambda v: 255 if v > 200 else 0)
+    # Thin grey lines are not dark. They are darker than the paper around them.
+    apart = ImageChops.subtract(image.filter(ImageFilter.BoxBlur(7)), image).point(lambda v: 255 if v > 24 else 0)
+    marks = ImageChops.lighter(image.point(lambda v: 255 if v < 150 else 0), apart)
+    dark = marks.reduce((STEP, 1)).point(lambda v: 255 if v > 205 else 0)
     wide, rows, found = dark.width, dark.tobytes(), []
     for y in range(dark.height):
         row = rows[y * wide:(y + 1) * wide]
@@ -105,8 +141,22 @@ def straight(image):
     for line in found:
         left, right = min(line, key=lambda one: one[1]), max(line, key=lambda one: one[2])
         if right[2] - left[1] >= 3 and line[-1][0] - line[0][0] < 40:
+            # Large print has rows that are almost as dark, with the rest of its letters right above or below. A line stands alone.
+            boxes = [(a * STEP, y + by, min(b * STEP, image.width), y + by + 3) for y, a, b in (line[0], line[-1]) for by in ((-10,) if y == line[0][0] else ()) + ((8,) if y == line[-1][0] else ())]
+            if any(0 <= box[1] and box[3] <= image.height and ImageStat.Stat(marks.crop(box)).mean[0] > 36 for box in boxes):
+                continue
             lines.append(((line[0][0] + line[-1][0]) / 2, left[1] * STEP, right[2] * STEP, right[0] - left[0]))
-    return lines
+    whole = []
+    for y, left, right, fall in sorted(lines, key=lambda one: one[1]):
+        # A faint line is lost here and there, and one that is not level comes in steps. It is one line for all that.
+        before = next((n for n, one in enumerate(whole) if abs(one[0] + one[3] / 2 - y + fall / 2) <= 9 and left - one[2] <= 5 * STEP and right > one[2] - STEP), None)
+        if before is None:
+            whole.append((y, left, right, fall))
+        else:
+            first, start, end, _ = whole[before]
+            top, bottom = first - whole[before][3] / 2, y + fall / 2
+            whole[before] = ((top + bottom) / 2, start, max(right, end), bottom - top)
+    return sorted(whole)
 
 
 def ruled(image):
@@ -132,6 +182,12 @@ def ruled(image):
         else:
             table[0] = list(dict.fromkeys(table[0] + crossing))
             table[1].append(y)
+    for at in range(len(tables) - 1, 0, -1):
+        # Halves of one table, side by side: their lines stand at the same height.
+        same = next((other for other in tables[:at] if sum(any(abs(y - z) <= 6 for z in other[1]) for y in tables[at][1]) >= .7 * max(len(tables[at][1]), len(other[1]))), None)
+        if same:
+            same[0], same[1] = list(dict.fromkeys(same[0] + tables[at][0])), same[1] + tables[at][1]
+            del tables[at]
     draw = ImageDraw.Draw(image)
     apart = lambda places: [p for i, p in enumerate(places) if not i or p - places[i - 1] > 8]
     out = []
@@ -155,7 +211,7 @@ def ruled(image):
 
 
 def page(data):
-    """What a picture of a page holds, from top to bottom: [('line', text, is there space above) or ('table', rows, False)]."""
+    """What a picture of a page holds, from top to bottom: [('line', text, is there space above, how large it is printed) or ('table', rows, False, 0)]."""
     image = opened(data) if available() else None
     if image is None:
         return []
@@ -166,7 +222,7 @@ def page(data):
         if len(cells) >= 12 and cells[0] == '5' and cells[11].strip():
             left, top, wide, high = map(int, cells[6:10])
             lines.setdefault(tuple(cells[2:5]), []).append((left, top, wide, high, cells[11].strip()))
-    out, held = [], {}
+    out, held, again = [], {}, 0
     for words in lines.values():
         rest = []
         for left, top, wide, high, word in words:
@@ -186,7 +242,12 @@ def page(data):
             for left, top, wide, high, word in sorted(rest):
                 text += ('' if end is None else '    ' if left - end > 1.8 * max(high, 12) else ' ') + word
                 end = left + wide
-            out.append((min(one[1] for one in rest), 'line', (text, max(one[1] + one[3] for one in rest))))
+            if again < AGAIN and _SAMPLE_LINE.match(text) and not sound(text):
+                again += 1
+                text = second_look(image, (min(one[0] for one in rest), min(one[1] for one in rest), max(one[0] + one[2] for one in rest), max(one[1] + one[3] for one in rest)), text)
+            # Letters are as high as they are large only from the line to the top of a capital, so words with a tail below it say nothing.
+            tall = sorted(high for _, _, _, high, word in rest if re.fullmatch(r'[A-Za-z0-9.:-]+', word) and re.search(r'[A-Zbdfhklt0-9]', word) and not re.search(r'[gjpqyQJ]', word))
+            out.append((min(one[1] for one in rest), 'line', (text, max(one[1] + one[3] for one in rest), tall[len(tall) // 2] if tall else 0)))
 
     def cell(words):
         """The words of a cell, line by line."""
@@ -201,10 +262,12 @@ def page(data):
     for top, kind, value in sorted(out, key=lambda one: one[0]):
         if kind == 'line':
             # An empty line, or more space than between two lines of a paragraph.
-            found.append(('line', value[0], ended is None or top - ended > .9 * usual[len(usual) // 2]))
+            for part in value[0].split('\n'):
+                found.append(('line', part, ended is None or top - ended > .9 * usual[len(usual) // 2], value[2]))
+                ended = value[1]
             ended = value[1]
             continue
         columns, rows = tables[value]
         ended = rows[-1]
-        found.append(('table', [row for row in ([cell(held[value].get((r, c), [])) for c in range(len(columns) - 1)] for r in range(len(rows) - 1)) if any(row)], False))
+        found.append(('table', [row for row in ([cell(held[value].get((r, c), [])) for c in range(len(columns) - 1)] for r in range(len(rows) - 1)) if any(row)], False, 0))
     return found

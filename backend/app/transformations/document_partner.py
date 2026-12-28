@@ -20,6 +20,8 @@ _LEGAL = re.compile(r'(?i)[\s,]+(?:ltd|limited|plc|inc|llc|gmbh|sarl|pvt|private
 def _said(text):
     """What is left of a line without the words for the kind of document, in the pieces that dashes and colons make of it."""
     text = re.sub(r'\([^)]*\)|\[[^\]]*\]', lambda m: ' ' if KIND.search(m[0]) or not re.search(r'[^\W\d]{2}', m[0]) else m[0], re.sub(r'(?<=\w)[_]+|\.(?=[A-Za-z])', ' ', str(text or '')))
+    # “(c) 2026 Kilima Power Ltd. All rights reserved.”
+    text = re.sub(r'(?i)(?:©|\(c\)|\bcopyright\b)[\s©,]*(?:\(c\)\s*)?(?:(?:19|20)\d\d(?:\s*[-–]\s*(?:20)?\d\d)?[\s,]*)?|[\s.,]*\ball rights reserved\b.*', ' ', text)
     found = []
     for piece in re.split(r'\s+[-–—|/]\s+|\s*[:|–—]\s*|\s{3,}', text):
         piece = re.sub(r'\s+', ' ', KIND.sub(' ', piece)).strip(' -–—:,.()[]&/#*')

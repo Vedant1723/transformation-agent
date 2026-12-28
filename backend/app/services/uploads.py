@@ -21,14 +21,16 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.core import activity
 from app.core.observability import exception_event, traced
 from app.knowledge.db_models import KnowledgeItemModel as Item
+from app.transformations.document_reader import MAX_BYTES, MAX_MB
 
 KIND = 'UPLOAD_PART'
-MAX_DOCUMENT = 10_000_000
+MAX_DOCUMENT = MAX_BYTES
 LIFETIME = timedelta(minutes=30)
 CHECK_EVERY = 600  # Seconds between two looks for unfinished uploads.
 
+MISSING = 'Part of the file did not arrive. Upload it again.'
 DAMAGED = 'The file did not arrive intact. Upload it again.'
-TOO_LARGE = 'The file is larger than 10 MB. Upload only the API sections.'
+TOO_LARGE = f'The file is larger than {MAX_MB} MB. Upload only the API sections.'
 
 
 def decoded(content):
@@ -61,6 +63,15 @@ def save_part(request, user, db):
     return {'success': True, 'data': {'upload': request.upload, 'index': request.index, 'size': size}}
 
 
+def complete(request, user, db):
+    """Says at once when a part is missing, without loading the document."""
+    here = set(db.scalars(select(Item.key).where(*_mine(request.upload, user))))
+    missing = sum(f'{request.upload}:{index}' not in here for index in range(request.parts or 0))
+    if missing:
+        activity.step('upload.incomplete', f'{request.parts - missing} of {request.parts} parts are here', logging.WARNING)
+        raise HTTPException(409, MISSING)
+
+
 def _joined(request, user, db):
     keys = [f'{request.upload}:{index}' for index in range(request.parts)]
     # In the order they were saved, so the last copy counts when a retry crossed the first try.
@@ -70,13 +81,13 @@ def _joined(request, user, db):
     if missing or (request.size is not None and len(data) != request.size):
         activity.step('upload.incomplete', f'{request.parts - len(missing)} of {request.parts} parts are here, {len(data)} bytes', logging.WARNING)
         # 409 tells the page to send the document again; a 422 would mean that the document itself is wrong.
-        raise HTTPException(409, 'Part of the file did not arrive. Upload it again.')
+        raise HTTPException(409, MISSING)
     activity.step('upload.joined', f'Joined {request.parts} parts, {len(data)} bytes')
     return data
 
 
 def received(request, user, db):
-    """The document's bytes, however they were sent. Never more than 10 MB, also after unzipping."""
+    """The document's bytes, however they were sent. Never more than MAX_DOCUMENT, also after unzipping."""
     in_parts = bool(request.upload and request.parts)
     if bool(request.content) == in_parts:
         raise HTTPException(422, 'Send the file as content, or as an upload with its number of parts.')
@@ -108,9 +119,11 @@ def discard(request, user, db):
 
 def clean():
     from app.database.session import SessionLocal
+    from app.services import readings
     try:
         with SessionLocal() as db:
             gone = expire(db)
+            readings.expire(db)
             db.commit()
         if gone:
             activity.step('upload.expired', f'Deleted {gone} parts of uploads that were never finished')

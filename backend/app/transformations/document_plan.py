@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 from lxml import etree
 
-from app.transformations import billing_terms, document_codes, document_shared, matching, purpose, reply_outcome
+from app.transformations import billing_terms, document_codes, document_sections, document_shared, matching, purpose, reply_outcome
 from app.transformations.document_parser import canonical
 from app.transformations.field_reader import reader
 from app.transformations.languages import english
@@ -141,9 +141,12 @@ def sentences(lines, name):
             yield piece
 
 
+
 def describes(lines, name):
     """Sentences that say what an operation does: labelled lines about security or headers say how to call it."""
     for piece in sentences(lines, name):
+        if document_sections.DUTY.match(piece) or re.match(r'(?i)\W*[\w.-]{1,40}["”’`]?\s+(?:means?|stands for|signifies|indicates?|is (?:either|one of|yes|no|true|false))\b', piece):
+            continue  # A duty of somebody, or what a value stands for.
         if re.match(r'(?i)\W*(?:(?:authentication|authori[sz]ation|security|encryption|signing|headers?|notes?|important|warning|tips?|nb)\s*[:-]|(?:requires?|expects?|expected|needs?)\b)', piece):
             continue
         if re.match(r'(?i)\W*(?:returns?|responds? with|answers? with|gives?|throws?|fails with)\s+(?:an? |the )?(?:http\s)?(?:status\s)?(?:code\s)?\W?[1-5]\d\d\b(?!\s*\d)', piece):
@@ -199,10 +202,10 @@ def described(lines, name):
         detail = label and bool(DETAILS.search(head))
         # "Parameter", "Type", "Description" on lines of their own are a table's column names.
         column = label and not tail and (detail or column or bool(re.fullmatch(r'(?i)types?|mandatory|optional|required|names?|values?|keys?', head)))
-        field = bool(tail) and re.fullmatch(r'[A-Za-z_][\w.\[\]]*', written) and not re.fullmatch(r'(?i)notes?|important|authentication|authori[sz]ation|security|encryption|signing', head)
+        field = bool(tail) and re.fullmatch(r'[A-Za-z_][\w.\[\]]*', written) and not (re.match(r'https?://|/', tail) and re.fullmatch(r'(?i)get|post|put|patch|delete|url|uri|endpoint|address|path', written)) and not re.fullmatch(r'(?i)notes?|important|authentication|authori[sz]ation|security|encryption|signing', head)
         if detail or field or re.match(r'[{}<\["]|(?i:curl)\b|\d{2,4}\s', text) or (' | ' in text and not label):
             part = opened = rest
-        elif label or re.fullmatch(r'(?:GET|POST|PUT|PATCH|DELETE|HEAD)\s+\S+', text):
+        elif label or re.fullmatch(r'(?:GET|POST|PUT|PATCH|DELETE|HEAD)\s*:?\s+\S+', text):
             part = opened
         else:
             part.append(line)

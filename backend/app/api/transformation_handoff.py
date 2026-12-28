@@ -1,14 +1,14 @@
 """Public controllers: validate, resolve identity/session, delegate to services."""
 from app.core.observability import traced as _log_traced, exception_event as _log_exception
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Path
 from sqlalchemy.orm import Session
 from app.core.auth import get_current_user
 from app.database.session import get_db
 from app.models.user import UserModel
 from app.schemas.feedback import Feedback
 from app.schemas.transformations import TransformationChatRequest, TransformationTestRequest, TemplateToolsRequest, MappingDiscoveryRequest
-from app.schemas.onboarding import AppendRequest, ClassifyRequest, DocumentChoice, DocumentPart, DocumentRequest, FieldPresetRequest, OnboardRequest, PlanRequest, PresetRequest
-from app.services import contract_presets, document_choices, onboarding, presets, transformations, uploads
+from app.schemas.onboarding import UPLOAD_ID, AppendRequest, ClassifyRequest, DocumentChoice, DocumentPart, DocumentRequest, FieldPresetRequest, OnboardRequest, PlanRequest, PresetRequest
+from app.services import contract_presets, document_choices, onboarding, presets, readings, transformations, uploads
 from app.services.feedback import submit_feedback
 from app.transformations import local_model
 
@@ -65,6 +65,12 @@ def model_status(user: UserModel = Depends(get_current_user), db: Session = Depe
 @_log_traced('app.api.transformation_handoff.documents', level=10)
 def documents(request: DocumentRequest, user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
     return onboarding.read_document(request, user, db)
+
+
+@router.get('/documents/jobs/{job}')
+@_log_traced('app.api.transformation_handoff.document_job', level=10)
+def document_job(job: str = Path(pattern=UPLOAD_ID), user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
+    return readings.look(job, user, db)
 
 
 @router.post('/documents/parts')

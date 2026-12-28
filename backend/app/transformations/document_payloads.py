@@ -451,11 +451,15 @@ def ocr_repair(text, alone=True):
     A stray letter before a key is kept (ramount → "ramount"); document_names then checks it against the field table.
     alone: the text is one sample, not a page with other things on it.
     """
-    text = xml_ocr_repair(text)
+    text = re.sub(r'\bh[itlI1fr]{2,4}p(s?)\s?[:;.]\s?/\s?/(?=[\w{])', r'http\1://', xml_ocr_repair(text))
     text = text.translate({0x201c: '"', 0x201d: '"', 0x201e: '"', 0x2018: "'", 0x2019: "'", 0x60: "'", 0xab: '"', 0xbb: '"'})
     lines = []
     for line in text.splitlines():
         line = re.sub(r'^(\s*)(?:"\s*){2,}', r'\1"', line)
+        # A quote is read as a star, a colon as a question mark, and a brace gets a speck of dust behind it.
+        line = re.sub(r'^(\s*)["*]([A-Za-z_][\w.-]*)["*](\s*)[:?;](?=\s*(?:["{\[*\d-]|true|false|null))', r'\1"\2"\3:', line)
+        line = re.sub(r'^(\s*[}\]])\s?[a-z.\'’‘`°*-]$', r'\1', line)
+        line = re.sub(r'^(\s*"[\w.-]+"\s*:\s*)[Oo](?=\s*,?\s*$)', r'\g<1>0', line)
         line = re.sub(r'^(\s*)[\'|!](?=[A-Za-z_][\w.-]*"\s*:)', r'\1"', line)
         line = re.sub(r'^(\s*)(?=[A-Za-z_][\w.-]*"\s*:)', r'\1"', line)
         line = re.sub(r'^(\s*"[\w.-]+")\s*;', r'\1:', line)
