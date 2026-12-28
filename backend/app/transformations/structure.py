@@ -35,6 +35,8 @@ def plural_wrapper(parent, child):
         head = last[:-3] + 'y' if last.endswith('ies') else last[:-2] if last.endswith(('ses', 'xes', 'ches', 'shes')) else last[:-1]
     else:
         return False
+    if not re.search('[aeiouy]', head):
+        return False  # Sts is short for status in ISO 20022, and no plural: TxInfAndSts does not hold a list of TxSts.
     synonyms = {'line': 'item', 'entry': 'item', 'record': 'item', 'product': 'item'}
     return synonyms.get(head, head) in tokens(child)
 

@@ -27,6 +27,8 @@ Send `{"filename": "partner.pdf", "content": "<base64>"}`, at most 10 MB before 
 | Around them | E-mails with their attachments, and ZIP archives with up to 40 documents |
 | Pictures | Scanned PDFs, PNG, JPEG and TIFF, when the server has OCR |
 
+The header that every call needs ("every API call carries the bearer token") is given to each API that does not say it itself, and never when the document does not say so.
+
 English, French, Portuguese and Swahili are understood. Messages of numbered fields (ISO 8583) are read from their tables and dumps.
 Password-protected files are refused with an explanation. Of a PDF, the first 400 pages are read, or as many as 35 seconds allow; of any other
 document about 2,500 pages; of a sheet 20,000 rows; and at most 400 APIs. When something was cut, `warnings` says so.
@@ -220,8 +222,15 @@ that the document has decides:
 4. a field that only a good answer has, such as the receipt, the token or the name of the customer;
 5. a field that only the failed answer has, such as `error` or `faultcode`. It is added to the good sample, empty, so that the template knows it.
 
-- **PENDING is never a success.** Our status has only two values. When the document has a word for "still going on", such as REQUESTED or SUBMITTED, the status of a payment is marked
-  `check`, and `reason` names those words and what they count as now.
+- **PENDING is neither a success nor a failure.** A value for "still going on", such as REQUESTED or SUBMITTED, gives our status `PENDING`, our message `Pending` and our
+  `transactionStatus` `PENDING`. That holds for a value that the document explains or shows, or that ISO 20022 defines, and never for one that nobody mentions. Our example has a
+  code for success only, so `202` for such a payment is a proposal and marked `check`. A standard API that was saved with its own words has no word for it: there it counts as
+  the value for a failure, and `reason` says so.
+- **ISO 20022** (`iso20022.py`): `TxSts` ACSC and ACCC are settled, ACSP, ACCP, ACTC, ACWC, ACWP, ACFC, RCVD and PDNG are still going on, everything else is refused. What the document says
+  about a code comes first; "e.g. ACSP" is an example and says nothing. When the example of the partner has a code that is not final, that is a question for the partner.
+- **What one API explains, the others mean too.** "status is one of PENDING, SUCCESS, FAILED or EXPIRED" at the status API also settles the `status` in the answer of the payment
+  (`document_shared.py`), when its value is one of them. An error that the document gives for every API is the `errorResponse` of each.
+- **The usual words are a guess.** When the document does not say which value means success, `reason` says that SUCCESS, COMPLETED and so on are only the usual words.
 - **`error.code` is what an error is called,** and no sign of a success, also in the sample of a schema, which shows a good and a failed answer in one. `success`, `verified` or
   `profileSaved` say it themselves.
 - **The state of a bill or an account,** such as UNPAID, says nothing about the call: it is passed on, and the answer counts as a good one.
@@ -236,6 +245,17 @@ own: when somebody changes the condition of the status in a template, they go al
 
 **A reply can leave out its text or its code.** `message` and `code` have a fallback that goes with the status: `<#if …?has_content>` what the partner says
 `<#elseif` its code means success `>Success<#else>Failed</#if>`. `?has_content` is false for a field that is missing, null or empty.
+
+**Our answer keeps its form.** What the template writes has the fields of the standard API, all of them, in their order, and no other. Only the values follow the partner.
+`test_business_outcomes.py` checks that for good and failed replies.
+
+`/documents` says it for every API, also for those that none of ours fits:
+
+```json
+"outcome": {"field": "COMMAND.STATUS", "success": ["200"], "pending": [], "present": false, "message": "COMMAND.MESSAGE", "evidence": "The document says: “200 indicates success”", "check": false}
+```
+
+`present` means that the field only has to be there. With no `success` and `present` false, the document does not say which value is a good one.
 
 Limits on optional fields are not turned into checks, because a check also rejects a missing value.
 

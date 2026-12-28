@@ -12,7 +12,7 @@ from app.transformations.document_codes import BAD
 from app.transformations.document_payloads import yes_and_no
 from app.transformations.languages import english
 
-PENDING = re.compile(r'(?i)pending|await|waiting|unconfirmed|queued|initiated|scheduled|submitted|\bnew\b|processing|in[ _-]?pro(?:gress|cess)|not[ _-]?started|on[ _-]?hold|requires|unspecified|'
+PENDING = re.compile(r'(?i)pending|\bpend\b|\bpdng\b|await|waiting|unconfirmed|queued|initiated|scheduled|submitted|\bnew\b|processing|in[ _-]?pro(?:gress|cess)|not[ _-]?started|on[ _-]?hold|requires|unspecified|'
                      r'en[ _]?cours|en[ _]?attente|pendente|em[ _]?processamento|aguardando')
 STATES = {'status', 'state', 'standing'}
 # In these the state is the one of a customer, a bill or an account, and none of the call.
@@ -41,6 +41,8 @@ class Known:
     made: set = field(default_factory=set)      # The fields whose sample value is nobody's: 0 and false of a sample that was built from a field table.
     asked: bool = False                         # Our request is known, so that a number which it does not have is the partner's own.
     why: str = ''                               # What the document says about the state that was used, for the person who looks at it.
+    states: set = field(default_factory=set)    # The fields that hold how a payment stands, whatever they are called.
+    waits: tuple = ()                           # The values of the result code that say it is still going on.
     decided: dict | None = None                 # The rule for our status, where the document leaves no doubt.
 
 
@@ -89,6 +91,28 @@ def meanings(value, listed=None, name=''):
     return wins or ([value] if like and not PENDING.search(like) else done), waits or going
 
 
+USUAL = {'success', 'successful', 'completed', 'paid', 'ok'}
+
+
+def is_guess(rule, good, listed=None):
+    """Whether the good values of a rule are the usual words, because neither the document nor its example has one."""
+    branch = rule['branches'][0]
+    values = {str(one).casefold() for one in branch['value']} if isinstance(branch.get('value'), list) else set()
+    known = {str(one).casefold() for one in (listed or {})} | {str(good.get(branch['field'])).casefold()}
+    return USUAL <= values and not values & known
+
+
+def doubt(rule, good, listed=None):
+    """What a person has to know about a rule that the document does not settle."""
+    branch = rule['branches'][0]
+    called = re.sub(r'\{[^}]*\}', '', branch['field']).split('.')[-1]
+    if is_guess(rule, good, listed):
+        return f'The document does not say which value of {called} means success, so the usual words for it are used. Ask the partner for the exact ones'
+    if branch['operator'] in ('ne', 'exists') and branch.get('value') in ('', None):
+        return f'The answer has no field that says how it went. When {called} is there, it counts as a success'
+    return FOLLOWS
+
+
 def still_going(listed, wins):
     """The values of a state that are neither a success nor a failure, such as REQUESTED and SUBMITTED beside COMPLETED and FAILED."""
     return [value for value, said in (listed or {}).items() if str(value) not in wins and (PENDING.search(f'{value} {said}') or _split(value) <= STILL and _split(value))]
@@ -107,7 +131,7 @@ def _is_one_of(name, values, then):
 def _states(good, known):
     """The fields that hold a state in a word, such as ACTIVE or PAID_OUT, or in a code that the document explains."""
     speaks = lambda name: (_words(name) & STATES or roles.words(_path(name)[-1]) == ('result',)) and not _words(name) & {'message', 'description', 'text', 'reason', 'code'}
-    return [name for name, value in good.items() if (_is_word(value) or value in ('', None) or successes(known.listed.get(name))) and speaks(name) and not _in_list(name)]
+    return [name for name, value in good.items() if name in known.states or (_is_word(value) or value in ('', None) or successes(known.listed.get(name))) and speaks(name) and not _in_list(name)]
 
 
 def _telling(good, bad, known, blank=False):
@@ -249,10 +273,32 @@ def shown(rule, status, good, bad, known):
     return ({name: typed(allowed[0])} if works and made and str(one).lower() not in {str(v).lower() for v in allowed} else {}), {}
 
 
+def pending_word(status):
+    """What our status says while a payment is still going on: PENDING beside SUCCESS and FAILED. None for a status that only knows good and bad."""
+    worked = status.get('success')
+    return status.get('pending') or (matching.pending_of(worked) if isinstance(worked, str) and matching.pending_of(worked) != matching.failure_of(worked) else None)
+
+
+def with_pending(rule, status, good, preset, known):
+    """The rule for our status, with the values that say neither yes nor no: they are not reported as a failure, because the partner may still finish the payment.
+
+    Only values that the document explains, that its example shows, or that are known from a standard. Nothing is made up."""
+    branch, pending = rule['branches'][0], pending_word(status)
+    if not pending or preset in ('LookupDetails', 'AccountStatus') or len(rule['branches']) != 1 or branch.get('operator') not in ('eq', 'in') or branch.get('then') != status['success'] or branch.get('also') or branch.get('any'):
+        return rule
+    name, wins = branch['field'], {str(one) for one in (branch['value'] if isinstance(branch['value'], list) else [branch['value']])}
+    listed = known.listed.get(name) or {}
+    waits = [value for value in dict.fromkeys([*(meanings('', listed, name)[1] if successes(listed) or any(PENDING.search(text) for text in listed.values()) else []), *still_going(listed, wins), *known.waits]) if value not in wins and (value in listed or value in known.waits)]
+    shown = good.get(name)
+    if isinstance(shown, str) and PENDING.search(shown) and _is_word(shown) and shown not in {*waits, *wins}:
+        waits.append(shown)
+    return {**rule, 'branches': [branch, _is_one_of(name, waits[:20], pending)]} if waits else rule
+
+
 def follow(rule, status, name, value):
-    """The same decision for another of our fields: 200 where the status is SUCCESS, and 400 where it is FAILED."""
-    other = matching.failure_of(value)
-    turn = lambda then: value if then == status['success'] else other
+    """The same decision for another of our fields: 200 where the status is SUCCESS, 202 where it is PENDING, and 400 where it is FAILED."""
+    other, going = matching.failure_of(value), pending_word(status)
+    turn = lambda then: value if then == status['success'] else matching.pending_of(value) if going and then == going else other
     return {'target': name, 'branches': [{**branch, 'then': turn(branch['then'])} for branch in rule['branches']], 'else': turn(rule['else'])}
 
 
@@ -308,6 +354,7 @@ def settle(rule, ours, good, bad, preset, known=None, chosen=None):
     main, certain = main_rule(rule, good, bad, status, preset['id'], known)
     if not main:
         return {}
+    main = with_pending(main, status, good, preset['id'], known)
     found = {status['field']: ('rule', main, certain)}
     states = [name for name in _states(good, known) if good[name] not in ('', None) or known.listed.get(name) or preset['id'] not in ('LookupDetails', 'CreateAccount')]
     decides = main['branches'][0]['field']

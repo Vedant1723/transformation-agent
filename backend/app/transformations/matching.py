@@ -368,6 +368,16 @@ def failure_of(value):
     return int(other) if isinstance(value, int) and other.isdigit() else other
 
 
+def pending_of(value):
+    """The value for a payment that is still going on, beside this one for success. Where nobody can say what it is, the one for a failed payment."""
+    text = str(value).strip()
+    if isinstance(value, bool) or text != '200' and text.casefold() not in SUCCESS_WORDS or not re.search('[A-Za-z]', text) and text != '200':
+        return failure_of(value)
+    other = '202' if text == '200' else 'pending'
+    other = other.upper() if text.isupper() else other.capitalize() if text[:1].isupper() else other
+    return int(other) if isinstance(value, int) else other
+
+
 def indicator(sources, known=()):
     """The field of a reply that tells whether it worked: (name, value), or None. `known`: names that live templates ask for it."""
     found = []

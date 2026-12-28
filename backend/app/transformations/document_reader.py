@@ -47,6 +47,28 @@ class Printed(list):
     running = ()
 
 
+def under_its_header(rows):
+    """A table whose cells were printed over, or have space around their lines, comes with empty columns. Its cells belong below the four titles that it has."""
+    wide, head = max((len(row) for row in rows), default=0), next(((i, row) for i, row in enumerate(rows) if any((c or '').strip() for c in row)), None)
+    titles = [at for at, cell in enumerate(head[1]) if (cell or '').strip()] if head else []
+    if len(titles) < 2 or wide < 2 * len(titles) or len(rows) < 2:
+        return rows
+    edges = [(one + other) / 2 for one, other in zip(titles, titles[1:])]
+    found, split = [], 0
+    for row in rows:
+        cells = [''] * len(titles)
+        for at, cell in enumerate(row):
+            cell = (cell or '').strip()
+            if cell:
+                place = sum(at >= edge for edge in edges)
+                split += bool(cells[place])
+                # An address that something was printed over is in pieces.
+                cells[place] += ('' if not cells[place] or cells[place].endswith(('.', '/')) or cell.startswith(('/', '.')) else ' ') + cell
+        if any(cells):
+            found.append(cells)
+    return found if split <= max(2, .2 * len(found)) else rows
+
+
 def with_headers(blocks, headers, running=()):
     """Blocks with what the header or footer of every page says about the address, right below the title."""
     blocks = Printed(blocks)
@@ -814,7 +836,7 @@ def read_pdf(data):
                     previous.rows.extend(rows)
                     previous.page = number
                 else:
-                    blocks.append(Block('table', rows=value, page=number, scanned=kind == 'scan'))
+                    blocks.append(Block('table', rows=under_its_header(value) if kind != 'scan' else value, page=number, scanned=kind == 'scan'))
                 continue
             if kind == 'image':
                 blocks.append(Block('image', value, page=number))

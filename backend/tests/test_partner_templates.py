@@ -158,7 +158,7 @@ def test_which_answers_are_good(client, preset, good, failed, expected):  # noqa
 
 def test_pending_is_never_a_success(client):  # noqa: F811
     rule, check = status_of(onboard(client, 'ProcessTxn', response={'state': 'PENDING', 'message': 'We are working on it'}))
-    assert 'PENDING' not in str(rule) and check
+    assert rule == 'SUCCESS when state is one of SUCCESS, SUCCESSFUL, COMPLETED, PAID, OK, PENDING when state is PENDING, otherwise FAILED' and check
     found = rows(onboard(client, 'TxnStatus', response={'code': '0', 'transactionState': 'PAID_OUT'})['response'])
     assert found['transactionStatus']['rule'] == 'COMPLETED when transactionState is PAID_OUT, PENDING when transactionState is one of PENDING, PROCESSING, IN_PROGRESS, otherwise FAILED'
 
@@ -171,9 +171,11 @@ def test_our_code_and_text_follow_the_status(client):  # noqa: F811
 
 
 def test_only_the_status_is_looked_at(client):  # noqa: F811
-    """Code and message depend on the same condition, so that one question is enough."""
+    """Code and message depend on the same condition, so that one question is enough. Only the code for PENDING is a proposal, because our example has none."""
     found = rows(onboard(client, 'ProcessTxn', response={'state': 'PENDING', 'note': 'x'})['response'])
-    assert [found[name]['check'] for name in ('status', 'code', 'message')] == [True, False, False] and found['code']['reason'] == reply_outcome.WITH_STATUS
+    assert [found[name]['check'] for name in ('status', 'code', 'message')] == [True, True, False] and found['code']['reason'].startswith(reply_outcome.WITH_STATUS) and '202' in found['code']['reason']
+    found = rows(onboard(client, 'ProcessTxn', response={'state': 'DONE', 'note': 'x'})['response'])
+    assert [found[name]['check'] for name in ('code', 'message')] == [False, False] and found['code']['reason'] == reply_outcome.WITH_STATUS
 
 
 def test_the_state_of_an_account_is_passed_on(client):  # noqa: F811
@@ -198,7 +200,7 @@ STATES = {'status': ['pending', 'unconfirmed', 'succeeded', 'failed', 'expired']
 def test_the_document_lists_what_a_state_can_be(client):  # noqa: F811
     """The sample of a schema shows the first value of the list, and that is often the one for pending."""
     data = onboard(client, 'ProcessTxn', response={'id': '', 'status': 'pending'}, listed=STATES)
-    assert status_of(data) == ('SUCCESS when status is succeeded, otherwise FAILED', True)
+    assert status_of(data) == ('SUCCESS when status is succeeded, PENDING when status is one of pending, unconfirmed, otherwise FAILED', False)
     assert data['response']['source']['status'] == 'succeeded'
     found = rows(onboard(client, 'TxnStatus', response={'id': '', 'status': 'pending'}, listed=STATES)['response'])
     assert found['transactionStatus']['rule'] == 'COMPLETED when status is succeeded, PENDING when status is one of pending, unconfirmed, otherwise FAILED'
@@ -218,7 +220,7 @@ def test_values_that_a_document_lists(listed, wins, waits):
 def test_a_payment_that_is_pending_is_no_success(client):  # noqa: F811
     """It has a transaction number already, and that says nothing."""
     rule, check = status_of(onboard(client, 'ProcessTxn', response={'transactionId': 'T1', 'status': 'PENDING'}))
-    assert rule == 'SUCCESS when status is one of SUCCESS, SUCCESSFUL, COMPLETED, PAID, OK, otherwise FAILED' and check
+    assert rule == 'SUCCESS when status is one of SUCCESS, SUCCESSFUL, COMPLETED, PAID, OK, PENDING when status is PENDING, otherwise FAILED' and check
     # A new customer whose account still has to be activated was created.
     assert status_of(onboard(client, 'CreateAccount', response={'memberNumber': 'M1', 'status': 'PENDING'}))[0] == 'SUCCESS when memberNumber is not empty, otherwise FAILED'
 

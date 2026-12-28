@@ -230,10 +230,11 @@ def test_what_says_that_it_worked(client, good, bad, works, fails):  # noqa: F81
     assert [written(built['result']['template'], reply, 'RESPONSE', 'JSON')['status'] for reply in (works, fails)] == ['SUCCESS', 'FAILED']
 
 
-def test_a_payment_that_is_still_going_on_is_a_question(made):
+def test_a_payment_that_is_still_going_on_is_pending(made):
     answer = [('id', 'String', 1, 'Id of the payout', 'P1'), ('status', 'String', 1, 'REQUESTED, SUBMITTED, COMPLETED or FAILED', 'COMPLETED')]
     _, rows = made(BASICS, side='response', answer=answer)
-    assert rows['status']['check'] and rows['status']['reason'] == ('The document says: “REQUESTED, SUBMITTED, COMPLETED or FAILED”. REQUESTED and SUBMITTED mean that it is still going on. Here they count as FAILED')
+    assert not rows['status'].get('check') and rows['status']['reason'] == 'The document says: “REQUESTED, SUBMITTED, COMPLETED or FAILED”'
+    assert rows['status']['rule'] == 'SUCCESS when status is COMPLETED, PENDING when status is one of SUBMITTED, REQUESTED, otherwise FAILED'
     _, rows = made(BASICS, side='response', answer=[answer[0], ('status', 'String', 1, 'COMPLETED or FAILED', 'COMPLETED')])
     assert not rows['status'].get('check')
 

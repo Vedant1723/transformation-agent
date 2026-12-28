@@ -34,12 +34,37 @@ def about(name, sentence):
     return None
 
 
+_POINT = re.compile(r'\s*[•▪‣◦●○■*–-]\s+(?P<name>[A-Za-z_][\w-]{0,40})\s*(?P<sign>[—–:]|\s-\s)?\s*(?P<said>\S.*)$')
+
+
+def _points(lines, names):
+    """{field: (what is said, the line)} of a list such as “• msisdn — the subscriber that pays” and “• amount must be a whole number”. A line that goes on below is one."""
+    found, last = {}, None
+    for line in (one for text in lines for one in str(text).splitlines()):
+        point = _POINT.match(line)
+        if point:
+            last = point['name'] if point['name'] in names and point['name'] not in found and (point['sign'] or re.match(r'(?:must|should|has to|needs?|can|may|is|holds|contains)\b', point['said'])) else None
+            if last:
+                found[last] = (point['said'].strip(), line.strip())
+        elif last and line.strip() and len(found[last][0]) < 280 and not re.match(r'\s*(?:\d+(?:\.\d+)*\.?\s|["{}\[<])', line) and not re.search(r'[.!?]\s*$', found[last][0]):
+            found[last] = (f'{found[last][0]} {line.strip()}', found[last][1])
+        else:
+            last = None
+    return found
+
+
 def fields(lines, names, plain):
     """Rows as a table of fields has them, for the names that sentences explain. plain: says of a name whether it needs no explanation."""
     text = ' '.join(line for line in (str(one).replace('\n', ' ').strip() for one in lines) if line and line[0] not in '{[<')
     rows, sentences = [], [one for one in _ENDS.split(text[:20000]) if 8 < len(one) < 700]
+    points = _points(lines, set(names))
     for name in dict.fromkeys(names):
         if not re.fullmatch(r'[A-Za-z_][\w-]{0,40}', name):
+            continue
+        if name in points:
+            said, line = points[name]
+            optional = re.match(r'(?i)optional\b[\s,;:.]*(?:but\s+)?', said)
+            rows.append({'name': name, 'description': said[:300], 'evidence': line[:300], **({'required': False} if optional else {})})
             continue
         for sentence in sentences:
             if name not in sentence:

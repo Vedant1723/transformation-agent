@@ -1,0 +1,112 @@
+"""What ISO 20022 says about its own messages, where the document of the partner does not.
+
+Such a message (pacs, pain, camt, acmt) has names of a few letters that mean the same everywhere: TxSts is the status of the payment and ACSP is one that is not settled
+yet. The document of the partner comes first. This fills what it leaves open, and says when a person has to look at it.
+"""
+import re
+
+_ROOT = re.compile(r'(?:FIToFI|FinInstn|Cstmr|CdtrPmtActvtn|PmtRtr|RsltnOfInvstgtn|GetAcct|RtrAcct|GetTx|RtrTx|Acct(?:Opng|Mntnc|Clsg|Excld|Req|Rpt|Mgmt|Swtch|Dtls)|IdVrfctn|BkToCstmr|DbtrPmtActvtn)\w*')
+
+SETTLED = {'ACSC': 'settlement completed', 'ACCC': 'settlement completed on the account of the creditor'}
+UNDERWAY = {'ACSP': 'accepted, settlement in process', 'ACCP': 'accepted after the customer check, still in process', 'ACTC': 'accepted after the technical check, still in process',
+            'ACWC': 'accepted with a change, still in process', 'ACWP': 'accepted, posting still in process', 'ACFC': 'funds checked, still in process', 'RCVD': 'received, still in process', 'PDNG': 'pending'}
+REFUSED = {'RJCT': 'rejected', 'CANC': 'cancelled', 'BLCK': 'blocked'}
+CODES = {**SETTLED, **UNDERWAY, **REFUSED}
+
+# The same in every message of one kind.
+_CODES_OF_THE_MESSAGE = {'SttlmMtd': 'how the banks settle', 'ChrgBr': 'who bears the charges', 'PmtMtd': 'the payment method', 'MsgDefIdr': 'the kind of message', 'BizSvc': 'the business service', 'InstrPrty': 'the priority',
+                         'SeqTp': 'the sequence type', 'BtchBookg': 'booked as a batch or not', 'ReqTp': 'the kind of request'}
+_CODES_AROUND = {'SvcLvl': 'the service level', 'LclInstrm': 'the local instrument', 'CtgyPurp': 'the purpose of the payment', 'ClrSys': 'the clearing system', 'SchmeNm': 'the kind of number'}
+_WE = {'InstgAgt', 'Fr', 'DbtrAgt'}
+_SWITCH = {'To'}
+
+
+# Our names for the numbers of ISO 20022 that nothing of ours is like: Othr.Id says nothing by itself.
+_CALLED = {'InstdAgt': 'receivingInstitution', 'CdtrAgt': 'beneficiaryInstitution', 'AcctSvcr': 'accountInstitution', 'IntrmyAgt1': 'intermediaryInstitution', 'CdtrAcct': 'accountNumber',
+           'Cdtr': 'beneficiaryId', 'Dbtr': 'customerId', 'UltmtCdtr': 'finalBeneficiaryId', 'UltmtDbtr': 'finalPayerId'}
+
+
+def called(path):
+    """A name of ours for a number such as InstdAgt.FinInstnId.Othr.Id, '' when the standard says nothing about it."""
+    path = [str(part) for part in path]
+    if path[-1] not in ('Id', 'BICFI', 'BIC', 'MmbId') or len(path) < 3 or not is_one(['.'.join(path)]):
+        return ''
+    return next((_CALLED[part] for part in reversed(path[:-1]) if part in _CALLED), '')
+
+
+def parts(name):
+    return [p for p in re.sub(r'\{[^}]*\}', '', str(name)).split('.') if not p.isdigit()]
+
+
+def is_one(names):
+    """Whether these are the fields of an ISO 20022 message."""
+    return any(_ROOT.fullmatch(part) for name in names for part in parts(name)[:3])
+
+
+def _status_field(values):
+    """The most exact status in a report: the one of the payment before the one of its group."""
+    for leaf in ('TxSts', 'PmtInfSts', 'GrpSts'):
+        found = [name for name, value in values.items() if parts(name)[-1:] == [leaf] and not isinstance(value, (dict, list))]
+        if found:
+            return found[0]
+    return ''
+
+
+def outcome(values):
+    """(field, {code: what it means}) of a status report, or None. values: {field: value} of the partner's answer."""
+    if not is_one(values):
+        return None
+    name = _status_field(values)
+    return (name, CODES) if name and str(values[name] or 'ACSC') in CODES else None
+
+
+def said(name, value):
+    """What to tell the person about the status that decides, and whether he has to look at it."""
+    known = f'{parts(name)[-1]} is the payment status of ISO 20022: ACSC and ACCC say that it is settled, ACSP, ACCP, ACTC, PDNG and RCVD that it is still going on, RJCT and CANC that it was refused'
+    if value in UNDERWAY:
+        return f'{known}. The example has {value}, which is no final answer. Ask the partner whether ACSC or ACCC follows, or whether {value} is the last that he sends', True
+    return known, False
+
+
+def fill(rows, values, described, holders, said_by_plan=()):
+    """Fills the fields of a request that the standard explains, and that nothing else has filled for certain. Changes rows in place and gives the names that are settled.
+
+    rows: {partner field: mapping row}; values: {partner field: value of the sample}; described: the fields that the document explains; holders: {what it is: [our fields]}."""
+    settled = set()
+    if not is_one(rows):
+        return settled
+    ours = lambda part: (holders.get(part) or [''])[0]
+
+    def give(name, source, reason, check=False):
+        rows[name].update(source_field=source, reason=reason, confidence=.8 if check else .95, check=check)
+        for key in ('suggestions', 'fixed'):
+            rows[name].pop(key, None)
+        settled.add(name)
+
+    for name, row in rows.items():
+        path, value = parts(name), values.get(name)
+        if name in said_by_plan or not path or value in ('', None) or isinstance(value, (dict, list)):
+            continue
+        leaf, around = path[-1], path[:-1]
+        code = _CODES_OF_THE_MESSAGE.get(leaf) or next((text for part, text in _CODES_AROUND.items() if part in around), '')
+        if code and not (name in described and row.get('source_field') and not row.get('check')):
+            give(name, f'={value}', f'{leaf} is {code} in ISO 20022. It is the same in every message')
+        elif leaf == 'NbOfTxs' and str(value) == '1':
+            give(name, '=1', 'The number of payments in the message. We send one')
+        elif leaf in ('InstrId', 'EndToEndId', 'TxId', 'PmtInfId') and ours('reference') and (not row.get('source_field') or row.get('check')):
+            give(name, ours('reference'), f'{leaf} is a number of the sender for this payment in ISO 20022')
+        elif leaf == '@Ccy' and ours('currency') and (not row.get('source_field') or row.get('check')):
+            give(name, ours('currency'), 'The currency of the amount')
+        elif 'FinInstnId' in around or leaf in _WE | _SWITCH:
+            who = next((part for part in reversed(path) if part in _WE | _SWITCH), '')
+            if who:
+                give(name, f'={value}', f'{who} is {"the switch or bank that gets the message" if who in _SWITCH else "who sends the message"} in ISO 20022. {value} is the one of the example. Enter '
+                                        f'{"theirs" if who in _SWITCH else "the one that you got from the partner"}', True)
+        elif 'CdtrAcct' in around and leaf == 'Id' and ours('account') and (not row.get('source_field') or row.get('check')):
+            give(name, ours('account'), 'CdtrAcct is the account that is credited in ISO 20022')
+        elif called(path) not in ('', 'accountNumber') and row.get('source_field') and row['source_field'] == ours('account'):
+            row.update(source_field='', check=True)  # The number of a bank or a person, and not the one of the account.
+            row.pop('suggestions', None)
+        elif 'DbtrAcct' in around and leaf == 'Id' and ours('phone') and rows[name].get('source_field') != ours('phone'):
+            give(name, ours('phone'), 'DbtrAcct is the account that is debited in ISO 20022. With us that is the wallet of the customer, so it gets his number. Check how the partner wants it', True)
+    return settled

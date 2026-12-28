@@ -11,7 +11,7 @@ from urllib.parse import parse_qsl
 from lxml import etree
 
 from app.core.observability import traced
-from app.transformations import document_address, document_braces, document_codes, document_curl, document_iso, document_kind, document_links, document_names, document_parameters, document_partner, document_prose, document_specs as specs
+from app.transformations import document_address, document_braces, document_codes, document_curl, document_iso, document_kind, document_links, document_names, document_parameters, document_partner, document_prose, document_shared, document_specs as specs
 from app.transformations.document_payloads import (STATUS_NAMES, balanced, canonical, find_payloads, looks_failed, looks_like_response,  # noqa: F401 - the module's public names
                                                    new_operation, ocr_repair, parse_json)
 from app.transformations.document_reader import read
@@ -177,6 +177,7 @@ def plain_name(name):
 def finish(operations, blocks=()):
     """Joins samples and field tables, and drops what is no API. blocks: the document, when some samples were read from pictures."""
     kinds = document_kind.Kinds(operations, blocks)
+    refused = []  # What only shows an error: the one of an API that has a section of its own, or the one of them all.
     ready, pictured = [], [item[side] for item in operations for side in ('request', 'response', 'errorResponse') if (item[side] or {}).get('picture')]
     names = None
     if pictured:
@@ -267,10 +268,29 @@ def finish(operations, blocks=()):
                                     + ' Check its values.')
         if item['response'] is None and item['errorResponse'] and not item['request']:
             item['response'], item['errorResponse'] = item['errorResponse'], None
+            refused.append((item, shared))
         if (item['request'] or item['response']) and not shared:
             if unnamed:
                 item['name'] = called(item) or item['name']
             ready.append(item)
+    return with_refusals(ready, refused)
+
+
+_FOR_ALL = re.compile(r'(?i)\b(?:every|all|any|each)\b[^.]{0,60}\b(?:errors?|failures?)\b|\b(?:errors?|failures?)\b[^.]{0,60}\b(?:the same|common|every|all)\b')
+
+
+def with_refusals(ready, refused):
+    """Gives the samples of an error to the APIs that they are about, and takes them out of the list of APIs."""
+    for item, unplaced in refused:
+        where = lambda one: (one['method'], route(one['url']))
+        own = next((one for one in ready if one is not item and item['url'] and where(one) == where(item) and one['response']), None)
+        for_all = bool(_FOR_ALL.search(' '.join(str(line) for line in item.get('text') or [])))
+        if own is None and not (unplaced and for_all):
+            continue
+        ready = [one for one in ready if one is not item]
+        for one in ready if for_all else [own]:
+            if one['errorResponse'] is None and one['response'] and (one is not own or not for_all):
+                one['errorResponse'] = copy.deepcopy(item['response'])
     return ready
 
 
@@ -560,6 +580,7 @@ def parse_document(filename, data):
     domains = document_address.complete(operations, *([line for part in found for line in part.get(kind) or []] for kind in ('lines', 'links')))
     for item in operations:
         document_parameters.settle(item)
+    document_shared.access(operations, text)
     return {'partner': partner or re.sub(r'[_\s]+', ' ', re.split(r'[\\/]', filename)[-1].rsplit('.', 1)[0]).strip()[:60] or filename[:60],
             'filename': filename, 'kind': documents[0][1] if len(documents) == 1 else 'archive', 'operations': copy.deepcopy(operations), 'warnings': list(dict.fromkeys(problems)), 'text': redact_text(text[:MOST_TEXT]),
             'domains': domains, 'leftOut': [name for part in found for name in part['left_out']][:40]}

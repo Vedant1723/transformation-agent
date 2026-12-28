@@ -109,18 +109,18 @@ def test_a_yes_or_no(client):  # noqa: F811
 
 def test_the_state_of_a_payment(client):  # noqa: F811
     explained = {'code': 'state', 'about': '0 = pending, 1 = paid, 2 = failed', 'kind': 'Integer', 'more': 'note', 'told': 'Remark'}
-    assert status(client, 'Pay Bill', **explained)[0] == 'SUCCESS when state is 1, otherwise FAILED'
+    assert status(client, 'Pay Bill', **explained)[0] == 'SUCCESS when state is 1, PENDING when state is 0, otherwise FAILED'
     listed = {'code': 'state', 'about': 'Values: PENDING, SUCCESSFUL, FAILED, EXPIRED', 'more': 'note', 'told': 'Remark'}
-    assert status(client, 'Pay Bill', **listed)[0] == 'SUCCESS when state is SUCCESSFUL, otherwise FAILED'
+    assert status(client, 'Pay Bill', **listed)[0] == 'SUCCESS when state is SUCCESSFUL, PENDING when state is PENDING, otherwise FAILED'
     # A receipt is only there when it worked. Without one, only a word for success counts.
     assert status(client, 'Pay Bill', code='state', about='State')[0] == 'SUCCESS when receiptNo is not empty, otherwise FAILED'
     assert status(client, 'Pay Bill', code='state', about='State', more='note', told='Remark')[0].startswith('SUCCESS when state is one of SUCCESS, SUCCESSFUL, COMPLETED, PAID, Success')
 
 
 def test_what_a_list_of_values_settles(client):  # noqa: F811
-    """With PENDING in the list a person decides what that means for our status. Nobody has to ask the partner, though."""
+    """PENDING in the list is neither a success nor a failure, so our status says PENDING too. Nobody has to be asked."""
     rule, row, data = status(client, 'Pay Bill', code='state', about='Values: PENDING, PAID, FAILED', more='note', told='Remark')
-    assert row['check'] and row['reason'] == 'The document says what “state” can be: PENDING, PAID, FAILED. PENDING means that it is still going on. Here it counts as FAILED' and data['open'] == []
+    assert rule == 'SUCCESS when state is PAID, PENDING when state is PENDING, otherwise FAILED' and not row['check'] and row['reason'] == 'The document says what “state” can be: PENDING, PAID, FAILED' and data['open'] == []
     rule, row, data = status(client, 'Pay Bill', code='state', about='PAID or FAILED', more='note', told='Remark')
     assert rule == 'SUCCESS when state is PAID, otherwise FAILED' and not row['check'] and data['open'] == []
 

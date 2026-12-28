@@ -156,6 +156,7 @@ PLACE_ONLY = re.compile(rf'(?i)\W*?((?:\$?\{{\{{?[\w .-]{{1,40}}\}}?\}}|<[\w .-]
 METHOD_ONLY = re.compile(rf'(?i)\b(?:method|verb|request type)\b\W{{0,6}}(?:type\W{{0,4}}|used\W{{0,4}}|is\W{{0,3}}|https?\W{{0,3}})?({VERB})\b')
 # "POST:" or "Staging POST:", with the address in the next line.
 VERB_ALONE = re.compile(rf'(?:(?P<where>[A-Za-z]{{2,14}})\s+)?(?P<verb>{VERB})\s*(?::|-|–|=>)?')
+IN_PATH = re.compile(r'(?i)(?:path|url|uri|route) (?:param(?:eter)?|variable)s?\s*[:–—-]\s*[`"{]?(?P<name>[A-Za-z_][\w-]*)[`"}]?\s*[—–:-]\s*(?P<said>\S.*)')
 NOT_AN_API = re.compile(r'(?i)w3\.org|xmlsoap\.org|schemas\.|/xmlschema|example\.com/docs|github\.com|wikipedia|\.(?:png|jpe?g|gif|pdf|docx?|xsd|css|js)$')
 
 
@@ -267,13 +268,24 @@ def role_of(text):
 
 COLUMNS = {
     'name': r'field( ?name)?s?|param(eter)?s?( ?name)?|attributes?( ?name)?|elements?( ?name)?|tags?( ?name)?|key|name|property( ?name)?|header( ?name)?|data ?elements?|variables?( ?name)?|json ?(field|key|tag)|xml ?tag|node|(request|response) (param(eter)?|field|attribute|element|tag)s?|'
-            r'field ?/ ?param(eter)?|columns?( ?name)?|items?|name of (the )?(field|parameter)|argument',
+            r'(field|element|tag|attribute|param(eter)?) ?/ ?(xml|json|x|full)? ?(path|name|tag|key|element|field)s?|(xml|json|field|element|full|data) ?paths?|x-?paths?( ?expression)?|path ?/ ?(field|element|tag)( ?name)?|field ?/ ?param(eter)?|columns?( ?name)?|items?|name of (the )?(field|parameter)|argument',
     'type': r'(data ?|field ?|value ?)?types?|format|data ?format|type of data|type ?/ ?format',
     'required': r'mandatory.*|required\??|m ?/ ?o( ?/ ?c)?|o ?/ ?m|presence|optional.*|is ?(mandatory|required)|cardinality|usage|m/o/c|occurr?ences?|req\.?|mand\.?|status \(m/o\)|require?ment|compulsory|obligation|nullable|r/o|m|occurs',
     'length': r'(max(imum)?\.? ?|field ?|data ?)?(length|size|len)( ?\(.*\))?|max|max\.? characters',
     'description': r'(field |parameter )?descriptions?|remarks?|comments?|notes?|details?|meaning|explanation|definition|description ?/ ?.*|desc\.?|purpose|label|observations?|narration|information|rules?|contents?',
     'example': r'(sample|example)s?( ?values?| ?data| ?input)?|values?|default( value)?|test (value|data)|possible values?|e\.?g\.?|data|allowed values?',
 }
+
+
+def in_one_box(rows):
+    """A sample in a box that something was printed over, such as another name, comes in several columns. It is one text."""
+    filled = [[cell for cell in row if cell.strip()] for row in rows]
+    if max(len(row) for row in rows) < 2 or 5 * sum(len(row) == 1 for row in filled) < 3 * len(filled) or any(row[0].strip() == '' and any(c.strip() for c in row[1:]) for row in rows):
+        return rows
+    lines = [''.join(row) for row in filled]
+    opens = sum(bool(re.fullmatch(r'\s*[{\[]\s*|\s*<[A-Za-z_][\w:.-]*>.*', line)) for line in lines)
+    told = sum(bool(re.match(r'\s*(?:"[^"]+"\s*:|[}\]],?\s*$|</?[A-Za-z_])', line)) for line in lines)
+    return [[line] for line in lines] if opens and 2 * told >= len(lines) else rows
 
 
 def columns(row):
@@ -345,6 +357,9 @@ def direction_column(rows, header):
             continue
         values = [row[index] for row in rows if index < len(row) and row[index].strip()]
         ways = [way_of(v) for v in values]
+        if 'response' in ways:
+            # header, body, response: the place of what is sent, and one word for all that comes back.
+            ways = [way or ('request' if place_of(v) else None) for way, v in zip(ways, values)]
         if values and sum(w is not None for w in ways) >= .8 * len(values) and (len(set(ways)) > 1 or len(values) > 2 and len(values[0]) > 1):
             return index
     return None
@@ -524,7 +539,10 @@ def field_sides(rows, way=None):
                     sides.setdefault(one, []).append({**item, **({'required': needed} if needed is not None else {})})
             continue
         if way is not None and way < len(row) and row[way].strip():
-            last = way_of(row[way]) or last
+            stands = place_of(row[way]) if where is None else None
+            last = way_of(row[way]) or ('request' if stands else last)
+            if stands:
+                place = item['place'] = stands
         for one in ('request',) if place else {'both': ('request', 'response')}.get(last, (last,)) if way is not None and last else (side,):
             sides.setdefault(one, []).append(dict(item))
     return [(one, fields) for one, fields in sides.items() if fields]
@@ -658,7 +676,7 @@ class Sections:
         self.operations, self.problems, self.preamble = [], [b.text for b in blocks if b.kind == 'note'], []
         self.scanned = {b.page for b in blocks if b.scanned}
         self.current, self.document, self.titled, self.names = None, '', True, {}
-        self.run, self.pending, self.expect, self.wire, self.form = [], '', None, None, {}
+        self.run, self.pending, self.expect, self.wire, self.form, self.called = [], '', None, None, {}, ''
         self.ahead = ('', '')  # The method and the place, UAT or production, that a line gives for the address in the next one.
         self.forget()
 
@@ -745,6 +763,8 @@ class Sections:
                 item['domain'] = link  # The path came first, and now the domain.
                 return
             item['url'], item['rank'], item['environment'] = link, max(rank, item['rank']), environment
+            if item.get('first') and place(link).strip('/') and place(link) != link or item.get('first') and link.startswith('/'):
+                item['name'], item['level'], item['number'] = item.pop('first')
         if method and not item['method']:
             item['method'] = method.upper()
 
@@ -869,6 +889,14 @@ class Sections:
             self.address(ask[1], ask[2], page, 3)
             self.wire, (self.role, self.failed, self.label, self.used) = 'request', ('request', False, True, False)
             return True
+        if self.wire is None and self.called and (told := re.match(r'([A-Za-z][\w-]*)\s*:\s*\S', bare)) and _HEADER_NAME.fullmatch(told[1]) and self.current is not None:
+            # “POST /auth/token” and its headers below it: a call as it goes over the wire, without the version.
+            self.wire = 'request'
+            if self.called != 'GET':
+                self.role, self.failed, self.label, self.used = 'request', False, True, False
+        if bare:
+            call = re.fullmatch(rf'({VERB})\s+(?:https?:/)?/[^\s]*', bare)
+            self.called = call[1].upper() if call else ''
         answer = re.match(r'HTTP/[\d.]+\s+(\d{3})\b', bare)
         if answer:
             self.wire, (self.role, self.failed, self.label, self.used) = 'response', ('response', int(answer[1]) >= 400, True, False)
@@ -884,6 +912,15 @@ class Sections:
                         item['url'] = next((f'{scheme}://' for scheme in ('https', 'http') if any(re.search(rf'(?<!["\'=]){scheme}://{re.escape(host)}', b.text) for b in self.blocks)), '') + host + item['url']
                     elif header[1].lower() != 'host':
                         self.header(header[1], header[2])
+                return True
+            form = self.wire == 'request' and self.current is not None and any('urlencoded' in str(h.get('example')) for h in self.current['headers'])
+            if form and not bare:
+                return True  # The empty line before the body of the form.
+            if form and re.fullmatch(r'[\w.\[\]-]+=[^\s&]*(?:&[\w.\[\]-]+=[^\s&]*)*', bare):
+                # grant_type=client_credentials: the body of a form.
+                self.form.update(pairs_of(bare))
+                self.wire = 'curl'
+                self.end_wire(page)
                 return True
             self.wire = None
         curl = re.search(r'\bcurl(?:\.exe)?\s+(?=[-\'"h{$\\])', text)
@@ -954,13 +991,20 @@ class Sections:
     def header(self, name, value):
         item = self.current
         if item is not None and name.lower() not in {h['name'].lower() for h in item['headers']} and name.lower() not in ('content-length', 'date', 'connection', 'user-agent', 'host'):
-            item['headers'].append({'name': name, 'example': 'Bearer …' if 'auth' in name.lower() else value.strip()[:200]})
+            item['headers'].append({'name': name, 'example': f"{'Basic' if re.match(r'(?i)basic', value.strip()) else 'Bearer'} …" if 'auth' in name.lower() else value.strip()[:200]})
 
     def line(self, text, page):
         """One line of text outside the samples."""
         if self.on_the_wire(text, page) or len(text) > 1000:
             return
         bare = text.strip()
+        carried = IN_PATH.match(bare)
+        if carried and self.current is not None and '{' + carried['name'] + '}' in self.current['url']:
+            # "Path parameter: projectId — the one of the list (e.g. PRJ-77)."
+            shown = SAID_EXAMPLE.search(carried['said'])
+            self.current['carried'].append({'name': carried['name'], 'place': 'path', 'required': True, 'evidence': bare[:300], 'description': carried['said'][:300], **({'example': shown[1].strip(' .)')} if shown else {})})
+            self.keep(text)
+            return
         if in_address(bare):
             self.side(('request', False, True))
             self.in_address = True
@@ -1171,6 +1215,8 @@ class Sections:
             if ends:
                 self.start(name, page, level, number, part=True)
             else:
+                if part and not generic and item is not None and item['name'] == self.document and not begun:
+                    item['first'] = title(name), level, number  # "1. Authorization" below the title of the document: an API when an address follows.
                 self.line(text if beside else name, page)
             self.keep(text)
             return
@@ -1264,9 +1310,13 @@ class Sections:
         rows = [[(cell or '').translate(QUOTES) for cell in row] for row in block.rows if any((c or '').strip() for c in row)]
         if not rows:
             return
+        rows = in_one_box(rows)
         page, wide = block.page, max(len(r) for r in rows)
         if all(sum(bool(c.strip()) for c in row) == 1 for row in rows) and (wide == 1 or any(SAMPLE.search(c) or c.strip() in '{[' for row in rows for c in row if c.strip())):
             # A box around text. A page break can cut it into rows.
+            first, second = next(c for c in rows[0] if c.strip()).strip(), next((c for c in rows[1] if c.strip()), '').strip() if len(rows) > 1 else ''
+            if re.fullmatch(rf'(?:{VERB})\s+/?[^\s]+', first) and (told := re.match(r'([A-Za-z][\w-]*)\s*:\s*\S', second)) and _HEADER_NAME.fullmatch(told[1]):
+                rows = [[first + ' HTTP/1.1'], *rows[1:]]  # The call as it goes over the wire, only without the version.
             self.run += [(next(c for c in row if c.strip()), page) for row in rows]
             return
         self.flush()

@@ -4,7 +4,7 @@ The title says it most of the time, and so does the name of the file. When both 
 import re
 
 # What a document is, and never who wrote it.
-KIND = re.compile(r'(?i)\b(?:apis?|rest(?:ful)?|soap|json|xml|https?|web ?services?|open ?api|swagger|integrations?|specifications?|specs?|documents?|documentation|docs?|guides?|manuals?|handbook|technical|functional|interfaces?|collection|postman|'
+KIND = re.compile(r'(?i)\b(?:with (?:\w+ ){0,2}(?:descriptions?|examples?|samples?)|apis?|software|development|synthetic|samples?|training|rest(?:ful)?|soap|json|xml|https?|web ?services?|open ?api|swagger|integrations?|specifications?|specs?|documents?|documentation|docs?|guides?|manuals?|handbook|technical|functional|interfaces?|collection|postman|'
                   r'endpoints?|developers?|references?|requirements?|onboarding|contracts?|overview|introduction|final|draft|signed|copy|new|updated|latest|partners?|third[ -]party|'
                   r'v(?:er(?:sion)?)?\.? ?\d+(?:[._]\d+)*|versions?|rev(?:ision)?\.? ?\d*|\d+(?:[._]\d+)+|\d{4}[-_ ]\d\d[-_ ]\d\d|\d{6,8})\b')
 # Alone they name nobody: “Payment Gateway”, “MNO”, “Bill Payments”.
@@ -24,6 +24,8 @@ def _said(text):
     for piece in re.split(r'\s+[-–—|/]\s+|\s*[:|–—]\s*|\s{3,}', text):
         piece = re.sub(r'\s+', ' ', KIND.sub(' ', piece)).strip(' -–—:,.()[]&/#*')
         words = piece.split()
+        while len(words) > 1 and re.fullmatch(r'\d', words[-1]):
+            words.pop()  # The second download of a file.
         while words and words[-1].lower() in NOBODY and not _COMPANY.fullmatch(words[-1]):
             words.pop()
         while words and words[0].lower() in ('for', 'of', 'and', 'the', 'to', 'with', 'by', 'from'):
@@ -50,7 +52,7 @@ def _spelled(host, lines):
             for end in range(start + 1, min(start + 6, len(words)) + 1):
                 if re.sub(r'\W', '', ''.join(words[start:end])).lower() == host and words[start][:1].isupper():
                     return ' '.join(words[start:end])
-    return host[:1].upper() + host[1:]
+    return ' '.join(part[:1].upper() + part[1:] for part in host.split('-'))
 
 
 def name_of(title, filename, lines=(), urls=(), running=()):

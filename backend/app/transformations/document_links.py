@@ -47,7 +47,9 @@ def environment(before, url='', behind=''):
 
     before and behind: the words around it. The address itself knows best, then what stands closest to it."""
     if _TEST_HOST.search(url or ''):
-        return 'UAT'
+        # “Live: https://pay.demo.example”: demo can be the name of a company, and the document says what the address is for.
+        named = LIVE.search(before or '') and not TEST.search(before or '') and not _TEST_HOST.search(re.sub(r'(?i)(?<=[./-])demo(?=[.-])', 'x', url))
+        return 'Production' if named else 'UAT'
     after = _BEHIND.match(behind or '')
     if after:
         return 'UAT' if TEST.fullmatch(after[1]) else 'Production'

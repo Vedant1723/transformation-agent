@@ -9,7 +9,7 @@ import re
 from collections import Counter
 from dataclasses import replace
 
-from app.transformations import billing_terms, conversions, document_codes, document_formats, field_reader, field_sense, matching, places, roles
+from app.transformations import billing_terms, conversions, document_codes, document_formats, field_reader, field_sense, matching, places, reply_outcome, roles
 from app.transformations.document_payloads import canonical
 from app.transformations.field_reader import tokens
 from app.transformations.languages import english
@@ -258,7 +258,34 @@ def own_account(path, text, beside=()):
     return bool(named & {'source', 'from', 'debit', 'sender'}) and any(set(words(other[-1])) & {'destination', 'to', 'credit', 'receiver', 'beneficiary', 'recipient', 'target'} for other in map(path_of, beside))
 
 
+_LOOKED_UP = re.compile(r'(?i)(?:sch|srch|search|query|qry|lookup|filter)_?(?:crit\w*|by|key|value|term)?|(?:^|[._])(?:crit(?:eria)?|eq)(?=[._]|$)')
+PARTNER_PHONE = 'This is the number of the merchant or the partner, and not the one of the customer. Enter it: it is the same for every payment'
+_BUSINESS, _PERSON = {'merchant', 'partner', 'biller', 'institution', 'company', 'business', 'till', 'aggregator', 'vendor', 'organisation', 'organization', 'shop', 'marchand', 'partenaire'}, {'customer', 'subscriber', 'payer', 'client', 'user', 'sender', 'caller', 'consumer', 'debit', 'member'}
+
+
+def _phone_of_partner(path, text):
+    """“Partner MSISDN” and merchantMsisdn are no numbers of the customer."""
+    # MERCHANTMSISDN is one word for whoever takes it apart by its capitals.
+    leaf = str(path[-1]).lower()
+    named = {word for word in _BUSINESS | _PERSON if word in leaf} | set(words(path[-1]))
+    said = tokens(str(text or '').split('.')[0])[:6]
+    # “Phone of the customer, registered with the partner” is about the customer.
+    first = next((word for word in said if word in _BUSINESS | _PERSON), '')
+    return bool(named & _BUSINESS or first in _BUSINESS) and not named & _PERSON and first not in _PERSON
+
+
 ANOTHER_NUMBER = 'Its example, {}, is not the one of {}, so it can be another number'
+
+
+_TOLD_HOW = re.compile(r'(?i)\b(?:success\w*|completed|paid|approved)\b.{0,40}\b(?:or|and|,|/|\|)\s*["“”\']?(?:fail\w*|declined|rejected|error|unsuccessful)\b|\b(?:fail\w*|declined|rejected)\b.{0,40}\b(?:or|and|,|/|\|)\s*["“”\']?(?:success\w*|completed|paid|approved)\b')
+
+
+def _exists_there(leaf, text):
+    """“must reference an existing project” about projectId: the partner has it already, so it is no number that we make."""
+    noun = [word for word in words(leaf) if word not in ('id', 'code', 'number', 'no', 'ref', 'reference', 'uuid', 'key')]
+    said = str(text or '').lower()
+    return bool(noun) and any(re.search(rf'\b(?:existing|registered|active|known|valid) (?:\w+ ){{0,2}}?{re.escape(word)}\b|\b{re.escape(word)} (?:must|has to|needs to|should) (?:already )?exist', said) for word in noun if len(word) > 2) and not set(noun) & {
+        'transaction', 'txn', 'trans', 'payment', 'request', 'message', 'order', 'external', 'client', 'trace'}
 
 
 def _of_another(rows, senses, values, part_of, keep=()):
@@ -351,8 +378,28 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
                 row.pop(key, None)
             settled.add(name)
             continue
-        if (sense.part == 'account' or part_of.get(source) == 'account') and sense.part in ('account', 'caller', 'seller', 'something else', 'reference') and own_account(path_of(name), sense.text, [other for other in rows if other != name]):
+        ours_there = (sense.part == 'account' or part_of.get(source) == 'account') and sense.part in ('account', 'caller', 'seller', 'something else', 'reference') and own_account(path_of(name), sense.text, [other for other in rows if other != name])
+        if ours_there and preset in ('LookupDetails', 'AccountStatus') and sense.part in ('account', 'seller') and mine.get('account') and _LOOKED_UP.search('.'.join(map(str, path_of(name)))) and not [other for other in senses if other != name and other in rows and senses[other].part == 'account']:
+            # “Merchant till code” among what is searched for: it is the one that the customer asks about, and not an account that we have there.
+            row.update(source_field=mine['account'][0], reason=f'{sense.quote()}. It is what is looked up' if sense.told else 'It is what is looked up', confidence=.8, check=True)
+            for key in ('suggestions', 'fixed'):
+                row.pop(key, None)
+            settled.add(name)
+            continue
+        if ours_there:
             row.update(source_field=f'={example}' if example != '' else '', reason=f'{sense.quote()}. {OWN_ACCOUNT}' if sense.told else OWN_ACCOUNT, confidence=.8, check=True)
+            for key in ('suggestions', 'fixed'):
+                row.pop(key, None)
+            settled.add(name)
+            continue
+        if part_of.get(source) == 'reference' and row.get('check') and _exists_there(leaf, sense.text):
+            # “projectId must reference an existing project”: it says what is paid for, and we make a new reference for every payment.
+            row.update(source_field='', check=True)
+            for key in ('suggestions', 'fixed'):
+                row.pop(key, None)
+            continue
+        if sense.part in ('phone', 'receiver phone') and _phone_of_partner(path_of(name), sense.text):
+            row.update(source_field=f'={example}' if example != '' else '', reason=f'{sense.quote()}. {PARTNER_PHONE}' if sense.told else PARTNER_PHONE, confidence=.8, check=True)
             for key in ('suggestions', 'fixed'):
                 row.pop(key, None)
             settled.add(name)
@@ -433,6 +480,13 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
                 else:
                     row.update(check=True, confidence=.8, reason=f'Its example is {example}, and ours says {flat.get(source)}. Does the partner know that word?')
                 settled.add(name)
+            elif part_of.get(source) == 'phone' and name not in formats and here in places.COUNTRIES and (style := conversions.phone_style(str(example)) or ('', ''))[1] not in ('', places.COUNTRIES[here][2]):
+                # The partner is in another country than the page, or has an example from one. The template is for this one.
+                turned = field_sense.phone_conversion((style[0], places.COUNTRIES[here][2]), flat.get(source), country)
+                row.update(check=True, confidence=.8, reason=f'The example is a number of another country, and ours are from {places.COUNTRIES[here][3]}')
+                settled.add(name)
+                if turned:
+                    formats[name] = turned
             elif part_of.get(source) == 'phone' and name not in formats and (style := conversions.phone_style(str(example)) or ('', ''))[1] and conversions.phone_style(str(flat.get(source) or '')) in (None, style):
                 # Our own example has the country code already. A real number of ours often starts with 0.
                 formats[name] = f"phone:{ {'+': '+', '00': '00', '': ''}.get(style[0], '')}{style[1]}"
@@ -495,6 +549,10 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
         own_kind = (mine.get('kind of account') or [''])[0]
         if own_kind and str(flat.get(own_kind)).strip().casefold() in {value.casefold() for value in sense.codes} and len(sense.codes) > 1:
             give(own_kind)  # Both sides use the same words for it.
+            continue
+        if preset == 'ProcessTxn' and example != '' and _TOLD_HOW.search(sense.text) and not filled_by_ours(source) and matching._good(example, path_of(name)):
+            # “must be exactly SUCCESS or FAILED”: we tell the partner how the payment went, and we only send it for one that worked.
+            give(f'={example}', True, f'{sense.quote()}. It tells the partner how the payment went. {example} is right when this is only sent for payments that worked')
             continue
         changing = part in CHANGES and sense.chance >= READ or part_of.get(source) in CHANGES or roles.role(path_of(name), example)[0] in ('amount', 'account', 'phone', 'reference', 'date', 'currency')
         if example != '' and not flag and str(example) in sense.codes and part != 'kind of account' and not matching.SECRETS.search(leaf) and (not changing or 'type' in words(leaf)) and (
@@ -1173,9 +1231,9 @@ def explained(rows):
 
 def _with_status(name, value, first, status_rule, preset):
     """The rule of a field of ours that takes one of theirs where it is there, and otherwise goes with our status."""
-    failure = matching.failure_of(value)
+    failure, going = matching.failure_of(value), reply_outcome.pending_word(preset['status'])
     worked = status_rule['branches'][0].get('then') == preset['status']['success']
-    turn = lambda then: value if then == preset['status']['success'] else failure
+    turn = lambda then: value if then == preset['status']['success'] else matching.pending_of(value) if going and then == going else failure
     return {'target': name, 'branches': [*first, *({**{k: b[k] for k in ('field', 'operator', 'value', 'also', 'any') if k in b}, 'then': turn(b.get('then'))} for b in status_rule['branches'])][:10], 'else': turn(status_rule['else']) if worked else value}
 
 
@@ -1188,7 +1246,7 @@ def error_code(good, bad, senses):
 
 def _reason_or_done(status_rule, good, bad, senses):
     """The field that holds a word for success, and otherwise what went wrong. '' when there is none."""
-    if len(status_rule['branches']) != 1 or status_rule['branches'][0].get('operator') not in ('eq', 'in') or status_rule['branches'][0].get('also') or status_rule['branches'][0].get('any'):
+    if status_rule['branches'][0].get('operator') not in ('eq', 'in') or status_rule['branches'][0].get('also') or status_rule['branches'][0].get('any'):
         return ''
     one = status_rule['branches'][0]['field']
     said, shown = str(senses[one].text or '') if one in senses else '', bad.get(one)

@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 from lxml import etree
 
-from app.transformations import billing_terms, document_codes, matching, purpose, reply_outcome
+from app.transformations import billing_terms, document_codes, document_shared, matching, purpose, reply_outcome
 from app.transformations.document_parser import canonical
 from app.transformations.field_reader import reader
 from app.transformations.languages import english
@@ -213,6 +213,9 @@ def in_text(name, lines):
     return any(bare(line) == bare(name) for text in lines or [] for line in str(text or '').splitlines())
 
 
+_SENT_BY_US = re.compile(r'(?i)\brequest\s*\([^()\n]{2,40}?(?:->|→|=>|\bto\b)\s*[^()\n]{0,30}\b(?:api|biller|partner|bank|merchant)\b[^()\n]{0,20}\)')
+
+
 def understand(item, learned=None):
     """What an operation is for: {purpose, category, evidence, reason, basis, suggestion}.
 
@@ -226,6 +229,10 @@ def understand(item, learned=None):
     item = {**item, 'name': re.sub(r'\s\(\d{1,3}\)$', '', str(item.get('name') or ''))}
     # A callback is called by the partner, whatever happens in it.
     if purpose.is_callback(item['name']):
+        sent = _SENT_BY_US.search(' '.join(str(line) for line in item.get('text') or []))
+        if sent and purpose.by_fields(item.get('request'), item.get('response'))[0] == purpose.PAY:
+            # “Request (Wallet -> Biller API)”: the partner calls it a callback, and it is us who tell him about the payment.
+            return result(purpose.PAY, quote(sent[0]), '')
         return result(purpose.OTHER, None, 'The partner calls this one, we do not.', ('name',))
     labelled, lead, rest = described(item.get('text') or [], item['name'])
     if len(item['name'].split()) >= 4 and len(item['name']) < 90:
@@ -248,6 +255,9 @@ def understand(item, learned=None):
                 named, points = purpose.by_name(purpose.name_words(item['name']))
                 if points >= 2 and named not in kinds and (purpose.CATEGORY[named] not in sorts or named == purpose.UNDO) and named != purpose.ASKED:
                     continue
+                if points >= 2 and named == purpose.TXN_STATUS and set(kinds) == {purpose.LOOKUP} and set(purpose.name_words(item['name'])) & (purpose.STATUS | {'poll', 'polling'}):
+                    # “Get Payment Status”: the sentence says that something is read, and the name says what.
+                    return result(purpose.allowed(named, item), quote(sentence))
             if not direct and not labelled:
                 # A remark such as "Check the audit table for duplicates" does not outweigh a name and fields that agree on something else.
                 named, points = purpose.by_name(purpose.name_words(item['name']))
@@ -591,6 +601,8 @@ def build(document, presets, learned=None):
     purposes = {key: preset_purpose(p) for key, p in presets.items()}
     for item in document['operations']:
         from_sentences(item)
+    document_shared.explain(document['operations'])
+    for item in document['operations']:
         own = {**item, 'text': [redact_text(t) for t in dict.fromkeys(item.get('text') or [])]}
         said = learned(item) if learned else None
         found = understand(own, None if not said or said['sure'] else (said['purpose'], 1 if said['purpose'] == purpose.OTHER else 2))

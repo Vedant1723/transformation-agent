@@ -257,7 +257,8 @@ def says(sentence):
     text = _DOES.sub(lambda m: f"validates {'potential ' * (m[2] == 'validation' and m[1].split()[-1] in TXN)}{m[1]}", text)
     # “The transaction enquiry API is used to check …”, “used by the provider to post …”: what follows is what it does.
     used = re.match(r"[^.;:]{0,90}?\b(?:is |are |can be |may be |will be |should be |must be )?used (?:by (?:the |a |an |our |your )?(?:[\w'-]+ ){1,5}?)?to (?=[a-z])", text)
-    if used and not re.search(r'\b(?:when|if|before|after|once|not)\b', used[0]):
+    # “Returns the detail of one cause, used to show it”: what stands first is what it does.
+    if used and not re.search(r'\b(?:when|if|before|after|once|not)\b', used[0]) and not re.match(r'\s*(?:returns?|gives?|provides?|lists?|gets?|retrieves?|fetch(?:es)?|validates?|checks?|verifies|creates?|posts?|submits?)\b[^,;]*,', used[0]):
         text = text[used.end():]
     its_job = NOT_ITS_JOB.sub(' ', text)
     # "Called when the customer pays" names no action of its own, so when it is called is a hint. "Called before ..." is none.

@@ -48,7 +48,7 @@ FORMATS = {
 def built_in():
     return {key: {'id': key, 'name': name, 'keywords': words, 'custom': False,
                   'request': copy.deepcopy(FORMATS[key][0]), 'response': copy.deepcopy(FORMATS[key][1]),
-                  'status': {'field': 'status', 'success': 'SUCCESS', 'failure': 'FAILED'}} for key, (name, words) in BUILT_IN.items()}
+                  'status': {'field': 'status', 'success': 'SUCCESS', 'failure': 'FAILED', 'pending': 'PENDING'}} for key, (name, words) in BUILT_IN.items()}
 
 
 def rows(user, db):

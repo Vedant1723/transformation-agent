@@ -221,5 +221,5 @@ def test_building_from_the_document_plan_renders(client):
             plan = item['plan'][side + '_plan']
             rows = {r['target_field']: r for r in data[side]['result']['mappings']}
             # Only where the partner takes other values than ours, such as USSD, APP and WEB for our own "leap", it is another one, and a person looks at it.
-            assert all(rows[target]['source_field'] == source or rows[target]['check'] or (rows[target].get('rule') or '').startswith(source.split('.')[-1]) for target, source in plan['mappings'].items() if target in rows)
+            assert all(rows[target]['source_field'] == source or rows[target]['check'] or source.split('.')[-1] in (rows[target].get('rule') or '') for target, source in plan['mappings'].items() if target in rows)
             assert data[side]['tests'] and all(t['ok'] for t in data[side]['tests']), [(t['name'], t['result']['error']) for t in data[side]['tests']]

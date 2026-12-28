@@ -7,7 +7,7 @@ request, where it keeps such things: a constant from the document's example woul
 import copy
 import re
 
-from app.transformations import billing_terms, contracts, document_formats, matching, roles
+from app.transformations import billing_terms, contracts, document_formats, iso20022, matching, roles
 from app.transformations.document_payloads import canonical
 from app.transformations.workbench import leaves
 
@@ -96,6 +96,9 @@ def _place(ours, parts, preset='', known=None):
 
 def _called(parts):
     """Names for a field in our request, the best one first. "line1" alone says nothing, so it is addressLine1."""
+    meant = iso20022.called(parts)
+    if meant:
+        return (meant, _name(parts[-1]))
     alone, inside = _name(parts[-1]), _name('_'.join(str(p) for p in parts[-2:]))
     around = set(roles.words(parts[-2])) if len(parts) > 1 else set()
     vague = set(roles.words(parts[-1])) <= VAGUE and around and not around & {'customer', 'account', 'request', 'body', 'header', 'data', 'payload', 'payment', 'transaction'}
@@ -214,7 +217,7 @@ def fill(rows, ours, fields, values, preset, said=(), made=(), asked=None, reads
         # Who calls has something to prove it. A login without that is the one of the customer.
         logins = [name for name, row in rows.items() if name not in said and not secret and (row.get('fixed') or open_one(row)) and named(name) & {'login', 'user', 'username'}]
         left = logins if len(logins) == 1 else [
-            name for name, row in rows.items() if name not in said and name not in asked and not in_list(name) and not isinstance(values.get(name), bool) and open_one(row) and part_of(name)[0] in ('', key) and not (isinstance(values.get(name), (int, float)) and values[name] < 1000) and ' ' not in str(values.get(name) or '').strip()
+            name for name, row in rows.items() if name not in said and name not in asked and iso20022.called(path_of(name)) in ('', 'accountNumber') and not in_list(name) and not isinstance(values.get(name), bool) and open_one(row) and part_of(name)[0] in ('', key) and not (isinstance(values.get(name), (int, float)) and values[name] < 1000) and ' ' not in str(values.get(name) or '').strip()
             and not named(name) & (roles.NO_ID | roles.SECRET_WORDS | CALLS | {'date', 'from', 'to'}) and not matching.SECRETS.search(name.split('.')[-1]) and not (name in number and re.search(r'[^s]s$', _leaf(name)))]
         if len(left) == 1:
             if key not in holders and key == 'account':
