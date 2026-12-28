@@ -11,7 +11,7 @@ from urllib.parse import parse_qsl
 from lxml import etree
 
 from app.core.observability import traced
-from app.transformations import document_address, document_braces, document_codes, document_curl, document_iso, document_kind, document_links, document_names, document_parameters, document_prose, document_specs as specs
+from app.transformations import document_address, document_braces, document_codes, document_curl, document_iso, document_kind, document_links, document_names, document_parameters, document_partner, document_prose, document_specs as specs
 from app.transformations.document_payloads import (STATUS_NAMES, balanced, canonical, find_payloads, looks_failed, looks_like_response,  # noqa: F401 - the module's public names
                                                    new_operation, ocr_repair, parse_json)
 from app.transformations.document_reader import read
@@ -369,7 +369,7 @@ def named_after_heading(operations, blocks):
 
 def as_text(name, blocks, sheet=False):
     """The APIs in a document that people read, and the text that the plan may quote."""
-    longer = len(blocks) > MAX_BLOCKS
+    longer, running = len(blocks) > MAX_BLOCKS, list(getattr(blocks, 'running', ()))
     blocks = blocks[:MAX_BLOCKS]
     for block in blocks:
         # Whole addresses, before anything looks for one.
@@ -398,7 +398,7 @@ def as_text(name, blocks, sheet=False):
     # Sections that gave nothing; one that only holds, say, the authentication line was used.
     left_out = [section['name'] for section, lines in zip(others, used) if section.get('text') and not lines]
     general = said(preamble) + [line for lines in used for line in lines]
-    return {'operations': operations, 'problems': problems, 'title': heading, 'left_out': left_out, 'lines': [line for block in blocks for line in document_address.lines_of(block)], 'links': document_address.links_of(blocks),
+    return {'operations': operations, 'problems': problems, 'title': heading, 'left_out': left_out, 'running': running, 'lines': [line for block in blocks for line in document_address.lines_of(block)], 'links': document_address.links_of(blocks),
             'text': general + [line for item in operations for block in item.get('text') or [] for line in useful(block)]}
 
 
@@ -552,14 +552,14 @@ def parse_document(filename, data):
             item['warnings'].append('No request was found for this operation.')
         item['warnings'] = list(dict.fromkeys(item['warnings']))
     name = next((part['title'] for part in found if part['title'] and part['operations']), '') if len(documents) == 1 or len(found) == 1 else ''
-    partner = re.sub(r'(?i)\b(api|rest|soap|integration|specifications?|specs?|documents?|documentation|docs?|guide|manual|technical|interface|collection|postman|v?\d+(\.\d+)*|final|draft|partners?)\b', ' ',
-                     re.sub(r'[_\-.]+', ' ', name if name and not is_generic(name) else re.split(r'[\\/]', filename)[-1].rsplit('.', 1)[0]))
+    partner = document_partner.name_of(name if name and not is_generic(name) else '', filename, [line for part in found[:3] for line in (part.get('lines') or part.get('text') or [])[:40]], [item['url'] for item in operations],
+                                       [line for part in found[:3] for line in part.get('running') or []])
     if re.fullmatch(r'(?i)(?:curls?|pasted)\.txt', filename):
         partner = next(filter(None, (host_name(item['url']) for item in operations)), partner)
     text = '\n'.join(line for part in found if part['operations'] or len(documents) > 1 for line in part['text'])
     domains = document_address.complete(operations, *([line for part in found for line in part.get(kind) or []] for kind in ('lines', 'links')))
     for item in operations:
         document_parameters.settle(item)
-    return {'partner': re.sub(r'\s+', ' ', partner).strip(' -–:')[:60] or filename.rsplit('.', 1)[0][:60],
+    return {'partner': partner or re.sub(r'[_\s]+', ' ', re.split(r'[\\/]', filename)[-1].rsplit('.', 1)[0]).strip()[:60] or filename[:60],
             'filename': filename, 'kind': documents[0][1] if len(documents) == 1 else 'archive', 'operations': copy.deepcopy(operations), 'warnings': list(dict.fromkeys(problems)), 'text': redact_text(text[:MOST_TEXT]),
             'domains': domains, 'leftOut': [name for part in found for name in part['left_out']][:40]}

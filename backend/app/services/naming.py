@@ -133,3 +133,78 @@ def compose(partner, opco, api, habit=None):
     name = name.lower() if habit['case'] == 'lower' else name.upper() if habit['case'] == 'upper' else name
     values = {'{partner}': name, '{cc}': opco.lower(), '{CC}': opco.upper(), '{country}': '-'.join(place)}
     return re.sub(r'\{\w+\}', lambda m: values[m[0]], habit['pattern'])[:120]
+
+
+# ------------------------------------------------------------------ what an API does, as one word of a name
+
+# What a heading says about itself, and nothing about what the API does.
+_SAYS_NOTHING = set('''api apis endpoint endpoints service services method methods request requests response responses operation function call calls url uri rest soap json xml post get put patch delete http https the a an and or of for to
+your our this that is are be will used use uses using it its with via by in on at from into new sample example examples section step v1 v2 v3 web'''.split())
+_VERBS = {'validates': 'Validate', 'gets': 'Get', 'returns': 'Get', 'retrieves': 'Get', 'fetches': 'Get', 'checks': 'Check', 'credits': 'Credit', 'debits': 'Debit', 'posts': 'Post', 'creates': 'Create', 'registers': 'Register', 'pays': 'Pay', 'sends': 'Send',
+          'transfers': 'Transfer', 'reverses': 'Reverse', 'confirms': 'Confirm', 'initiates': 'Initiate', 'queries': 'Query', 'verifies': 'Verify', 'buys': 'Buy', 'settles': 'Settle', 'books': 'Book', 'notifies': 'Notify', 'records': 'Record'}
+_PURPOSE = re.compile(r"(?i)^(?:(?:this|the)\b[^.]{0,60}?\b(?:used|meant|called|there|responsible|allows?|enables?|lets?|helps?)\b[^.]{0,40}?\b(?:to|for)\s+|(?:it is |is )?used (?:to|for)\s+|(?:allows?|enables?|lets?)\b[^.]{0,40}?\bto\s+|(?:this|the) (?:\w+ )?(?:api|service|endpoint|method|operation|call|request)\s+|it\s+)")
+_VERBS |= {base.lower(): base for base in _VERBS.values()}
+MOST_WORDS = 5
+
+
+def _words(text):
+    plain = ''.join(c for c in unicodedata.normalize('NFKD', str(text or '')) if not unicodedata.combining(c)).replace("'", '').replace('’', '')
+    return re.findall(r'[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+', plain)
+
+
+def _camel(words):
+    shouted = all(word.isupper() for word in words if word.isalpha())  # In a heading in capitals, only a word without vowels is a short form.
+    return ''.join(word if word.isupper() and len(word) < 4 and not (shouted and re.search(r'[AEIOUY]', word)) else word[:1].upper() + word[1:].lower() for word in words)
+
+
+def topic(title='', said='', url=''):
+    """What an API does as one word: “2. WALLET TO BANK TRANSFER” is WalletToBankTransfer. Without a telling title, the description says it, and then the address."""
+    title = re.sub(r'^\s*(?:\d+(?:\.\d+)*[.):]?\s+)?', '', str(title or ''))
+    if not re.search(r'/|https?:|^(?:GET|POST|PUT|PATCH|DELETE)\b|\{', title):
+        words = [word for word in _words(title) if word.lower() not in ('api', 'apis', 'endpoint', 'service', 'request', 'response', 'operation', 'method', 'v')]
+        if any(word.lower() not in _SAYS_NOTHING and not word.isdigit() for word in words):
+            return _camel(words[:MOST_WORDS])
+    sentence = re.split(r'(?<=[.;:!?])\s|\n', str(said or '').strip())[0]
+    words = _words(_PURPOSE.sub('', sentence))
+    if words:
+        first = _VERBS.get(words[0].lower())
+        kept = [word for word in words[1 if first else 0:] if word.lower() not in _SAYS_NOTHING]
+        kept = ([first] if first else []) + kept
+        if len(kept) > 1:
+            return _camel(kept[:3])
+    path = [part for part in re.sub(r'[?#].*$', '', re.sub(r'^https?://[^/]+', '', str(url or ''))).split('/') if part and '{' not in part and not re.fullmatch(r'(?i)v\d+(?:\.\d+)*|apis?|rest|services?|\d+', part)]
+    return _camel(_words(re.sub(r'\.\w+$', '', path[-1]))[:MOST_WORDS]) if path else ''
+
+
+def live(db, opco):
+    """The names that this country has already, in small letters."""
+    return {flow.lower() for flow, in db.execute(select(Item.metadata_json['flow'].as_string()).where(Item.knowledge_type == TEMPLATE, Item.metadata_json['country'].as_string() == opco)) if flow}
+
+
+def propose(partner, opco, api, title, said, url, taken, db, presets):
+    """{'name', 'others', 'like', 'why'}: a flow name for an API, and other ones that fit as well. taken: names that new templates here have already.
+
+    Named like the live templates of the same kind, when those have a habit. The second API of a partner of one kind, and an API of no known kind, gets its name from what it does."""
+    habits = usual(db, presets)
+    habit, about = habits.get(api), topic(title, said, url)
+    another = max(habits.values(), key=lambda one: one['of'], default=None)  # How partner and country are written, by the largest group.
+    of_kind = compose(partner, opco, api, habit) if api else ''
+    if another and about and (of := next((name for name, one in habits.items() if one is another), '')) and of.lower() in another['pattern'].lower():
+        of_topic = compose(partner, opco, about, {**another, 'pattern': re.sub(re.escape(of), about, another['pattern'], flags=re.I)})
+    else:
+        of_topic = compose(partner, opco, about) if about else ''
+    used = {name.lower() for name in taken} | (live(db, opco) if opco else set())
+    # The live ones say how a kind is called. Without them, what the document says is the better name.
+    order = [of_kind, of_topic] if habit else [of_topic, of_kind]
+    order = [name for name in dict.fromkeys(order) if name]
+    free = [name for name in order if name.lower() not in used]
+    if order and not free:
+        free = [next(f'{order[-1]}-{n}' for n in range(2, 100) if f'{order[-1]}-{n}'.lower() not in used)]
+    if not free:
+        return {'name': '', 'others': [], 'like': '', 'why': ''}
+    best = free[0]
+    like = habit['like'] if habit and best == of_kind else ''
+    why = f'Named like {like}, which is live' if like else 'From what the document says the API does' if best == of_topic and about else 'From the partner, the country and the kind of API'
+    if order[0].lower() in used and best != order[0]:
+        why = f'{order[0]} is taken already, so it says what the API does'
+    return {'name': best, 'others': free[1:], 'like': like, 'why': why}

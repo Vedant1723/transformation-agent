@@ -306,6 +306,15 @@ _VAGUE = {'notify', 'notification', 'push', 'prompt', 'advise', 'advice', 'ticke
 _UNDONE = {'delete', 'remove', 'del', 'reject', 'decline', 'deny', 'assign', 'archive', 'edit', 'modify', 'tag', 'freeze', 'lock', 'waive'}
 
 
+def _plain_verb(word):
+    """“Buying units” and “Checking a balance” are to buy and to check. Opening, billing and other words that are known stay."""
+    verbs = _NAME['pay'] | _NAME['read'] | _NAME['create'] | _NAME['change']
+    if not word.endswith('ing') or len(word) < 6 or word in verbs | TXN | BILL | ACCOUNT:
+        return word
+    stem = word[:-3]
+    return next((one for one in (stem, stem + 'e', stem[:-1] if stem[-1:] == stem[-2:-1] else stem) if one in verbs), word)
+
+
 @functools.lru_cache(maxsize=4096)
 def _apart(word):
     """The words that are written as one: "querysubscriberstate" is query subscriber state. Other words come back as they are."""
@@ -336,6 +345,8 @@ def name_words(name):
     text = english(text).lower()
     text = re.sub(r'\btop up\b', 'topup', re.sub(r'\blook up\b', 'lookup', re.sub(r'\blog in\b', 'login', re.sub(r'\bsign up\b', 'signup', text))))
     words = re.findall(r'[a-z]+[0-9]?[a-z]*', text)
+    if len(words) > 1:
+        words[0] = _plain_verb(words[0])
     return [w for at, w in enumerate(words) if w not in _SMALL and (w not in ('of', 'for', 'to', 'and', 'by', 'in', 'on', 'from', 'with', 'api', 'apis', 'service', 'services', 'endpoint', 'method', 'operation', 'web', 'rest', 'http', 'v')
                                                                   or w == 'method' and at and words[at - 1] in TXN)]
 

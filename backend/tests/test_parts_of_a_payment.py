@@ -25,7 +25,7 @@ def judge(rows, truth):
             got = '?'  # It is there, and waits for somebody who knows.
         if row['target_field'] in ('code', 'message') and want.lstrip('?')[:1] in ('', '!') and (row.get('rule') or got.lower().endswith(('code', 'code_erreur'))):
             got = want  # Goes with our status, or is the code that says the same.
-        fits = row['target_field'] == 'code' and got == '!' + want or row['source_field'] == '=null' and want[0] == '?' or got in SAME.get(want, {want}) or got in want.split('|') or want[0] == '!' and got == want[1:] or want[0] == '?' and (got == want[1:] or got == '=' and not row['source_field'][1:])
+        fits = row['target_field'] in ('code', 'message') and got[:1] == '!' and got[1:] in want.split('|') or row['source_field'] == '=null' and want[0] == '?' or got in SAME.get(want, {want}) or got in want.split('|') or want[0] == '!' and got == want[1:] or want[0] == '?' and (got == want[1:] or got == '=' and not row['source_field'][1:])
         if fits:
             right += 1
         else:
@@ -113,7 +113,7 @@ def test_replies_with_lists_two_part_names_and_codes_of_their_own(work):  # noqa
     assert rows({'customer': {'firstName': 'Jane', 'surname': 'Uwase'}, 'status': 'OK'})['customer.name']['source_field'] == '@text:{customer.firstName} {customer.surname}'
     # 7101 is no code that means success anywhere else, but the text beside it says so.
     found = rows({'StatusCode': '7101', 'StatusDesc': 'Success'})
-    assert found['status']['rule']['branches'][0] == {'field': 'StatusCode', 'operator': 'eq', 'value': '7101', 'then': 'SUCCESS'} and found['message']['source_field'] == 'StatusDesc'
+    assert found['status']['rule']['branches'][0] == {'field': 'StatusCode', 'operator': 'eq', 'value': '7101', 'then': 'SUCCESS'} and found['message']['rule']['branches'][0]['from'] == 'StatusDesc'
     # An unusual word for success is asked, not copied, and 1 means yes in a field called success.
     assert rows({'status': 'delivered'})['status']['rule']['branches'][0]['value'] == 'delivered' and rows({'success': 1})['status']['rule']['branches'][0]['value'] == '1'
     # Our own reference that comes back is not the reference of the partner.
@@ -222,9 +222,9 @@ def test_texts_codes_and_names_in_replies(work):  # noqa: F811
     assert rows({'code': '00', 'abonne': {'nom': 'x', 'prenom': 'y', 'police': '1'}})['customer.name']['source_field'] == '@text:{abonne.prenom} {abonne.nom}'
     assert rows({'code': '00', 'abonne': {'nom': 'x', 'police': '1'}})['customer.name']['source_field'] == 'abonne.nom'
     found = rows({'state': 'COMPLETED', 'stateReason': 'done', 'invoice': {'holder': 'x', 'openAmount': '10.00'}})
-    assert found['message']['source_field'] == 'stateReason' and not found['message']['check'] and found['amountDue']['source_field'] == 'invoice.openAmount'
+    assert found['message']['rule']['branches'][0]['from'] == 'stateReason' and not found['message']['check'] and found['amountDue']['source_field'] == 'invoice.openAmount'
     found = rows({'code': '0', 'errorDescription': 'x', 'saldoDevedor': 5})
-    assert found['message']['source_field'] == 'errorDescription' and found['message']['check'] and found['amountDue']['source_field'] == 'saldoDevedor'
+    assert found['message']['rule']['branches'][0]['from'] == 'errorDescription' and found['message']['check'] and found['amountDue']['source_field'] == 'saldoDevedor'
 
 
 @pytest.mark.parametrize('target,format,sample', [

@@ -77,6 +77,9 @@ An address for testing comes before the one for production, and `domains` lists 
 says how the whole one was put together. When the document has no domain, `PARTNER_DUMMY_URL` stands in, with `dummyUrl: true`. The page shows that, and one entry of
 the real domain changes every API of the document.
 
+**Who it is from.** `partner` is read by `document_partner.py` from the title, the top and bottom of the pages, the name of the file, the first page and the address, without the words for the kind of
+document: "Savings Finance Bank – MNO API Documentation v1.2" is Savings Finance Bank. `plan.about.country` is the country that the document names.
+
 **What changes in it.** `parameters` lists the parts that are different in every call, in the order of the address: `{"name", "in": "path" or "query", "example",
 "description", "required"}`. They come from holders (`/accounts/{accountNumber}`, `:id`, `<id>`), from what stands behind the question mark, from tables called
 "Path parameters" or "Query parameters", from a column "In", and from OpenAPI, Postman and RAML files. A fixed value such as `channel=AIRTEL` stays as it is, and the
@@ -172,6 +175,11 @@ python training/train_field_reader.py            # writes app/transformations/fi
 `tests/test_generation_exam.py` takes 109 contracts from the document to what both templates write for new inputs, and compares that with what an expert would send. When a
 document was read wrongly, write a contract like it there first. That shows whether a new sentence or a new rule helps, and whether it breaks another one.
 
+### What was saved before never stands in the way
+
+A message that somebody saved before is filled the same way again. When that does not fit any more, the side is made from the document alone, and a warning says so
+(`without_memory` in `onboarding.py`). `problems` in the answer says why a side is missing, and the Details page shows it.
+
 ### What people teach it
 
 `field_lessons.py`. When a template that was made from a document is saved or approved, it shows what each field really was. Where the reader had read something else, or was
@@ -225,6 +233,9 @@ that the document has decides:
 
 Only a status that the document explains in words, or by 00 or SUCCESS, is not marked `check`. Our `code` and `message` depend on the same condition and need no look of their
 own: when somebody changes the condition of the status in a template, they go along (`Editor.follow` in `template_edit.py`).
+
+**A reply can leave out its text or its code.** `message` and `code` have a fallback that goes with the status: `<#if …?has_content>` what the partner says
+`<#elseif` its code means success `>Success<#else>Failed</#if>`. `?has_content` is false for a field that is missing, null or empty.
 
 Limits on optional fields are not turned into checks, because a check also rejects a missing value.
 
@@ -336,7 +347,7 @@ when the deployed backend is older. Level 1: documents in parts. Level 2: learni
 what is worth a look, and the same change in other countries. Level 4: the control room, and putting a record back to how it was. Level 5: groups and lists in
 templates. Level 6: replicating several templates. Level 7: how an API of a document was recognised, and choices that are remembered. Level 8: conditions that are found, test cases of one's own, and whole addresses. Level 9: questions about templates, and
 what puts a mistake right. Level 10: the changing parts of a URL,
-and attributes of XML as fields. A backend without `api_level` is older than all of them. An older UI keeps working with a newer backend.
+and attributes of XML as fields. Level 11: suggested flow names, and tests that have to pass before saving. A backend without `api_level` is older than all of them. An older UI keeps working with a newer backend.
 
 ## Tests
 

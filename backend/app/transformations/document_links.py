@@ -100,6 +100,8 @@ def plain(text):
     text = re.sub(r'(?i)(https?://[\w-]+(?:\.[\w-]+)*)(?:[^\S\n](\.)|(\.)[^\S\n])(?=[a-z0-9-]+(?:\.[a-z]{2,}|[/:]))', lambda m: m[1] + '.', text)
     text = re.sub(rf'(?i)(https?://(?:{_DOMAIN}))[^\S\n]?:[^\S\n]?(?=\d{{2,5}}\b)', r'\1:', text)
     text = re.sub(rf'(?i)(https?://(?:{_DOMAIN})(?::\d{{2,5}})?(?:/[\w.-]*)*/)[^\S\n](?=[\w-]+/[\w-])', r'\1', text)
+    # https://{base url}/pay: the holder is one word for whoever looks for an address.
+    text = re.sub(r'(?i)(https?://\{\{?)([\w.-]+(?:[^\S\n][\w.-]+){1,3})(?=\S{0,3}/)', lambda m: m[1] + re.sub(r'\s', '_', m[2]), text)
     # Word makes long dashes of short ones.
     return re.sub(r'(?i)https?://[^\s"\'<>|]+', lambda m: re.sub(r'(?<=\w)[\u2010-\u2015\u2212](?=\w)', '-', m[0]), text)
 

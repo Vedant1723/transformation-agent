@@ -156,7 +156,8 @@ def fixed_value(text, sample, fmt, name):
         if fmt == 'ISO' and ('\n' in text or '\r' in text):
             raise ValueError(f'The fixed value for {name} must not contain line breaks.')
         return text
-    if text == '' and not isinstance(sample, str):
+    # A template that was saved sends null where the partner has nothing.
+    if text in ('', 'null') and not isinstance(sample, str):
         return None
     if isinstance(sample, bool):
         if text.lower() not in ('true', 'false'):

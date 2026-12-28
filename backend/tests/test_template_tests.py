@@ -67,7 +67,7 @@ def test_what_was_built_stands_every_input_that_is_worth_trying(work):
 def test_what_would_go_wrong_one_day_is_found_and_put_right():
     part = Part(template=CARELESS, source=OURS)
     found = told(part)
-    assert found['The sample'] == (False, 'The output is not valid JSON, see line 7')
+    assert found['The sample'] == (False, 'The output is not valid JSON, see line 7 of what it writes')
     assert found['lines is empty'][0] and found['Stopped: payer.msisdn is required'] == (True, 'Stopped, as it should be')
     better = mended(part)
     assert all(ok for ok, _ in told(better).values()), told(better)

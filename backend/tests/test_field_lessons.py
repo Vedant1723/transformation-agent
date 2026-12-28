@@ -218,3 +218,38 @@ def test_checks_that_were_taken_out_or_added_stay_that_way(desk):
     more = text.replace(row, row + '\n| levy | Number | Yes | Levy of the city |').replace(sample, sample + ', "levy": 5')
     again = checks(desk.part(desk.be('first').build(more)))
     assert saved <= again and not (before - saved) & again and any('levy' in one for one in again)
+
+
+LOOKUP = '''# Lakeshore Savings Bank
+
+## Customer Details by Phone Number
+
+This provides information about the account holder of a phone number.
+
+POST https://uat.lakeshore.example/api/customerInfobyPhone
+
+Request:
+
+{"phoneNumber": "705000003"}
+
+Response:
+
+{"ACCOUNT_NUMBER": "1100000854", "CLIENT_NAME": "DOE JANE ATIM"}
+'''
+
+
+def test_the_same_lookup_again_after_it_was_saved(desk):
+    """Our reply has an amount that the partner does not send. It was saved as null, and null is no number."""
+    first = desk.build(LOOKUP, 'LookupDetails')
+    assert '"amountDue": null' in first['response']['result']['template']
+    assert desk.approve(desk.part(first), desk.part(first, 'response')) == ['request', 'response']
+    again = desk.build(LOOKUP, 'LookupDetails')
+    assert again['problems'] == {} and '"amountDue": null' in again['response']['result']['template']
+    assert rows_of(again, 'response')['customer.name']['source_field'] == 'CLIENT_NAME'
+
+
+def test_what_was_saved_never_stands_in_the_way(desk, monkeypatch):
+    monkeypatch.setattr(field_lessons, 'filled_before', lambda *_: {'mappings': {'amountDue': '=a lot'}, 'conditions': [], 'formats': {}, 'lacking': {}, 'checks': None, 'known': set(), 'moved': set()})
+    built = desk.build(LOOKUP, 'LookupDetails')
+    assert built['problems'] == {} and rows_of(built, 'response')['customer.name']['source_field'] == 'CLIENT_NAME'
+    assert any('could not be used here' in warning for warning in built['response']['result']['warnings'])

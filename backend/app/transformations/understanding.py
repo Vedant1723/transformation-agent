@@ -882,6 +882,8 @@ def _in_list(name):
 
 
 _CALLED = {'first name': {'first', 'given'}, 'last name': {'last', 'family', 'surname'}, 'customer name': {'customer', 'subscriber', 'account', 'holder', 'full'}, 'account': {'account', 'customer'}, 'amount due': {'due', 'outstanding', 'payable'}}
+# The one who pays can be a business.
+_FIRM = re.compile(r'(?i)(?:registered |trading |full )?name of (?:the |a )?(?:business|company|trader|shop|firm|organi[sz]ation|institution|enterprise|establishment|proprietor|occupant|occupier|resident|landlord|household)\b')
 # A name in an answer that is none of the customer.
 _NO_PERSON = {'biller', 'bank', 'product', 'place', 'seller', 'something else', 'country', 'operator', 'note'}
 
@@ -1036,6 +1038,9 @@ def answer(rows, good, bad, senses, ours, preset, known, status_rule, ruled=(), 
                 give(name, '@text:{' + first + '} {' + last + '}', False, '', 'First and last name together')
             elif whole and whole != source and (not filled or not (sense and sense.part == part)):
                 give(name, whole, senses[whole].chance < SURE)
+            elif not filled and preset['id'] == 'LookupDetails' and len(firms := [one for one, said in senses.items() if one in good and said.told and _FIRM.match(said.text or '')]) == 1:
+                # A demand note or a licence belongs to a business, and its name is the one that the person who pays wants to see.
+                give(name, firms[0], True, '', f'{senses[firms[0]].quote()}. Is that who the bill is for?')
             elif filled and strong and sense.part in _NO_PERSON:
                 row.update(source_field='', suggestions=[source], reason=f'{sense.quote()}. That is not the customer', confidence=0, check=True)
             continue
@@ -1181,6 +1186,16 @@ def error_code(good, bad, senses):
             and (names(one).endswith(('errorcode', 'errcode', 'faultcode')) or one in senses and senses[one].part == 'error code' and senses[one].chance >= READ)), '')
 
 
+def _reason_or_done(status_rule, good, bad, senses):
+    """The field that holds a word for success, and otherwise what went wrong. '' when there is none."""
+    if len(status_rule['branches']) != 1 or status_rule['branches'][0].get('operator') not in ('eq', 'in') or status_rule['branches'][0].get('also') or status_rule['branches'][0].get('any'):
+        return ''
+    one = status_rule['branches'][0]['field']
+    said, shown = str(senses[one].text or '') if one in senses else '', bad.get(one)
+    told = re.search(r'(?i)\b(?:otherwise|else|or)\b[^.;]{0,30}\b(?:reason|cause|error|message|description|explanation|why|what went wrong)\b', said)
+    return one if isinstance(good.get(one), str) and re.search('[A-Za-z]{2}', good[one]) and (told or isinstance(shown, str) and len(shown.split()) > 2 and len(good[one].split()) < 3) else ''
+
+
 def _message(name, value, row, filled, source, good, bad, senses, status_rule, preset, rules, give, spoken):
     """Our message: the partner's text about what happened. Many partners send one only when it failed, or in another field then."""
     if filled and set(words(path_of(source)[-1])) & {'id', 'number', 'code', 'reference', 'date', 'time', 'type'} and not (source in senses and senses[source].part in ('result text', 'error text')):
@@ -1197,6 +1212,19 @@ def _message(name, value, row, filled, source, good, bad, senses, status_rule, p
         spoken.add(name)
     if filled and senses.get(source) and senses[source].part == 'error text' and good.get(source) in ('', None):
         reasons, filled = [source, *(one for one in reasons if one != source)][:2], False
+    if not reasons and not filled:
+        # "rm": "OK", and "rm": "Unknown customer" when it failed: whatever it is called, it says how it went.
+        tells = [one for one, shown in good.items() if isinstance(shown, str) and shown.strip().casefold() in matching.SUCCESS_WORDS and isinstance(bad.get(one), str) and re.search(r'[a-zà-ÿ]{3}', bad[one]) and not _in_list(one)
+                 and not (status_rule and any(b.get('field') == one for b in status_rule['branches'])) and not set(words(path_of(one)[-1])) & {'status', 'state', 'result', 'code'}]
+        if len(tells) == 1:
+            give(name, tells[0], False)
+            spoken.add(name)
+            return
+    if not reasons and not filled and status_rule and (one := _reason_or_done(status_rule, good, bad, senses)):
+        # “RECEIVED when it was booked, otherwise the reason”: what decides says why as well.
+        rules[name] = (_with_status(name, value, [], status_rule, preset), FOLLOWS, True)
+        rules[name][0]['branches'].append({'field': one, 'operator': 'exists', 'from': one})
+        return
     if not reasons or filled and (reasons[0] == source or bad.get(source) not in ('', None)):
         return
     reasons = [one for one in reasons if not filled or one != source]

@@ -6,9 +6,9 @@ from app.core import person
 from app.core.auth import get_current_user
 from app.database.session import get_db
 from app.models.user import UserModel
-from app.schemas.workbench import ApproveRequest, BuildRequest, ChangeRequest, DraftRequest, LiveRequest, Part, ReplicateRequest, TryRequest
+from app.schemas.workbench import ApproveRequest, BuildRequest, ChangeRequest, DraftRequest, LiveRequest, NameRequest, Part, ReplicateRequest, TryRequest
 from app.services import replicate as copies
-from app.services import same_change, template_tests, template_work
+from app.services import naming, presets, same_change, template_tests, template_work
 
 router = APIRouter(prefix='/api/v1/workbench', tags=['Workbench'], dependencies=[Depends(person.required)])
 
@@ -47,6 +47,12 @@ def approve(request: ApproveRequest, user: UserModel = Depends(get_current_user)
 def live(request: LiveRequest, user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
     """A live Sculpt template by its flow name, both sides ready to work on, with what is worth a look in it."""
     return {'success': True, 'data': template_work.open_live(request.opco, request.flow, request.tenant, db)}
+
+
+@router.post('/name')
+def name(request: NameRequest, user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
+    """A flow name for a new template: like the live ones of its kind, or from what the document says the API does. A person can always write another one."""
+    return {'success': True, 'data': naming.propose(request.partner, request.opco, request.api, request.title, request.about, request.url, request.taken, db, presets.all_presets(user, db))}
 
 
 @router.post('/draft')

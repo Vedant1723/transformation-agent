@@ -71,7 +71,8 @@ class TestInput(BaseModel):
     source: str = Field(default='', max_length=MAX_TEXT)
     headers: dict[str, Any] = Field(default_factory=dict)
     properties: dict[str, Any] = Field(default_factory=dict)
-    expect: dict[str, Any] = Field(default_factory=dict, description='As it was suggested. Empty for an input of your own.')
+    expect: dict[str, Any] = Field(default_factory=dict, description='As it was suggested. Empty for an input of your own. {"kind": "failure", "field": "status", "good": "SUCCESS"}: a reply of the partner that says no, so status has to be another one.')
+    required: bool = Field(default=False, description='The template is not ready to be saved while this one goes wrong.')
 
     @field_validator('source')
     @classmethod
@@ -83,6 +84,18 @@ class TryRequest(BaseModel):
     part: Part
     inputs: list[TestInput] = Field(default_factory=list, max_length=40, description='None: inputs worth trying are suggested.')
     opco: str = Field(default='', max_length=2, description='Whose values a sample gets that has to be made up.')
+
+
+class NameRequest(BaseModel):
+    """What is known of a new template, for a flow name that says what it is."""
+    partner: str = Field(default='', max_length=120)
+    opco: str = Field(max_length=2)
+    api: str = Field(default='', max_length=80, description='The standard API that it is, such as ProcessTxn.')
+    title: str = Field(default='', max_length=300, description='What the document calls the API: WALLET TO BANK TRANSFER.')
+    about: str = Field(default='', max_length=2000, description='What the document says it does.')
+    url: str = Field(default='', max_length=8000)
+    taken: list[Annotated[str, Field(max_length=200)]] = Field(default_factory=list, max_length=300, description='Names that other new templates have here.')
+    _opco = field_validator('opco')(lambda value: _country(value))
 
 
 class ApproveRequest(BaseModel):

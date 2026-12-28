@@ -147,7 +147,7 @@ def suggested(part, opco=''):
         part, _ = template_work.run(part, opco)
         part = part if part.source.strip() else part.model_copy(update={'source': '<root/>' if part.source_format == 'XML' else '{}', 'made': True})
     given = template_work._given(part)
-    found = [{'name': 'A made-up sample' if part.made else 'The sample', **_with(part, {}), 'expect': {'kind': 'works', 'sample': not part.made}}]
+    found = [{'name': 'A made-up sample' if part.made else 'The sample', **_with(part, {}), 'expect': {'kind': 'works', 'sample': not part.made}, 'required': True}]
     try:
         editor = template_work._editor(part, given)
         rows, checks, template = describe(editor.now, editor.own_name), editor.checks(), editor.template
@@ -362,7 +362,7 @@ def _first(error):
     unread = re.match(r'(The (?:saved sample|input|output)) is not valid (JSON|XML)', lines[0]) if lines else None
     if unread:
         place = re.search(r'line (\d+)', lines[0])
-        return f"{unread[1].replace('saved sample', 'input')} is not valid {unread[2]}" + (f', see line {place[1]}' if place else '')
+        return f"{unread[1].replace('saved sample', 'input')} is not valid {unread[2]}" + (f", see line {place[1]}{' of what it writes' if 'output' in unread[1] else ''}" if place else '')
     line = re.sub(r'^The saved sample', 'The input', lines[0]) if lines else 'The template could not be run.'
     if about and 'null or missing' in line:
         return f'{_field(about)} is missing in the input'
@@ -479,6 +479,11 @@ def _judged(part, expect, status, error, output, stopped, note, made):
         return True, f'Stopped: {stopped}', []  # A check for the amount does what it is for.
     if status == 'failed':
         return False if kind else bool(stopped), f'Stopped by a check: {stopped}' if stopped else _first(error), []
+    if kind == 'failure':
+        name, good = str(expect.get('field') or ''), expect.get('good')
+        if name in made and good not in (None, '') and _alike(made[name] or '', good):
+            return False, f'The partner refuses, and {spoken(name)} is still {_text(good)}', []
+        return True, f'{spoken(name)} is {made[name] or "empty"}' if name in made else 'Works', []
     if kind == 'missing':
         empty = [name for name in expect.get('outputs') or [] if not next((value for target, value in made.items() if spoken(target) == name), '')]
         return True, f'Works, and {" and ".join(empty)} {"is" if len(empty) == 1 else "are"} empty' if empty else 'Works', []

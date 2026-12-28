@@ -7,7 +7,14 @@ GOOD = set('success successful successfully succeeded ok approved accepted compl
 BAD = re.compile(r'\b(?:not|un\w+|in(?:valid|sufficient|correct|active)|fail\w*|error\w*|den(?:y|ied)|declin\w+|reject\w+|no|never|cannot|partial\w*|pending|processing|duplicate|already|expired|missing|unknown|blocked|wrong|but|cancel\w+|revers\w+)\b')
 VALUE = r'-?\d{1,5}|[A-Z]{1,5}[-_]?\d{1,5}|true|false|[A-Z][A-Z_]{1,30}|[YN]'
 # 0 = success; 00: Successful; 1 (paid); 200 means success; 0 on success.
-PAIR = re.compile(rf'(?<![\w.-])["“\'‘]?(?P<value>{VALUE})["”\'’]?\s*(?:=>|→|=|:|–|—|-|\(|\b(?:means?|is|for|on|if|when|stands? for|indicates?|signifie|significa)\b)\s*(?:the |a |an )?["“]?(?P<said>[A-Za-zÀ-ÿ][^,;|/\n()=]{{0,60}})')
+PAIR = re.compile(rf'(?<![\w.-])["“\'‘]?(?P<value>{VALUE})["”\'’]?\s*(?:=>|→|=|:|–|—|-|\(|\b(?:means?|is|are|for|on|if|when|stands? for|indicates?|signifie|significa)\b)\s*(?:the |a |an )?["“]?(?P<said>[A-Za-zÀ-ÿ][^,;|/\n()=]{{0,60}})')
+# 1 success, 0 failure; S for success; 200 or 201 success. Without a sign between them, only a word for how it went is a meaning.
+WENT = r'(?:succes\w*|approved|accepted|posted|paid|completed|ok|good|fail\w*|error\w*|reject\w*|declin\w*|denied|pending|processing|invalid|duplicate|timeout|échec|erreur|réussi\w*|sucesso|falha|erro)'
+SHORT = re.compile(rf'(?:^|(?<=[,;/(|]\s)|(?<=[,;/(|])|(?<=\b(?:or|ou)\s)|(?<=\band\s)|(?<=\.\s))["“\'‘]?(?P<value>\d{{1,5}}|[A-Z]{{1,5}}[-_]?\d{{1,5}}|[A-Z](?=["”\'’]?\s*(?:=|:|→|–|-|(?:is|means|for|on|if|when)\b)))["”\'’]?(?:\s*(?:=>|→|=|:|–|-)\s*|\s+(?:(?:is|are|means?|for|on|if|when)\s+)?)(?:an? |the )?(?P<said>(?i:{WENT})(?=\s*(?:$|[,;.)/|]|\b(?:in|on|at|by|when|if|with|or|and|as)\b))[^,;|/\n()=]{{0,60}})')
+# 00, 08: success; 200 or 201 = done. What is said about the last one goes for all of them.
+MORE = re.compile(rf'(?<![\w.-])(?P<values>(?:["“\'‘]?(?:{VALUE}|[A-Z])["”\'’]?\s*(?:,|/|&|\bor\b|\band\b|\bou\b|\bet\b|\be\b)\s*)+)["“\'‘]?$')
+# 08 = already posted (treat as success).
+STILL_GOOD = re.compile(r'(?i)\b(?:treat(?:ed)?|count(?:s|ed)?|consider(?:ed)?|regard(?:ed)?|handled?) (?:it |this |them )?(?:also )?as (?:an? )?(?:success\w*|paid|posted|ok|good|completed?)\b|\balso (?:an? )?success')
 # Success = 0, Failed = 1.
 TURNED = re.compile(rf'(?P<said>[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ ]{{1,30}}?)\s*(?:=|:|\()\s*["“\'‘]?(?P<value>-?\d{{1,5}}|[A-Z]{{1,3}}\d{{1,5}})\b')
 # 00 | Success; 00 - Success; and only with a code that looks like one 00 Success: "4 Successful payments" is a heading.
@@ -17,6 +24,8 @@ HTTP = {'200', '201', '202', '204', '302', '400', '401', '402', '403', '404', '4
 
 def says_good(text):
     said = english(str(text or '')).lower()
+    if STILL_GOOD.search(said) and not re.search(r'\b(?:not|never)\b', said):
+        return True
     # “Success, but the member is in arrears”: it worked, and there is something to add.
     first, but, more = re.match(r'(.*?)[\s,;.]*(\b(?:but|although|with (?:a )?(?:warnings?|remarks?|notes?))\b)?((?(2).*))$', said, re.S).groups()
     said = first if but and re.match(r'success|ok\b|approved|accepted|posted|processed', first.strip()) and not re.search(r'\b(?:not|pending|fail\w*|never|reject\w*|declin\w*)\b', more) else said
@@ -28,7 +37,16 @@ def meanings(text):
     text = str(text or '')
     # A word says something itself: SUCCESSFUL - money was taken.
     told = lambda value, said: f'{value.replace("_", " ")} {said}' if re.fullmatch(r'[A-Z_]{4,}', value) else said
-    found = {m['value']: told(m['value'], m['said'].strip(' .”"')) for m in PAIR.finditer(text)}
+    found = {}
+    for m in sorted([*PAIR.finditer(text), *SHORT.finditer(text)], key=lambda m: m.start('value')):
+        said, after = m['said'].strip(' .”"'), re.match(r'\s*(?:\(([^()]{3,60})\)|,\s*(counts? as [^,;.]{2,30}|treat(?:ed)? (?:it )?as [^,;.]{2,30}))', text[m.end():])
+        said = f'{said}, {after[1] or after[2]}' if after and STILL_GOOD.search(after[0]) else said
+        kind = lambda one: 'number' if one.isdigit() else 'word' if one.isalpha() else 'code'
+        before = MORE.search(text[:m.start('value')])
+        same = [one for one in re.findall(rf'{VALUE}|[A-Z]', before['values']) if kind(one) == kind(m['value'])] if before else []
+        for one in [*same, m['value']]:
+            if one == m['value'] or one not in found:
+                found.setdefault(one, told(one, said))
     turned = {m['value']: m['said'].strip() for m in TURNED.finditer(text)}
     return turned if len(turned) > len(found) or turned and not any(map(says_good, found.values())) and any(map(says_good, turned.values())) else found
 

@@ -154,6 +154,8 @@ ONE_WORD = re.compile(r'(?i)\W*(?:api )?(?:end-?\s?point|path|resource|uri|api|a
 BEHIND_ANYTHING = re.compile(rf'(?i)^\W*(?:HTTPS?\s+)?({VERB})\b[\s:|–-]+([^\s/:]{{1,40}}(?: [^\s/:]{{1,20}})?)(/[\w{{][^\s"\'<>|]*)\W*$')
 PLACE_ONLY = re.compile(rf'(?i)\W*?((?:\$?\{{\{{?[\w .-]{{1,40}}\}}?\}}|<[\w .-]{{1,40}}>|\[[\w .-]{{1,40}}\])(?::\d+)?/[\w{{][^\s"\'<>|]*)\s*(?:[(\[]?({VERB})[)\]]?)?\W*')
 METHOD_ONLY = re.compile(rf'(?i)\b(?:method|verb|request type)\b\W{{0,6}}(?:type\W{{0,4}}|used\W{{0,4}}|is\W{{0,3}}|https?\W{{0,3}})?({VERB})\b')
+# "POST:" or "Staging POST:", with the address in the next line.
+VERB_ALONE = re.compile(rf'(?:(?P<where>[A-Za-z]{{2,14}})\s+)?(?P<verb>{VERB})\s*(?::|-|–|=>)?')
 NOT_AN_API = re.compile(r'(?i)w3\.org|xmlsoap\.org|schemas\.|/xmlschema|example\.com/docs|github\.com|wikipedia|\.(?:png|jpe?g|gif|pdf|docx?|xsd|css|js)$')
 
 
@@ -387,7 +389,9 @@ def stacked(rows):
     if 'name' not in header or len(rows) < 2 or {'type', 'required'} <= header.keys():
         return rows, rows
     at, found, whole, shown = header['name'], [], [], rows[:1]
-    kind_only = lambda cell: bool(cell.strip()) and all(len(part.strip()) > 2 and (TYPE_WORD.fullmatch(part.strip()) or NEED_WORD.fullmatch(part.strip())) for part in cell.strip().split('\n'))
+    kinds_in = lambda parts: all(len(part.strip()) > 2 and (TYPE_WORD.fullmatch(part.strip()) or NEED_WORD.fullmatch(part.strip())) for part in parts)
+    # "string mandatory" below a name is no field either, and "date mandatory" can be one.
+    kind_only = lambda cell: bool(cell.strip()) and (kinds_in(cell.strip().split('\n')) or bool(re.match(r'(?i)(?:string|varchar|int(?:eger)?|decimal|alphanumeric|numeric|bool(?:ean)?)\s', cell.strip())) and kinds_in(cell.split()))
     # A field can be called "date" or "number", but hardly "string" or "mandatory".
     if not any(re.fullmatch(r'(?i)string|str|varchar\d?|int(?:eger)?|decimal|alphanumeric|numeric|bool(?:ean)?|mandatory|optional|required|conditional', part.strip(' ,;:()[]')) for row in rows[1:] if at < len(row) for part in re.split(r'\s+', row[at] or '')):
         return rows, rows
@@ -402,6 +406,8 @@ def stacked(rows):
         parts = [part.strip(' ,;:()[]') for part in re.split(r'\n', row[at] if at < len(row) and row[at] else '') if part.strip(' ,;:()[]')]
         if len(parts) == 1:
             parts = parts[0].split()  # "email string mandatory" in one line.
+        else:
+            parts = [one for part in parts for one in (part.split() if part is not parts[0] and kinds_in(part.split()) else [part])]  # "string mandatory" in the second line.
         kinds = []
         while len(parts) > 1 and len(kinds) < 4 and (TYPE_WORD.fullmatch(parts[-1]) or NEED_WORD.fullmatch(parts[-1]) or re.search(r'\d', parts[-1]) and SIZE_WORD.fullmatch(parts[-1])):
             kinds.append(parts.pop())
@@ -653,6 +659,7 @@ class Sections:
         self.scanned = {b.page for b in blocks if b.scanned}
         self.current, self.document, self.titled, self.names = None, '', True, {}
         self.run, self.pending, self.expect, self.wire, self.form = [], '', None, None, {}
+        self.ahead = ('', '')  # The method and the place, UAT or production, that a line gives for the address in the next one.
         self.forget()
 
     def forget(self):
@@ -958,14 +965,23 @@ class Sections:
             self.side(('request', False, True))
             self.in_address = True
             return
+        alone = VERB_ALONE.fullmatch(bare)
+        if alone and not self.expect and (not alone['where'] or document_links.environment(alone['where'])):
+            # "Staging POST:", and the address in the next line.
+            self.pending = ''
+            self.expect, self.ahead = 'url', (alone['verb'], document_links.environment(alone['where'] or '') or '')
+            return
         if self.expect:
             wanted, self.expect = self.expect, None
+            (verb, where), self.ahead = self.ahead, ('', '')
             if wanted == 'method' and re.fullmatch(rf'(?i){VERB}\W*', bare):
                 self.address(re.match(r'\w+', bare)[0], '', page, 2)
                 return
-            if wanted == 'url' and re.match(_BASE + r'|[\w.-]+(?::\d+)?/', bare) and ' ' not in bare:
-                self.address('', bare, page, 2)
+            if wanted == 'url' and re.match(_BASE + r'|[\w.-]+(?::\d+)?/', bare) and ' ' not in re.sub(r'\{[^{}]{1,40}\}', '', bare):
+                self.address(verb, re.sub(rf':(?:{VERB})\W*$', '', bare) if verb else bare, page, 3 if verb else 2, where)
                 return
+            if verb and self.current is not None and not self.current['method']:
+                self.current['method'] = verb
         split = re.match(r'\s*(?:[•*–-]\s*)?([^:=|\n]{1,60}?)\s*(?::-?|=>?|\s[-–—]|\|)\s+(.*)$|\s*([^:\n]{1,60}?)\s*(?::-?|=>)?\s*-?$', text)
         head, value = ((split[1], split[2]) if split[1] is not None else (split[3], '')) if split else ('', '')
         kind = label_kind(head) if head else None
@@ -1148,7 +1164,10 @@ class Sections:
             ends = False
             if item is not None:
                 begun, ranked = bool(item['url'] or item['request'] or item['response']), bool(number and item['number'] or level is not None and item['level'] is not None)
-                ends = self.above(level, number, item) or not self.deeper(level, number, item) and bool(codes and begun or part and not generic and (ranked or not begun))
+                said = role_of(name)
+                # “Response Body” in larger letters than the name of the API still belongs to it.
+                its_own = said and said[2] and not number and begun and item[said[0]] is None and not (said[0] == 'request' and item['response'])
+                ends = self.above(level, number, item) and not its_own or not self.deeper(level, number, item) and bool(codes and begun or part and not generic and (ranked or not begun))
             if ends:
                 self.start(name, page, level, number, part=True)
             else:

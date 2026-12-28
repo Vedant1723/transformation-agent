@@ -497,11 +497,18 @@ def _for_testing(url, known):
     return None
 
 
+_TWICE = re.compile(r'(?i)https?://(?=\{\{?[^{}/]*(?:ur[li]|base|endpoint)[^{}/]*\}\}?/)')
+
+
 def complete(operations, lines, links=()):
     """Gives every API its whole address. Returns the domains that the document has, for the choice between them.
 
     links: the lines of links_of. An API gets 'path', the address as it stands in the document, and 'addressNote', what was done to make it whole."""
     lines = sentences(lines)
+    # https://{base url}/pay: the base URL has its own https://.
+    lines = [_TWICE.sub('', line) if '{' in line else line for line in lines]
+    for item in operations:
+        item['url'] = _TWICE.sub('', item.get('url') or '')
     listed = matched(operations, directory([*lines, '', *links])) if operations else {}
     # An address that stands above a list is the one of all APIs, but not when the list has one for each.
     single = {_with_scheme(_clean(link)) for group in listed.values() for _, link, *_ in group}
@@ -524,7 +531,7 @@ def complete(operations, lines, links=()):
         known, given = [{'label': '', 'url': hosts.pop()}] if len(hosts) == 1 else [], False
     # One address in the whole document, and it stands at one of several APIs: the others are there too.
     lone = _clean(whole[0]) if whole and len(set(map(_clean, whole))) == 1 and len(whole) < len(operations) and not given else ''
-    written_out = [(environment(line[:found.start()][-60:], found[0]), _clean(found[0])) for line in lines if len(line) <= 600 for found in _LINK.finditer(line) if not (_NONE.search(found[0]) or _HERE.search(found[0]) or OTHERS.search(line[:found.start()][-80:]))] if operations else []
+    written_out = [(environment(line[:found.start()][-60:], found[0]), _clean(found[0])) for line in lines if len(line) <= 600 for found in _LINK.finditer(line) if not (re.match(r'(?i)https?://[^/]*[{<\[]', found[0]) or _NONE.search(found[0]) or _HERE.search(found[0]) or OTHERS.search(line[:found.start()][-80:]))] if operations else []
     for number, item in enumerate(operations):
         kind, domain, others = item.pop('environment', ''), item.pop('domain', ''), item.pop('others', [])
         written = re.sub(r'\s+(?=/)', '', (item.get('url') or '').strip().strip('"\'')).rstrip(':')

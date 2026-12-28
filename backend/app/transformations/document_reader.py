@@ -42,8 +42,15 @@ class Block:
     links: list = field(default_factory=list)  # [(words, address)] of links that the text does not show
 
 
-def with_headers(blocks, headers):
+class Printed(list):
+    """The blocks of a document, and what stands at the top or the bottom of its pages: who it is from, most of the time."""
+    running = ()
+
+
+def with_headers(blocks, headers, running=()):
     """Blocks with what the header or footer of every page says about the address, right below the title."""
+    blocks = Printed(blocks)
+    blocks.running = [line for line, _ in Counter(running).most_common(6)]
     if headers:
         at = 1 if blocks and blocks[0].kind == 'heading' else 0
         blocks[at:at] = [Block('text', text, page=blocks[0].page if blocks else None, gap=True) for text in dict.fromkeys(headers)]
@@ -249,15 +256,16 @@ def read_docx(data):
             elif node.tag in (WORD + 'ins', WORD + 'smartTag', WORD + 'customXml'):
                 walk(node)
     walk(body)
-    said = []
+    said, running = [], []
     for name in package.namelist():
         if re.fullmatch(r'word/(?:header|footer)\d*\.xml', name):
             try:
                 lines = [words(node).strip() for node in part(package, name).iter(WORD + 'p')]
             except (ValueError, etree.XMLSyntaxError):
                 continue
+            running += [piece.strip() for line in lines for piece in re.split(r'\t+|\s{3,}', line) if re.search(r'[A-Za-z]{3}', piece)]
             said += [line for line in (block.text for block in document_links.resolved([Block('text', line) for line in lines], uris)) if document_links.says_address(line)]
-    return with_headers(document_links.resolved(blocks, uris), said)
+    return with_headers(document_links.resolved(blocks, uris), said, running)
 
 
 # ---------------------------------------------------------------- Excel
@@ -445,8 +453,11 @@ def gutter(rows, width):
 
     A table without lines has gaps too, but there the cells of a row stand on one line; two columns run on their own. A right column
     that holds samples is no table, however its lines stand."""
+    from app.transformations.document_sections import columns
     if len(rows) < 5:
         return None
+    # ATTRIBUTE and DESCRIPTION on one line are the header of a table without lines, whose descriptions take more lines than its names.
+    headers = [pieces for pieces in rows if 2 <= len(pieces) <= 9 and len(found := columns([text for text, *_ in pieces])) >= 2 and 'name' in found]
     best = None
     for x in range(int(width * .3), int(width * .7), 5):
         left = right = both = crossed = samples = 0
@@ -459,7 +470,8 @@ def gutter(rows, width):
             right += bool(on_right)
             both += on_left and bool(on_right)
             samples += bool(on_right) and on_right[0][0] in '{}[]<"'
-        apart = len(rows) >= 12 and right >= 6 and left >= 4 and both < .7 * min(left, right) or left >= 2 and right >= 4 and samples >= .6 * right
+        headed = any(pieces[0][2] <= x + 4 and pieces[-1][1] >= x - 4 for pieces in headers)
+        apart = len(rows) >= 12 and right >= 6 and left >= 4 and both < .7 * min(left, right) and not headed or left >= 2 and right >= 4 and samples >= .6 * right
         if apart and crossed <= .12 * len(rows) and (best is None or crossed < best[0]):
             best = (crossed, x)
     if not best:
@@ -703,14 +715,17 @@ def read_pdf(data):
             for char in rest.chars:
                 if char['text'].strip():
                     rows.setdefault(round(char['bottom'] / 4), []).append(char)
-            spans = []
+            spans, kept_in = [], []
             for row in rows.values():
                 row.sort(key=lambda c: c['x0'])
                 spans.append([one for one in pieces_of(row, row[0]['size']) if one[0]])
+                kept_in.append(row)
             middle = gutter(spans, width) if not tables else None
             if middle:
                 # Two columns: what stands on the right belongs to the heading on the left at the same height.
-                left, right = (lines_of(rest.filter(lambda o, side=side: o['object_type'] != 'char' or (o['x0'] + o['x1'] < 2 * middle) == side)) for side in (True, False))
+                # A line that runs over both of them, such as a long address, stays in one piece on the left.
+                over = {id(char) for row, pieces in zip(kept_in, spans) for _, a, b in pieces if a < middle - 4 and b > middle + 4 for char in row if a - 1 <= char['x0'] <= b + 1}
+                left, right = (lines_of(rest.filter(lambda o, side=side: o['object_type'] != 'char' or (id(o) in over or o['x0'] + o['x1'] < 2 * middle) == side)) for side in (True, False))
                 size = sorted(l[2] for l in left)[len(left) // 2]
                 samples = sum(bool(l[4] or re.match(r'\s*[{}<\[\]"]', l[1])) for l in right) >= .4 * len(right)
                 tops = [l[0] for l in left if l[2] > size * 1.08 or l[3] and len(l[1]) < 90] if samples else []
@@ -776,7 +791,7 @@ def read_pdf(data):
         return not mono and len(text) < 90 and not re.search(r'[{}<>"]|://|[.;,]\s*$', text) and (size > body * 1.08 or (bold and not re.search(r'[:;,]', text)))
     # The larger the print, the higher the heading.
     ranks = sorted({value[1] for _, _, items in pages for _, kind, value in items if kind == 'line' and is_heading(value) and value[1] > body * 1.08}, reverse=True)
-    blocks, above, below, said = [], None, 0, []
+    blocks, above, below, said, top_and_bottom = [], None, 0, [], []
     for number, height, items in pages:
         for top, kind, value in items:
             if kind != 'line':
@@ -809,6 +824,8 @@ def read_pdf(data):
             if edge(top, height) and (printed or running(text, top, mono) and repeated[running(text, top, mono)] > 1) or printed and top > height * .85 and not mono and abs(int(printed[1]) - number) <= 1:
                 if document_links.says_address(text):
                     said.append(text)
+                elif not printed:
+                    top_and_bottom.append(re.sub(r'\s*\b(?:page\s*)?\d+(?:\s*(?:of|/)\s*\d+)?$', '', text).strip())
                 continue
             heading = is_heading(value)
             if heading and above and above[:3] == (number, size, bold) and 0 < top - above[3] < size * 1.7 and (above[4] > .75 or size > body * 1.3 and re.match(r'[a-zà-ÿ]', text)) and not re.match(r'\s*\d+(?:\.\d+)*[.)]?\s', text):
@@ -831,7 +848,7 @@ def read_pdf(data):
         first = next((block for block in blocks if block.page == number), None)
         if kept and first is not None:
             first.links = kept
-    blocks = with_headers(blocks, said)
+    blocks = with_headers(blocks, said, top_and_bottom)
     if cut:
         blocks.append(Block('note', cut))
     if unread:

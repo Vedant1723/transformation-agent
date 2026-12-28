@@ -154,6 +154,7 @@ and what it writes for the sample. All paths are under `/transformation-agent/ap
 | `POST /build` | Templates for both sides from samples of the partner (with `url` and `method` when they are known), or from anything pasted: JSON, XML, ISO lines, cURL with its reply, a template, a Sculpt record. Our side comes from a standard API (`preset`, or the one that fits), or from our own samples: `"ours": {"request": …, "response": …}` |
 | `POST /change` | One change, or several: `{"target": "status", "source": "result_code"}`, or in words, `send the date as 22/12/2026` |
 | `POST /test` | Tries a template with inputs. Without `inputs` it suggests those worth trying; with them it says what each gives (`runs`), whether that is as it should be, and what would put it right. A test case of one's own says what it expects: `"expect": {"kind": "own", "checks": [{"field": "status", "operator": "eq", "value": "FAILED"}]}`, or `{"kind": "own", "stops": true, "text": "part of the message"}` |
+| `POST /name` | A flow name for a new template: `{"partner", "opco", "api", "title", "about", "url", "taken"}` gives `name`, `others`, `why`, and `like`, the live one that it follows |
 | `POST /approve` | Remembers how the fields are filled, for the next partner |
 | `POST /draft` | What saving to Sculpt would change, line by line. With `was`, the live templates as they were when they were opened, a side that was not touched stays as it is live, and `warnings` says when somebody else changed the same side since. The answer goes to `/biller-ai/apply`, which saves it |
 | `POST /elsewhere` | The same change in the other countries of this partner, as a draft for each |
@@ -184,6 +185,11 @@ and what it writes for the sample. All paths are under `/transformation-agent/ap
   digits, a text with quotes, `&` and `<`, and the input without each field that is used. `ok` of a run is `true`, `false`, or `null` when only a person can say:
   a field that is missing makes the template fail, and whether that can happen is not known here. `fixes` are changes of the template text, by character.
   Without a phone number, an account, an amount or our reference nothing should be sent, so failing is right there.
+- **Tests that have to pass before saving.** The page asks for four things, and keeps Save to Sculpt off until they are so: the template works with its sample, what it
+  writes is valid JSON or XML, the failed reply of the document is no success (`"expect": {"kind": "failure", "field": "status", "good": "SUCCESS"}`), and the test cases that
+  somebody wrote come out as they should. The sample has `"required": true` among the suggested inputs. The other suggestions only show what to look at. A result belongs to
+  the template, its sample and its test cases as they were: any change asks for a new test, and undoing the change brings the result back. Of a live template only the sides that
+  were changed are tested. The lock is in the page. `/draft` and `/apply` do not check it.
 - **The output is real.** Each side is rendered with the sample in the template (`requestInput`, `responsePayload`). Without one, a sample is made
   from the fields that the template reads, with what they would hold in that country: a phone number, its currency, the date of today. It is only shown:
   a live template does not get it with a change (`made` says so). A sample that a person writes is saved.
@@ -223,7 +229,9 @@ A status depends on the partner's result code, so a failure is never reported as
 the template: it is passed in `addProps`.
 
 **Names of new templates** follow the live ones. When most payments are called `acme-power-ke-ProcessTxn`, then Kilima Power in Uganda becomes
-`kilima-power-ug-ProcessTxn`: send `partner` and `api` to `/draft` instead of `name`.
+`kilima-power-ug-ProcessTxn`: send `partner` and `api` to `/draft` instead of `name`. `POST /name` gives such a name before anything is saved. Without live ones to follow, or for an API
+that is none of ours, the last part comes from what the document says: "WALLET TO BANK TRANSFER" becomes `WalletToBankTransfer`. The other one is always in `others`, and a name that is
+live already, or in `taken`, is not suggested.
 
 ### Asking about a template
 

@@ -130,6 +130,9 @@ def sentences(lines, name):
     for rows in joined:
         for piece in re.split(r'(?<=[.!?])\s+', ' '.join(row.rstrip() for row in rows)):
             piece = piece.strip(' \t-•*–')
+            # “To buy units, send a POST to https://…” says what it is for before it says where.
+            aim = re.match(r'(?i)((?:in order )?to [a-z]{3,} [^,{}<>]{3,90}, .*?)\s*https?://|(pour [a-zà-ÿ]{3,} [^,{}<>]{3,90}, .*?)\s*https?://', piece)
+            piece = (aim[1] or aim[2]) if aim else piece
             # The prompt forbids judging by name, URL or method, so lines that only give those are not read.
             if len(piece) < 8 or len(piece) <= HEADING and bare(piece) in ('', title) or ' | ' in piece or CODE.search(piece) or re.match(r'\s*[{}<\["]', piece) or re.search(r'[{}<>]', piece) \
                     or re.search(r'(?i)https?://|^\s*curl\b|^\s*(?:(?:api|service|operation|http) )?(?:url|uri|endpoint|method|path|name)\s*(?:[:|=-]|/|$|(?:get|post|put|patch|delete)\b(?! \w+ \w+))', piece) \

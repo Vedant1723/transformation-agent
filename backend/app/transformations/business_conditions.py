@@ -226,5 +226,6 @@ def in_words(rule):
     only = rule['branches'][0]
     if len(rule['branches']) == 1 and only['operator'] == 'exists' and only.get('from') == only['field'] and not only.get('also'):
         return f"{_called(only['from'])}, or {gives(rule.get('else'), rule.get('else_from'))} when it is missing"
-    parts = [f"{gives(b.get('then'), b.get('from'))} when {asked_in_words(b)}" for b in rule['branches']]
-    return ', '.join(parts) + f", otherwise {gives(rule.get('else'), rule.get('else_from'))}"
+    first = only['operator'] == 'exists' and only.get('from') == only['field'] and not only.get('also') and len(rule['branches']) > 1
+    parts = [f"{gives(b.get('then'), b.get('from'))} when {asked_in_words(b)}" for b in rule['branches'][first:]]
+    return (f"{_called(only['from'])}. When it is missing: " if first else '') + ', '.join(parts) + f", otherwise {gives(rule.get('else'), rule.get('else_from'))}"

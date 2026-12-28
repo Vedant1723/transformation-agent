@@ -543,6 +543,15 @@ def build(direction, ours, partner, preset, failure, request, user, db, beside=(
         for name, row in rows.items():
             if name not in ruled and name not in more and row.get('source_field') in missing and row['source_field'] not in wrong and not row.get('check') and 'reference' in name.lower():
                 row.update(check=True, confidence=.8, reason=f"{row['reason']}. The example of the document does not have it")
+        # A reply can leave out its text or its code. Then ours goes with the status, instead of being empty.
+        for name, row in rows.items():
+            called, source = tuple(matching.words(label(name))), str(row.get('source_field') or '')
+            own = fields_of(ours, fmt).get(name)
+            if called in (('message',), ('code',)) and decides and source and source[0] not in '=@' and name not in ruled | set(more) | set(formats) | keep and own not in ('', None):
+                said_so = {'field': source, 'operator': 'exists', 'from': source}
+                only = called == ('code',) and source == decides['branches'][0]['field']
+                rule = {'target': name, 'branches': [said_so], 'else': matching.failure_of(own)} if only else understanding._with_status(name, own, [said_so], decides, preset)
+                more[name] = rule, row['reason'], not row.get('check')
         for name in spoken - set(more):
             # What the partner writes comes before a text of ours that goes with the status.
             changes['conditions'] = [c for c in changes['conditions'] if c['target'] != name]
@@ -661,6 +670,19 @@ def guarded(template, success, failure):
     return template[:start.end()] + ''.join(lines) + template[start.end():] if lines and start else template
 
 
+def without_memory(make, request):
+    """One side of a template. When what was remembered from earlier templates does not fit this message, it is made without that: a memory never stands in the way."""
+    try:
+        return make(request)
+    except (HTTPException, ValueError, TypeError, KeyError) as exc:
+        if not request.use_learned:
+            raise
+        exception_event('app.services.onboarding.without_memory', exc, handled=True)
+        made = make(request.model_copy(update={'use_learned': False}))
+        made['result']['warnings'].append('What you saved before for this message could not be used here, so this was made from the document alone.')
+        return made
+
+
 def finished(direction, context, partner, failure, preset, request, user, db, notes):
     """The template, and what came out of its tests."""
     payload = context.source.payload
@@ -737,7 +759,7 @@ def onboard(request: OnboardRequest, user, db):
                 continue
             failure = request.errorResponse if side == 'response' else None
             other = failure is not None and (failure.format != partner.format or isinstance(failure.payload, list))
-            results[side] = build(direction, presets.copy_of(preset, side), partner, preset, None if other else failure, request, user, db) if partner is not None else None
+            results[side] = without_memory(lambda asked: build(direction, presets.copy_of(preset, side), partner, preset, None if other else failure, asked, user, db), request) if partner is not None else None
             if side == 'request' and partner is not None:
                 with_ideas(partner.fields, results[side]['result']['mappings'])
             if there:
