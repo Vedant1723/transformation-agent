@@ -31,7 +31,7 @@ from app.biller_ai.client import NotFound, Refused, call
 from app.core import activity
 from app.core.observability import correlation_id, exception_event, place, quietly
 from app.knowledge.db_models import KnowledgeItemModel as Item
-from app.services import live_templates, template_check, template_review
+from app.services import live_templates, template_check, template_outcomes, template_review
 from app.transformations import address_template
 from app.transformations.address_template import site
 from app.transformations.template_corrections import correct_bare_references
@@ -112,7 +112,7 @@ def read_record(record, run=None, extra=None):
             problems.append(problem)
     address = _read_address(record)
     sides += [address] if address else []
-    if any(side['fields'] for side in sides):
+    if any(side['fields'] or side.get('outcomes') for side in sides):
         return sides, ''
     if problems or nothing:
         return [], (problems or nothing)[0]
@@ -156,6 +156,11 @@ def _read_side(record, side, run, extra):
             found = more or found
     if found:
         found = {**found, **live_templates.details(side.upper(), text, target, found)}
+        if side == 'response':
+            try:
+                found['outcomes'] = template_outcomes.read(text, source, found['target_format'], body)
+            except Exception as exc:
+                exception_event('app.biller_ai.learning.outcomes', exc, handled=True)  # The names are learned all the same.
     return found, problem
 
 

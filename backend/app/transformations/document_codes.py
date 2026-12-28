@@ -87,7 +87,10 @@ def rows_of(lines):
 
 def code_list(lines):
     """The lines of a list of result codes: at least two, with one for success. Empty when these are no such list."""
+    from app.transformations import value_meanings
     found = rows_of(lines)
+    if not (len({value for value, _, _ in found}) > 1 and any(says_good(said) for _, said, _ in found)):
+        return value_meanings.list_of_results(lines)
     return [line for _, _, line in found] if len({value for value, _, _ in found}) > 1 and any(says_good(said) for _, said, _ in found) else []
 
 

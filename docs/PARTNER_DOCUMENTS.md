@@ -210,6 +210,12 @@ Two samples show it, and the description of the field says it: the pattern of a 
 (`e.g. 254712345678`, "without the leading zero"), a country or a currency by its ISO number, its three letters or its dialling code, two decimals, or an amount in cents. An amount in
 cents is marked `check` where the currency has none in practice, such as UGX and RWF. A reference that is longer than the partner accepts is replaced by our shorter one, or cut and marked.
 
+### An API that none of ours fits
+
+`"preset": "Own"` with `plan.about.name` builds both templates for an API such as "Register merchant" or "Reverse payment". Its format is a proposal (`own_format.py`), and the first
+warning says so: our request has a `transactionId` and the fields that the partner needs, our response has `status`, `code` and `message` and then the partner's own fields. The page
+offers it as *Generate its templates*. It never happens by itself, because somebody has to agree to a new format.
+
 ### Did it work?
 
 `backend/app/transformations/reply_outcome.py` sets our status, and `code`, `message`, `transactionStatus` and `accountStatus` follow it. The first of these
@@ -239,6 +245,31 @@ that the document has decides:
 - **A sample that explains its own code,** `<ResponseCode>00</ResponseCode>` beside `<ResponseMessage>Success</ResponseMessage>`, needs no question.
 - **An error code that only the failed answer has,** such as `"error_code": "KIT_UNKNOWN"`, becomes our `code` then. Otherwise `code` goes with our status.
 - **Our own number that comes back** is not the reference of the partner: `operatorReference` is, beside a `reference` that our request sent.
+
+#### What a value means
+
+Partners say it in endless ways: "2 = the draw is being checked", "GREEN: we accepted the payment and will clear it today". Three parts read that:
+
+| Part | What it does |
+|---|---|
+| `value_meanings.py` | Finds the values of a field and what is said about each: in its description, a sentence, a table, an annex, a comment in the sample or a bare list below the answer. Also ranges (`1000 to 1999`), classes (`4xx`) and prefixes (`codes that start with W`) |
+| `outcome_reader.py` | Our own small model. It reads the words beside a value and says done, waits, refused or something else, and how sure it is |
+| `outcome_rules.py` | Chooses the field that decides, also several yes-or-no fields together, and makes the condition of it |
+
+They are read as one list, because that says more than each value alone. The found values are in `values` of the field of the sample. A value that could not be read counts as a failure, is
+named in `reason`, and the status gets `check`. When the answer has its results in a list, the first one counts, because one payment is sent, and a warning says so. When the document
+explains nothing, what [the live templates teach](BILLER_AI.md#what-a-result-means) is used.
+
+The model is `outcome_reader.json.gz`, 83 KB, and is part of the image. Nothing of a partner's document goes into it. It is trained from sentences that were written for it
+(`training/outcome_corpus.py`) and a list of words (`training/outcome_words.txt`), which was drawn from WordNet and read by hand (`training/NOTICE_WORDNET.txt`). To train it again, with
+numpy and scipy installed:
+
+```
+python backend/training/train_outcome_reader.py --check --each 16000   # on sentences that it never saw, writes nothing
+python backend/training/train_outcome_reader.py --each 16000
+```
+
+Of sentences that it never saw it gets about 7 in 10 right, and about 96 in 100 of those that it is sure of. That is why only the sure ones go without a `check`. It is no language model.
 
 Only a status that the document explains in words, or by 00 or SUCCESS, is not marked `check`. Our `code` and `message` depend on the same condition and need no look of their
 own: when somebody changes the condition of the status in a template, they go along (`Editor.follow` in `template_edit.py`).

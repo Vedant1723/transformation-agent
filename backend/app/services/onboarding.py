@@ -9,8 +9,8 @@ from app.core import activity
 from app.core.observability import exception_event, traced
 from app.schemas.onboarding import FieldRule, OnboardRequest, PartnerSide
 from app.schemas.transformations import TransformationChatRequest, TransformationTestRequest
-from app.services import address_work, document_choices, presets, transformations, uploads
-from app.transformations import billing_terms, business_conditions, condition_ideas, document_codes, document_formats, document_plan, iso20022, matching, places, reply_outcome, request_gaps, roles, structure, understanding
+from app.services import address_work, document_choices, own_format, presets, transformations, uploads
+from app.transformations import billing_terms, business_conditions, condition_ideas, document_codes, document_formats, document_plan, iso20022, matching, outcome_rules, places, reply_outcome, request_gaps, roles, structure, understanding, value_meanings
 from app.transformations.address_template import PREFIX
 from app.transformations.document_parser import STATUS_NAMES, canonical, parse_document
 from app.transformations.payload_generator import generate_payload
@@ -129,7 +129,7 @@ def attach_plan(result, plan):
         mine = planned.pop(item['name'], None)
         item['plan'] = {'category': mine['category'], 'evidence': mine['evidence'], 'basis': mine['basis'], 'authentication': mine['authentication'],
                         'encryption': mine['encryption'], 'request_plan': mine['request_plan'], 'response_plan': mine['response_plan'],
-                        'about': {'name': item['name'], 'country': country}} if mine else None
+                        'about': {'name': item['name'], 'country': country, 'partner': result.get('partner') or ''}} if mine else None
         item['skipped'] = None if mine else skipped.pop(item['name'], None)
         item['review'] = [r for r in plan['review'] if r['operation'] == item['name']]
         item['preset'] = mine['preset'] if mine else None
@@ -287,6 +287,34 @@ def _why_stopped(rule):
     return CHECKS.get(rule['type'], '{} is not what the partner takes').format(label(rule['field']), said)[:200]
 
 
+def senses_of_values(partner, good, bad, made, senses, preset, taught):
+    """{field: what its values mean} for the fields of an answer whose values the document explains, and failing that, the live templates. taught: template_outcomes.Taught."""
+    found = {}
+    about_things = preset['id'] in reply_outcome.ABOUT_THINGS
+    for row in partner.fields:
+        name = row.path
+        if not name or name not in good or name in found or re.search(r'\.[1-9]\d*(?:\.|$)', name):
+            continue
+        shown = '' if name in made else good[name]
+        if shown in ('', None) and row.example:
+            shown = row.example
+        values = row.values or (value_meanings.values_in(row.description, shown) if shown not in ('', None) else [])
+        if not values or preset['id'] in reply_outcome.ABOUT_THINGS - {'CreateAccount'} and (senses.get(name) and senses[name].part == 'account state' or reply_outcome.is_state(name)):
+            continue  # The state of a bill or an account is what was asked for, and says nothing about the call.
+        sense = outcome_rules.sensed(name, values, shown, preset['id'] == 'CreateAccount', taught)
+        if sense:
+            found[name] = sense
+    if not found and taught:
+        # The document does not say it. Partners that are live already, with a field of this name and this value, may.
+        for name, value in good.items():
+            if name in made or value in ('', None) or about_things and reply_outcome.is_state(name) or re.search(r'\.[1-9]\d*(?:\.|$)', name):
+                continue
+            values, partners = taught.values(name, value)
+            if values and (sense := outcome_rules.from_live(name, values, partners)):
+                found[name] = sense
+    return found
+
+
 def blank_when_missing(rows, skip=()):
     """A missing optional field must give a blank value, not a failed transformation."""
     return [{'field': row['source_field'], 'type': 'required', 'on_failure': 'fallback', 'fallback_value': ''}
@@ -417,7 +445,7 @@ def build(direction, ours, partner, preset, failure, request, user, db, beside=(
     """One side. What the document plan is sure of stays as it is; what the document leaves open is matched like any other sample, and
     marked to be looked at where that is not certain. beside: headers and additional properties that come with our request.
     decide: only say what decides, as (conditions, {our field: mapping row}, reasons, the fields to look at), and write no template."""
-    from app.services import field_lessons, template_work
+    from app.services import field_lessons, live_templates, template_work
     sent, added, lists = direction == 'REQUEST', [], []
     fmt = 'XML' if isinstance(ours, str) else 'JSON'
     told = [f.model_dump() for f in partner.fields]
@@ -494,16 +522,35 @@ def build(direction, ours, partner, preset, failure, request, user, db, beside=(
         status = (preset.get('status') or {}).get('field')
         documented = next((c for c in side.get('conditions') or [] if c['target'] == status), None)
         made = document_codes.made_up(fields_of(partner.payload, partner.format), told, partner.built)
+        if failure is None and partner.format == 'XML' and iso20022.outcome(alone(partner.payload, partner.format)) and (refused := iso20022.failed(partner.payload)):
+            failure = PartnerSide(format='XML', payload=refused)
+            notes.append('The document shows no refused answer. ISO 20022 says how one looks, so the reason is taken from StsRsnInf then.')
         good, bad = alone(partner.payload, partner.format), alone(failure.payload, failure.format) if failure else {}
         first_of = lambda values: {name: value for name, value in values.items() if not re.search(r'\.[1-9]\d*(\.|$)', name)}
         whole, wrong = first_of(fields_of(partner.payload, partner.format)), first_of(fields_of(failure.payload, failure.format)) if failure else {}
+        if status and preset['id'] not in reply_outcome.ABOUT_THINGS and not any(f.values and f.path in good for f in partner.fields):
+            # {"results": [{"outcome": "OK", …}]}: how it went stands in the only item, because one payment is sent.
+            told_in = next((f.path for f in partner.fields if f.values and f.path in whole and f.path not in good and outcome_rules.sensed(f.path, f.values, whole[f.path])), '')
+            if told_in and (item := re.match(r'(.*\.0\.)', told_in)):
+                good, bad = {**good, **{name: value for name, value in whole.items() if name.startswith(item[1])}}, {**bad, **{name: value for name, value in wrong.items() if name.startswith(item[1])}}
+                notes.append(f'The partner answers with a list of results in {item[1][:-3]}. One payment is sent, so the first result counts.')
         # A field of the table that neither sample shows, such as the reason of a failure.
         missing = {f.name: '' for f in partner.fields if not f.path and f.name and f.description and f.type not in ('array', 'object') and re.fullmatch(r'[\w.]+', f.name) and f.name not in whole and f.name not in wrong} if partner.format == 'JSON' else {}
         lines = told + ([f.model_dump() for f in failure.fields] if failure else []) + [{**f.model_dump(), 'path': f.name} for f in partner.fields if not f.path]
         senses = understanding.read(lines, {**missing, **wrong, **whole}, made, 'response', reads)
         standard = iso20022.outcome(good)
         decided = understanding.outcome({name: sense for name, sense in senses.items() if name not in made or sense.text}, {name: '' if name in made else value for name, value in good.items()}, bad, preset)
-        if decided and documented:
+        # What the values of its fields mean comes first: 1 = sold, 2 = the draw is being checked.
+        meant = senses_of_values(partner, good, bad, made, senses, preset, live_templates.outcomes(db) if db is not None else None) if status else {}
+        sense = outcome_rules.best(list(meant.values()), preset['id'], {name: one.text for name, one in senses.items()}, bad)
+        if sense and preset['id'] == 'TxnStatus' and sense.state:
+            # “status”: “success” beside “paymentState”: “WAITING”: the call worked, and the payment is another field of ours.
+            others = {name: (tuple(name.split('.')), value) for name, value in good.items() if name != sense.name and name not in made}
+            if matching.indicator(others) or documented and documented['branches'][0]['field'] != sense.name:
+                sense = None
+        if sense:
+            decided = outcome_rules.rule(sense, status, preset['status']['success'], reply_outcome.pending_word(preset['status']), preset['status']['failure'], outcome_rules.flags(list(meant.values()), sense)), outcome_rules.why(sense, senses.get(sense.name))
+        if decided and documented and not sense:
             # The plan quotes the line with the codes. It stays, unless the document has more good codes, or another field that says it better.
             mine, plan = decided[0]['branches'][0], documented['branches'][0]
             as_list = lambda one: {str(v) for v in one['value']} if isinstance(one.get('value'), list) else {str(one.get('value'))}
@@ -522,12 +569,12 @@ def build(direction, ours, partner, preset, failure, request, user, db, beside=(
         given = {canonical(label(f.path or f.name)) for f in [*(request.request.fields if request.request else []), *request.parameters] if billing_terms.from_before(f.description)}
         echoed -= {name for name in echoed if canonical(label(name)) in given and senses.get(name) and senses[name].part in ('reference', 'partner reference')}
         listed = understanding.explained(told)
-        if standard and not (reply_outcome.successes(listed.get(standard[0])) or documented and document_codes.says_good(documented['evidence']) or decided and decided[0]['branches'][0]['field'] != standard[0]):
+        if standard and not sense and not (reply_outcome.successes(listed.get(standard[0])) or documented and document_codes.says_good(documented['evidence']) or decided and decided[0]['branches'][0]['field'] != standard[0]):
             # The document does not say what the codes mean, “e.g. ACSP” is no more than an example. The standard of the message does.
             name = standard[0]
             listed[name] = {**standard[1], **(listed.get(name) or {})}
             decided = {'target': status, 'branches': [{'field': name, 'operator': 'in', 'value': list(iso20022.SETTLED), 'then': preset['status']['success']}], 'else': preset['status']['failure']}, iso20022.said(name, str(good.get(name) or ''))[0]
-        known = reply_outcome.Known(listed, echoed, made, bool(asked), states={standard[0]} if standard else set(), waits=tuple((documented or {}).get('waits') or ()), decided=decided and decided[0])
+        known = reply_outcome.Known(listed, echoed, made, bool(asked), states={standard[0]} if standard else set(), waits=tuple((documented or {}).get('waits') or ()), decided=decided and decided[0], sensed=meant)
         outcome = reply_outcome.settle(condition and {k: condition[k] for k in ('target', 'branches', 'else')}, fields_of(ours, fmt), good, bad, preset, known, {name: row['source_field'] for name, row in rows.items()})
         if status in outcome:
             # The samples show what the rule looks at. The field that only a failed answer has is one that the template has to know.
@@ -583,6 +630,8 @@ def build(direction, ours, partner, preset, failure, request, user, db, beside=(
             elif standard and value['branches'][0]['field'] == standard[0] and not documented:
                 unsure.discard(name)
                 reasons[name] = look[0]
+            if sense and name == status:
+                unsure.discard(name) if outcome_rules.is_plain(sense) else unsure.add(name)
             changes['conditions'].append(value)
             ruled.add(name)
         ruled = {c['target'] for c in changes['conditions']}
@@ -601,7 +650,7 @@ def build(direction, ours, partner, preset, failure, request, user, db, beside=(
             notes.append(note)
         # What the document says about each field, over what the names suggested.
         decides = next((c for c in changes['conditions'] if c['target'] == status), None)
-        formats, more, spoken = understanding.answer(rows, {**missing, **whole}, wrong, senses, fields_of(ours, fmt), preset, known, decides, ruled, keep)
+        formats, more, spoken = understanding.answer(rows, {**missing, **whole}, wrong, senses, fields_of(ours, fmt), preset, known, decides, ruled, keep, about.get('partner') or '')
         for name, row in rows.items():
             if name not in ruled and name not in more and row.get('source_field') in missing and row['source_field'] not in wrong and not row.get('check') and 'reference' in name.lower():
                 row.update(check=True, confidence=.8, reason=f"{row['reason']}. The example of the document does not have it")
@@ -799,7 +848,15 @@ def addressed(request, ours, preset, body, user, db):
 
 @traced('app.services.onboarding.onboard', level=10)
 def onboard(request: OnboardRequest, user, db):
-    preset = presets.all_presets(user, db).get(request.preset)
+    if request.preset == own_format.ID:
+        # None of the standard APIs does this. A format is proposed for it, and filled like any other.
+        side = lambda one: one and one.model_dump()
+        outcome = outcome_of({'request': side(request.request), 'response': side(request.response), 'errorResponse': side(request.errorResponse)}, None, request.plan, user, db)
+        preset, mappings = own_format.standard(str((request.plan or {}).get('about', {}).get('name') or ''), request.request, request.response, outcome)
+        plan = request.plan or {}
+        request = request.model_copy(update={'plan': {**plan, 'response_plan': {**(plan.get('response_plan') or {}), 'mappings': mappings}}})
+    else:
+        preset = presets.all_presets(user, db).get(request.preset)
     if preset is None:
         raise HTTPException(404, 'This standard API no longer exists. Choose another one.')
     if request.request is None and request.response is None:
@@ -838,5 +895,8 @@ def onboard(request: OnboardRequest, user, db):
             problems[side] = str(exc.detail)
         except (ValueError, TypeError, KeyError, etree.XMLSyntaxError) as exc:
             problems[side] = str(exc) or 'This payload could not be transformed.'
+    if preset['id'] == own_format.ID:
+        for made in results.values():
+            made['result']['warnings'].insert(0, own_format.NOTE)
     return {'success': True, 'data': {'preset': {'id': preset['id'], 'name': preset['name'], 'custom': preset['custom']},
                                       **results, 'problems': problems, 'open': still}}

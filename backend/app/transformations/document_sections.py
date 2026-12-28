@@ -93,6 +93,8 @@ def in_address(text):
 def is_generic(text):
     if in_address(text):
         return True
+    if re.fullmatch(r'(?i)\W*(?:hi|hello|dear|good (?:morning|afternoon|day|evening)|greetings|hey|bonjour|cher|chère|ol[áa]|caro|habari)\b.{0,40}[,:!]\W*|\W*(?:best|kind|warm|many thanks|thanks|regards|cheers|sincerely|cordialement|cumprimentos)\b.{0,20}', text.strip()):
+        return True  # The beginning and the end of a letter.
     outside = re.sub(r'\([^()]*\)', ' ', text)
     if outside != text and re.search(ROLES, english(outside).lower()):
         text = outside  # "Success response (200 OK, new payment)"
@@ -566,6 +568,9 @@ def looks_like_a_name(word):
     return bool(re.search(r'[a-z][A-Z]|[a-zA-Z][_.@\[][a-zA-Z@\]]|^[a-z]+\d*$', word))
 
 
+_NUMBERED_FIELD = re.compile(r'\s*\d+[.)]\s*["\'`“]?[A-Za-z_][\w.\[\]]*["\'`”]?\s*(?:\s[–—-]\s|:\s|=\s|\()\s*\S')
+
+
 def field_line(text):
     """(row [name, type, need, length, description, example], is it surely a field) of one line, or None."""
     found = FIELD_LINE.fullmatch(text.strip()) if len(text) < 600 and '{' not in text[:200] and not re.search(r';\s*$|=\s*[\w.]+\(', text) and not re.match(r'\W*\S+\s*[:=–-]?\s*[(\[]?\S*://', text) else None
@@ -855,6 +860,10 @@ class Sections:
         if LABEL in repairs:
             record['dotted'] = True
         side = role
+        first = item['response']
+        if certain and role == 'response' and not failed and first and not first.get('sure') and item['request'] is None and item['method'] != 'GET' and not looks_like_response(first['payload'], first['format']) and names_of(first['payload'], first['format']) != names_of(payload, fmt):
+            # “Returns the member.”, a sample, and then “Response:” with another one: the first was the request.
+            item['request'], item['response'] = first, None
         if role == 'response':
             looks_bad = looks_failed(payload, fmt)
             if item['response'] is not None and not failed and not item['errorResponse'] and item['response']['format'] == fmt:
@@ -1298,7 +1307,9 @@ class Sections:
             number = numbers[at]
             if number or re.match(r'(?i)\s*(?:step|etape|étape|passo)\s*\d+\s*[:.)–-]', block.text):
                 siblings = number and (at + 1 < len(blocks) and numbers[at + 1] and numbers[at + 1] == number[:-1] + (number[-1] + 1,) or at and numbers[at - 1] and numbers[at - 1] == number[:-1] + (number[-1] - 1,))
-                if NUMBERED.fullmatch(block.text) and (not siblings or ahead(at)):
+                # “3. charged - what the customer paid”, “4. requestNo - unique number”: a list of fields.
+                fields_ = siblings and _NUMBERED_FIELD.match(block.text) and any(0 <= j < len(blocks) and numbers[j] and _NUMBERED_FIELD.match(blocks[j].text) for j in (at - 1, at + 1))
+                if NUMBERED.fullmatch(block.text) and not fields_ and (not siblings or ahead(at)):
                     marks.add(at)
             elif shape(at) and (block.strong or block.gap) and ahead(at) and not explains(at):
                 marks.add(at)

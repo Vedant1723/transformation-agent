@@ -533,6 +533,59 @@ def result_code(item, success, failure, preset, document_lines, codes=()):
 _TOLD_OF = (r'(?:is|are|holds?|contains?|must\s+be|should\s+be|will\s+be|can\s+be|may\s+be|means?|says?|tells?|gives?|carries|identifies|represents|shows?|indicates|has|have|comes?|est|sont|contient|indique|é|são|cont[ée]m|indica|=|:|-|–|—)')
 
 
+# {"value": 5000,  // amount to load}: the sample explains itself.
+_REMARK = re.compile(r'(?P<sign>//|/\*|<!--|<--|←|#)\s*(?P<said>.+?)\s*(?:\*/|-->)?\s*$')
+
+
+def from_remarks(item):
+    """Gives the fields the descriptions that stand as comments in the sample."""
+    for text in item.get('text') or []:
+        text = str(text)
+        if text.lstrip()[:1] not in '{[<' or not re.search(r'//|/\*|<!--|<--|←|#', text):
+            continue
+        told, above, last = {}, '', ''
+        for line in text.splitlines():
+            if last and re.match(r'\s*[A-Za-z(]', line) and not re.match(r'\s*(?:(?:true|false|null)\b|[\w-]+\s*:)', line):
+                told[last] += f' {line.strip()}'  # A narrow page broke the comment.
+                continue
+            bare = re.sub(r'"(?:\\.|[^"\\])*"|>[^<>]*</', lambda m: '_' * len(m[0]), line)  # An address in a value has // as well.
+            mark = _REMARK.search(bare)
+            said = _REMARK.search(line[mark.start():])['said'].strip() if mark else ''
+            named = re.match(r'\s*[{\[,]*\s*["\']?([A-Za-z_][\w.@$-]*)["\']?\s*:|\s*<([A-Za-z_][\w.:-]*)', line[:mark.start()] if mark else line)
+            if named and (said or above):
+                last = local_name(named[1] or named[2])
+                told.setdefault(last, said or above)
+            last = last if named and said else ''
+            above = said if said and not named else ''
+        if not told:
+            continue
+        keys = {local_name(a or b) for a, b in re.findall(r'["\']([A-Za-z_][\w.@$-]*)["\']\s*:|<([A-Za-z_][\w.:-]*)', text)} | set(told)
+        for side in ('request', 'response', 'errorResponse'):
+            record = item.get(side)
+            if not record or record.get('payload') is None or isinstance(record['payload'], list):
+                continue
+            named = {}
+            for name, path in fields(record['payload'], record['format']).items():
+                named.setdefault(local_name(str(next((p for p in reversed(path) if not isinstance(p, int)), ''))), []).append(name)
+            if not named or len(set(named) & keys) < .8 * len(named):
+                continue
+            rows = record['fields'] = record.get('fields') or []
+            for leaf, said in told.items():
+                if len(named.get(leaf) or []) != 1:
+                    continue
+                row = next((one for one in rows if one.get('path') == named[leaf][0]), None)
+                if row is None:
+                    row = {'name': named[leaf][0], 'path': named[leaf][0]}
+                    rows.append(row)
+                if not row.get('description'):
+                    row.update(description=said[:300], evidence=said[:300])
+            break
+
+
+# “… and error has the reason”: said of a field that is an ordinary word.
+_SAYS_WHY = re.compile(r'(?i)\b(?:reason|why|what (?:was|went|is) wrong|message|explains?|explanation|raison|motif|motivo|raz[aã]o)\b')
+
+
 def from_sentences(item):
     """Gives the fields of an operation the descriptions that stand in the sentences of the document, where no table has one."""
     lines = [plain(line) for text in item.get('text') or [] for line in str(text).splitlines() if plain(line)]
@@ -557,7 +610,9 @@ def from_sentences(item):
             inside = re.compile(rf'(?:,|;|\.|\band|\bet|\be)\s+{quoted}{re.escape(leaf)}{quoted}\s+(?P<how>{_TOLD_OF})\s+(?P<said>[^.;]+)')
             unusual = bool(re.search(r'[a-z][A-Z]|_|\d', leaf)) or leaf.lower() not in _ENGLISH
             for at, line in enumerate(lines):
-                match = begins.match(line) or (inside.search(line) if unusual else None)
+                match = begins.match(line) or inside.search(line)
+                if match and not unusual and not begins.match(line) and not _SAYS_WHY.search(f"{match['how']} {match['said']}"):
+                    match = None
                 if not match or line.lstrip()[:1] in '{<"[' or ' | ' in line or re.match(r'^\W*[\w-]+\s*[:=]\s*["\d{\[]', line):
                     continue
                 how, said = match['how'].lower(), match['said'].strip()
@@ -568,6 +623,26 @@ def from_sentences(item):
                     rows.append(row)
                 row.update(description=said[:300], evidence=line)
                 break
+
+
+# “In that case there is also a field cause with the reason”: a field that no sample has.
+_ALSO_THERE = re.compile(r'(?i)\b(?:fields?|elements?|attributes?|properties|property|parameters?|tags?|keys?|champs?|balises?|campos?)\s+(?:called |named |nommée? |chamad[oa] )?["\'“”‘’`]?(?P<name>[A-Za-z_][\w-]{1,40})["\'“”‘’`]?\s+(?:with|which|that|where|says|gives|tells|holds|contains|has|carries|explains|avec|qui|contient|com|que|contém)\s+(?P<said>[^.;\n]{3,160})')
+
+
+def not_shown(item):
+    """Adds the fields of the answer that only a sentence mentions. They have no path, because no sample shows where they stand."""
+    record = item.get('response')
+    if not record or not isinstance(record.get('payload'), dict):
+        return
+    there = {canonical(local_name(name.split('.')[-1])) for side in ('request', 'response', 'errorResponse') if item.get(side) and not isinstance(item[side]['payload'], list) for name in fields(item[side]['payload'], item[side]['format'])}
+    rows = record.setdefault('fields', [])
+    there |= {canonical(str(row.get('name') or '').split('.')[-1]) for row in rows}
+    for line in item.get('text') or []:
+        for match in _ALSO_THERE.finditer(str(line)):
+            name = match['name']
+            if canonical(name) not in there and name.lower() not in ('name', 'names', 'value', 'values', 'type', 'that', 'which', 'with', 'is', 'are', 'must', 'below', 'above', 'and', 'of', 'in', 'list'):
+                there.add(canonical(name))
+                rows.append({'name': name, 'description': match['said'].strip()[:300], 'evidence': plain(str(line))[:300]})
 
 
 _ENGLISH = set('amount account number name date time status state message code reference phone currency type value total description reason result response request customer id token channel country note text balance user password signature email address service product price quantity unit month year data body header error success data items list order payment transaction receipt fee tax'.split())
@@ -600,8 +675,11 @@ def build(document, presets, learned=None):
     every_call = functools.cache(lambda pattern: next((quote(s) for s in general if pattern.search(s)), None))
     purposes = {key: preset_purpose(p) for key, p in presets.items()}
     for item in document['operations']:
+        from_remarks(item)
         from_sentences(item)
+        not_shown(item)
     document_shared.explain(document['operations'])
+    document_shared.meanings(document['operations'], [line for line in text.splitlines() if plain(line) and plain(line) not in inside])
     for item in document['operations']:
         own = {**item, 'text': [redact_text(t) for t in dict.fromkeys(item.get('text') or [])]}
         said = learned(item) if learned else None

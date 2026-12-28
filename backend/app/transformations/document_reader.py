@@ -814,6 +814,7 @@ def read_pdf(data):
     # The larger the print, the higher the heading.
     ranks = sorted({value[1] for _, _, items in pages for _, kind, value in items if kind == 'line' and is_heading(value) and value[1] > body * 1.08}, reverse=True)
     blocks, above, below, said, top_and_bottom = [], None, 0, [], []
+    wide_line = (0, 0.0, 0)  # The page, how far to the right and how large the last line was.
     for number, height, items in pages:
         for top, kind, value in items:
             if kind != 'line':
@@ -843,7 +844,8 @@ def read_pdf(data):
                 continue
             text, size, bold, mono, reach = value[:5]
             printed = PAGE_NUMBER.fullmatch(text)
-            if edge(top, height) and (printed or running(text, top, mono) and repeated[running(text, top, mono)] > 1) or printed and top > height * .85 and not mono and abs(int(printed[1]) - number) <= 1:
+            footer = re.fullmatch(r'(?i)[^{}<>:]{0,60}\bpage\s+(\d+)(?:\s*(?:of|/)\s*\d+)?', text)
+            if edge(top, height) and (printed or footer and int(footer[1]) == number or running(text, top, mono) and repeated[running(text, top, mono)] > 1) or printed and top > height * .85 and not mono and abs(int(printed[1]) - number) <= 1:
                 if document_links.says_address(text):
                     said.append(text)
                 elif not printed:
@@ -861,6 +863,14 @@ def read_pdf(data):
                 last.kind, last.text, last.level = 'heading', f'{last.text} {text}', (ranks.index(size) if size in ranks else len(ranks)) + 1
                 above, below = (number, size, bold, top, reach), top
                 continue
+            if (not heading and not mono and last is not None and last.kind == 'text' and last.page == number and wide_line[0] == number and 0 < top - below < size * 1.7 and wide_line[1] >= .8 and wide_line[2] == size
+                    and re.match(r'[a-zà-ÿ(]', text) and not re.search(r'[.!?:;{}\[\]<>|]\s*$', last.text) and len(last.text) > 40 and not re.match(r'https?:|[\w.-]+\s*(?:[:=]|\s-\s)|[\w.]+\(', text)
+                    and not re.search(r'[{}<>]|"\s*:', last.text)
+                    and not re.search(r'\s{3,}|\t', text) and not re.search(r'\s{3,}|\t', last.text) and '://' not in last.text.rsplit(' ', 1)[-1]):
+                last.text += ' ' + text  # A sentence that goes on in the next line.
+                below, wide_line = top, (number, reach, size)
+                continue
+            wide_line = (number, reach, size)
             above, below = (number, size, bold, top, reach) if heading else None, top
             level = (ranks.index(size) if size in ranks else len(ranks)) + 1 if heading else None
             blocks.append(Block('heading' if heading else 'text', text, page=number, level=level))

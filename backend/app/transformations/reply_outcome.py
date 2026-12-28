@@ -7,7 +7,7 @@ UNPAID, says nothing about the call, so there an answer that has a state is a go
 import re
 from dataclasses import dataclass, field
 
-from app.transformations import billing_terms, contracts, matching, roles
+from app.transformations import billing_terms, contracts, matching, outcome_rules, roles
 from app.transformations.document_codes import BAD
 from app.transformations.document_payloads import yes_and_no
 from app.transformations.languages import english
@@ -43,6 +43,7 @@ class Known:
     why: str = ''                               # What the document says about the state that was used, for the person who looks at it.
     states: set = field(default_factory=set)    # The fields that hold how a payment stands, whatever they are called.
     waits: tuple = ()                           # The values of the result code that say it is still going on.
+    sensed: dict = field(default_factory=dict)  # {field: what its values mean}, an outcome_rules.Sense each.
     decided: dict | None = None                 # The rule for our status, where the document leaves no doubt.
 
 
@@ -65,6 +66,10 @@ def _is_word(value):
 def _split(value):
     """The words of a value: ACCEPTED_SETTLEMENT and acceptedSettlement are two."""
     return {w.lower() for w in re.findall(r'[A-Z]+(?![a-z])|[A-Z]?[a-zà-ÿ]+', str(value))}
+
+
+def is_state(name):
+    return bool(_words(name) & STATES)
 
 
 def successes(listed):
@@ -372,6 +377,9 @@ def settle(rule, ours, good, bad, preset, known=None, chosen=None):
                 turned = follow(main, status, name, value)
                 same = lambda then: then if then == value else 'INACTIVE' if str(value).isupper() else 'Inactive'
                 found[name] = ('rule', {**turned, 'branches': [{**b, 'then': same(b['then'])} for b in turned['branches']], 'else': same(turned['else'])}, False)
+        elif words & STATES and words & {'transaction', 'payment'} and (told := next((one for one in sorted(known.sensed.values(), key=lambda one: (one.name == decides, not one.of('waits'))) if one.state), None)):
+            waits = 'PENDING' if str(value).isupper() else 'Pending'
+            found[name] = ('rule', outcome_rules.rule(told, name, value, waits, matching.failure_of(value)), outcome_rules.is_plain(told))
         elif words & STATES and words & {'transaction', 'payment'}:
             own = [one for one in states if not (one == decides and len(states) > 1 and certain)] or states
             best = next((one for one in own if _words(one) & {'transaction', 'payment'}), own[0] if own else '')

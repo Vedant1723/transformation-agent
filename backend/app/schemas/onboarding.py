@@ -61,6 +61,7 @@ class FieldRule(BaseModel):
     max: float | None = None
     enum: list[str] | None = None
     example: str | None = None
+    values: list[dict[str, Any]] | None = Field(default=None, max_length=60, description='What the document says about its values: [{value, means}], [{from, to, means}] for a range or [{starts, means}] for a family of codes.')
 
     @field_validator('description')
     @classmethod

@@ -262,7 +262,7 @@ def _such(test):
         return value[0] if isinstance(value, list) else value
     if operator in ('gt', 'lt'):
         return value + (1 if operator == 'gt' else -1)
-    return value if operator in ('gte', 'lte') else 'something else'
+    return value if operator in ('gte', 'lte', 'starts') else 'something else'
 
 
 def _if(story, changes, given):

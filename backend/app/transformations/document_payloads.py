@@ -99,7 +99,8 @@ def _parse_json(text):
         change('replaced single quotes', re.sub(r"'((?:\\.|[^'\\])*)'", lambda m: json.dumps(m[1], ensure_ascii=False), text))
     # A sample that wraps over two lines leaves a line break inside a string.
     change('joined text that wrapped onto a new line', re.sub(r'"(?:\\.|[^"\\])*"', lambda m: unwrapped(m[0]) if '\n' in m[0] else m[0].replace('\t', ' '), text))
-    change('removed comments', code(r'//[^\n]*|/\*[\s\S]*?\*/|(?m:^\s*#[^\n]*)', '', text))
+    # A narrow page breaks a comment, and the rest of it stands on the next line.
+    change('removed comments', code(r'//[^\n]*(?:\n(?=[ \t]*[A-Za-z(])(?![ \t]*(?:true|false|null)\b|[ \t]*[\w-]+[ \t]*:)[^\n]*)*|/\*[\s\S]*?\*/|(?m:^\s*#[^\n]*)', '', text))
     change(dots.LABEL, dots.json_text(text))
     change('quoted field names', code(r'([{,]\s*)([A-Za-z_$][\w$.-]*)(\s*:)', r'\1"\2"\3', text))
     change('wrote true, false and null in lower case', code(r'(:\s*|[\[,]\s*)(True|False|None|TRUE|FALSE|NULL)\b', lambda m: m[1] + {'t': 'true', 'f': 'false', 'n': 'null'}[m[2][0].lower()], text))
@@ -143,6 +144,9 @@ def parse_xml(chunk):
     """(xml text, repairs) of a sample; ValueError or XMLSyntaxError when it stays unreadable."""
     # "Jean\nBosco" in a narrow table cell is one value.
     chunk = re.sub(r'(>[^<>\n]*\S[^\S\n]*)\n\s*(?=\S[^<>\n]*</)', lambda m: m[1].rstrip() + ' ' if re.search(r'[\w,.;]\s*$', m[1]) else m[1].rstrip(), chunk)
+    # A narrow page breaks a line in the middle of a tag.
+    chunk = re.sub(r'<\s*\n\s*(?=/?[A-Za-z_])', '<', chunk)
+    chunk = re.sub(r'(</?[A-Za-z_][\w:.-]*)\n\s*([\w:.-]+\s*>)', r'\1\2', chunk)
     said, chunk = chunk, dots.xml_text(chunk)
     dotted = said != chunk
     try:
@@ -309,7 +313,11 @@ def find_payloads(text, ends=False):
         if root[1].lower() in MARKUP or plain_name in ('definitions', 'schema', 'soapui-project') or '<' not in chunk[len(root[0]):chunk.rindex('<')]:
             if root[1].lower() in MARKUP:
                 i = root.end()
-            continue
+                continue
+            # <result code="A" ref="B1">Accepted</result>: an answer that is one element, alone on its line. Without attributes it is a field that someone writes about.
+            line = text[text.rfind('\n', 0, root.start()) + 1:text.find('\n', end) if text.find('\n', end) >= 0 else size].strip()
+            if plain_name in ('definitions', 'schema', 'soapui-project') or line != chunk.strip() or not re.search(r'\s(?!xmlns)[A-Za-z_][\w.:-]*\s*=\s*["\']', root[0]):
+                continue
         try:
             payload, repairs = parse_xml(chunk)
             message = document_iso.from_xml(payload)

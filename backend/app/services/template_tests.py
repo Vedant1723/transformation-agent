@@ -119,7 +119,7 @@ def _fitting(branch, sample):
     operator, wanted = branch['operator'], branch.get('value')
     if operator == 'not_exists':
         return MISSING
-    if operator in ('eq', 'gte', 'lte'):
+    if operator in ('eq', 'gte', 'lte', 'starts'):
         return wanted
     if operator == 'in':
         return wanted[0]

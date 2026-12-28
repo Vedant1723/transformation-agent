@@ -26,12 +26,31 @@ _CALLED = {'InstdAgt': 'receivingInstitution', 'CdtrAgt': 'beneficiaryInstitutio
            'Cdtr': 'beneficiaryId', 'Dbtr': 'customerId', 'UltmtCdtr': 'finalBeneficiaryId', 'UltmtDbtr': 'finalPayerId'}
 
 
+PARTIES = set(_CALLED.values()) - {'accountNumber'}
+# The short words that the names of ISO 20022 are made of.
+_WORDS = dict(pair.split(':') for pair in '''Msg:message Cre:creation Dt:date Tm:time Prc:process Nm:name Ccy:currency Sts:status Othr:other Lgl:legal Ctry:country Opr:operation Attchd:attached Doc:document Ackd:acknowledged
+Acct:account Ownr:owner Svcr:servicer Orgnl:original Instr:instruction Ref:reference Tx:transaction Pmt:payment Inf:information Req:request Rsn:reason Addtl:additional Rmt:remittance Ustrd:unstructured Amt:amount Cdtr:creditor Dbtr:debtor
+Agt:agent Fin:financial Instn:institution Org:organisation Orgs:organisations Tp:type Cd:code Prtry:proprietary Adr:address Pstl:postal Twn:town Bldg:building Nb:number Phne:phone Mob:mobile Ctct:contact Dtls:details Issr:issuer Lcl:local Purp:purpose
+Ctgy:category Grp:group Hdr:header Initg:initiating Pty:party Svc:service Lvl:level Sttlm:settlement Intr:inter Bk:bank Chrg:charge Br:bearer Val:value Idr:identifier Clr:clearing Sys:system Mmb:member Vrfctn:verification Ind:indicator Rslt:result'''.split())
+
+
+def plain(path):
+    """attachedDocumentName for AttchdDocNm, and processId for PrcId.Id."""
+    words = lambda part: [_WORDS.get(one, one.lower()) for one in re.findall(r'[A-Z][a-z]*|[a-z]+|\d+', re.sub(r'\{[^}]*\}', '', part))]
+    last = words(path[-1])
+    if len(path) > 1 and (last in (['id'], ['name'], ['type'], ['code'], ['status'], ['reference']) or last == ['creation', 'date', 'time']):
+        before = next((words(part) for part in reversed(path[:-1]) if part not in ('Othr', 'FinInstnId', 'OrgId', 'PrvtId', 'Id', 'Refs')), [])
+        last = before[:-1] + last if before[-1:] == ['id'] else before + last
+    return last[0] + ''.join(word.capitalize() for word in last[1:]) if last else ''
+
+
 def called(path):
     """A name of ours for a number such as InstdAgt.FinInstnId.Othr.Id, '' when the standard says nothing about it."""
     path = [str(part) for part in path]
-    if path[-1] not in ('Id', 'BICFI', 'BIC', 'MmbId') or len(path) < 3 or not is_one(['.'.join(path)]):
+    if len(path) < 3 or not is_one(['.'.join(path)]) or path[-1].startswith('@'):
         return ''
-    return next((_CALLED[part] for part in reversed(path[:-1]) if part in _CALLED), '')
+    party = next((_CALLED[part] for part in reversed(path[:-1]) if part in _CALLED), '') if path[-1] in ('Id', 'BICFI', 'BIC', 'MmbId') else ''
+    return party or plain(path)
 
 
 def parts(name):
@@ -58,6 +77,19 @@ def outcome(values):
         return None
     name = _status_field(values)
     return (name, CODES) if name and str(values[name] or 'ACSC') in CODES else None
+
+
+def failed(payload):
+    """The status report as it comes when the payment was refused: with RJCT, and the reason where the standard has it. '' when this is no such report."""
+    if not isinstance(payload, str):
+        return ''
+    found = re.search(r'<(?P<ns>(?:[\w.-]+:)?)TxSts>[^<]*</(?P=ns)TxSts>', payload)
+    if not found:
+        return ''
+    ns = found['ns']
+    reason = f'<{ns}StsRsnInf><{ns}Rsn><{ns}Cd>AC04</{ns}Cd></{ns}Rsn><{ns}AddtlInf>Closed account number</{ns}AddtlInf></{ns}StsRsnInf>'
+    whole = payload[:found.start()] + f'<{ns}TxSts>RJCT</{ns}TxSts>{reason}' + re.sub(rf'<{ns}StsRsnInf>.*?</{ns}StsRsnInf>|<{ns}StsRsnInf\s*/>', '', payload[found.end():], count=1, flags=re.S)
+    return whole
 
 
 def said(name, value):
@@ -104,7 +136,7 @@ def fill(rows, values, described, holders, said_by_plan=()):
                                         f'{"theirs" if who in _SWITCH else "the one that you got from the partner"}', True)
         elif 'CdtrAcct' in around and leaf == 'Id' and ours('account') and (not row.get('source_field') or row.get('check')):
             give(name, ours('account'), 'CdtrAcct is the account that is credited in ISO 20022')
-        elif called(path) not in ('', 'accountNumber') and row.get('source_field') and row['source_field'] == ours('account'):
+        elif called(path) in PARTIES and row.get('source_field') and row['source_field'] == ours('account'):
             row.update(source_field='', check=True)  # The number of a bank or a person, and not the one of the account.
             row.pop('suggestions', None)
         elif 'DbtrAcct' in around and leaf == 'Id' and ours('phone') and rows[name].get('source_field') != ours('phone'):

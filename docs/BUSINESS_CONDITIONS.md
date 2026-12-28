@@ -21,7 +21,7 @@ POST `/transformation-agent/api/v2/transformations/generate`
 
 Each entry controls one exact target leaf path. Branches run in order: the first match wins; `else` is required. `field` is an exact source leaf path from mapping-fields. For REQUEST, these paths still omit `body.request`; header paths use `headers.key`.
 
-Operators: `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `in`, `not_in`, `exists`, `not_exists`. `in`/`not_in` take a nonempty list in `value`. Existence checks omit `value`. Numeric ordering requires a JSON number; equality with a numeric value compares numerically, string equality compares text. Missing fields fall through except for `not_exists`. XML existence requires one matching element.
+Operators: `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `in`, `not_in`, `exists`, `not_exists`, `starts`. `starts` is true for a text that begins with `value`. `in`/`not_in` take a nonempty list in `value`. Existence checks omit `value`. Numeric ordering requires a JSON number; equality with a numeric value compares numerically, string equality compares text. Missing fields fall through except for `not_exists`. XML existence requires one matching element.
 
 `exists` means there and not empty.
 

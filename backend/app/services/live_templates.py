@@ -4,7 +4,8 @@ Three kinds of rows in knowledge_items, which need no migration:
   LIVE_TEMPLATE  one per template: the names it maps, and a fingerprint that shows whether it changed
   LIVE_PATTERN   one per distinct mapping, found by the shape of its output
   LIVE_MODEL_2   one: the field-matching model trained on all of them. The number is that of its features, so a version with others leaves it alone
-The last two are rebuilt from the first. No sample values, fixed texts, headers or template texts are stored.
+The last two are rebuilt from the first. No sample values, fixed texts, headers or template texts are stored. Of the values that a response template compares the partner's
+result with, only codes and single words are kept, such as 00 or IN_PROGRESS: template_outcomes.py.
 """
 import hashlib
 import json
@@ -25,7 +26,7 @@ from app.core import activity
 from app.core.observability import place, traced
 from app.freemarker.explain import Story
 from app.knowledge.db_models import KnowledgeItemModel as Item
-from app.services import template_check, template_review
+from app.services import template_check, template_outcomes, template_review
 from app.transformations import contracts, conversions, field_model
 from app.transformations.payload_generator import generate_payload, referenced
 from app.transformations.template_corrections import correct_bare_references
@@ -45,6 +46,7 @@ MAX_CHECKED = 250
 TRIES, PAUSE = 4, 3  # Saving what was learned, and the seconds in between.
 _lock = threading.Lock()
 _known = {'mark': None, 'model': None}
+_taught = {'mark': None, 'outcomes': None}
 
 
 # ------------------------------------------------------------------ one side of one template
@@ -209,12 +211,16 @@ def _read_from(source):
 
 
 def _groups(db, left_out=()):
-    """(every distinct mapping, with how often and where it is used; how many templates; the fields of ours that each one uses)."""
-    groups, templates, partners, named = {}, 0, Counter(), []
+    """(every distinct mapping, with how often and where it is used; how many templates; the fields of ours that each one uses; what their results mean)."""
+    groups, templates, partners, named, outcomes = {}, 0, Counter(), [], []
     rows = db.execute(select(Item.key, Item.value, Item.metadata_json).where(Item.knowledge_type == TEMPLATE).order_by(Item.key).execution_options(yield_per=500))
     for key, value, meta in rows:
+        if meta.get('country') in left_out:
+            continue
+        # A response that only turns their code into our status maps no field, and says all the same what the code means.
+        outcomes += [(meta.get('partner') or meta.get('family', ''), side['outcomes']) for side in value.get('sides') or [] if side.get('outcomes')]
         sides = [side for side in value.get('sides') or [] if side['fields']]
-        if not sides or meta.get('country') in left_out:
+        if not sides:
             continue
         templates += 1
         partners[meta.get('partner', '')] += 1
@@ -233,7 +239,7 @@ def _groups(db, left_out=()):
         # Templates are held out by partner. An address that many share, such as a proxy, does not say who the partner is.
         if group['partner'] and partners[group['partner']] <= max(templates / 10, 3):
             group['family'] = group['partner']
-    return groups, templates, named
+    return groups, templates, named, outcomes
 
 
 def _training(groups):
@@ -315,7 +321,7 @@ def _corrected(groups, slips):
 @traced('app.services.live_templates.rebuild', level=20)
 def rebuild(db, left_out=()):
     """Turn everything that was read into patterns and a model. Until this is saved, the previous ones stay in use."""
-    groups, templates, named = _groups(db, left_out)
+    groups, templates, named, outcomes = _groups(db, left_out)
     # Working it out takes a while with thousands of templates. A connection that stands still meanwhile is cut by many proxies and databases, so none is kept.
     db.commit()
     slips = _slips(named)
@@ -331,7 +337,7 @@ def rebuild(db, left_out=()):
             for (*_, shape), group in groups.items()]
     asked = Counter(_local(field)[-1].lower() for (direction, *_), group in groups.items() if direction == 'RESPONSE' for field in _usual(group['rules']).values() for _ in range(group['uses']))
     value = {'weights': {k: round(v, 4) for k, v in model.weights.items() if abs(v) >= .01}, 'features': field_model.FEATURES, 'glossary': _glossary(groups), 'indicators': [name for name, _ in asked.most_common(30)], 'version': field_model.version_of(rows) if rows else '',
-             **slips, 'templates': templates, 'patterns': len(groups), 'fields': len(pairs), 'check': result, 'held_back': held_back, 'bags': [{**p, 'live': True} for p in contracts.learned(seen)]}
+             **slips, 'outcomes': template_outcomes.together(outcomes), 'templates': templates, 'patterns': len(groups), 'fields': len(pairs), 'check': result, 'held_back': held_back, 'bags': [{**p, 'live': True} for p in contracts.learned(seen)]}
     patterns = [{**EVERYONE, 'knowledge_type': PATTERN, 'key': _shape_key(direction, source, target, shape), 'source': 'sculpt',
                  'value': {'fields': dict(fields), 'sources': sorted(group['sources']), 'formats': _usual(group['formats'])},
                  'metadata_json': {'uses': group['uses'], 'countries': sorted(group['countries']), 'flow': group['flow'], 'country': group['country']}}
@@ -382,6 +388,21 @@ def base_model(db):
     return model
 
 
+def outcomes(db):
+    """What the response templates know about the values of results, as template_outcomes.Taught."""
+    mark = db.execute(select(Item.id, Item.updated_at).where(Item.knowledge_type == MODEL).order_by(Item.id.desc()).limit(1)).first()
+    if mark is None:
+        return template_outcomes.Taught()
+    mark = tuple(mark)
+    with _lock:
+        if _taught['mark'] == mark:
+            return _taught['outcomes']
+    found = template_outcomes.Taught(db.scalar(_model_row(db)).value.get('outcomes'))
+    with _lock:
+        _taught.update(mark=mark, outcomes=found)
+    return found
+
+
 def outdated(db):
     """Is there only a model of another version? It was trained with other features, so this one cannot use it. The templates it came from are still known."""
     row = db.scalar(_model_row(db))
@@ -409,7 +430,7 @@ def common(db):
 def summary(db):
     """What was learned, for the status page. None when no template was read yet."""
     row = db.scalar(_model_row(db))
-    return {**{k: row.value[k] for k in ('templates', 'patterns', 'fields', 'check')}, 'held_back': row.value.get('held_back', False), 'updated_at': row.updated_at.isoformat() + 'Z'} if row else None
+    return {**{k: row.value[k] for k in ('templates', 'patterns', 'fields', 'check')}, 'results': sum(map(len, ((row.value.get('outcomes') or {}).get('codes') or {}).values())), 'held_back': row.value.get('held_back', False), 'updated_at': row.updated_at.isoformat() + 'Z'} if row else None
 
 
 def presets(db, kind=None):

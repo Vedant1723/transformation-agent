@@ -254,7 +254,7 @@ class Reader:
             return None
         asked = []
         for part in either if len(either) > 1 else both:
-            found = re.fullmatch(r"(?i)(?P<s>.+?)\s*(?P<op>is not one of|is not|isn't|!=|is one of|is more than|is over|is above|is at least|is less than|is below|is under|is at most|is|are|==|=|>=|<=|>|<)\s*(?P<v>.+)", part.strip())
+            found = re.fullmatch(r"(?i)(?P<s>.+?)\s*(?P<op>is not one of|is not|isn't|!=|is one of|is more than|is over|is above|is at least|is less than|is below|is under|is at most|starts with|begins with|is|are|==|=|>=|<=|>|<)\s*(?P<v>.+)", part.strip())
             source = found and self.source(found['s'], text)
             if not source:
                 return None
@@ -269,6 +269,8 @@ class Reader:
                 asked.append({'field': source, 'operator': size, 'value': float(value) if '.' in value else int(value)})
             elif there:
                 asked.append({'field': source, 'operator': 'not_exists' if bool(there[1]) != negative else 'exists'})
+            elif sign in ('starts with', 'begins with'):
+                asked.append({'field': source, 'operator': 'starts', 'value': _unquote(value)})
             elif len(values) > 1:
                 asked.append({'field': source, 'operator': 'not_in' if negative else 'in', 'value': values})
             else:

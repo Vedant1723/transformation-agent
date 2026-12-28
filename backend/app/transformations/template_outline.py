@@ -207,6 +207,7 @@ def _pattern(text):
 
 SIMPLE = _pattern(r'''^(?P<ref>REF)(?:!(?!=)(?:""|\'\'|\(\s*""\s*\))?)?(?P<calls>(?:\?(?:string|trim|upper_case|lower_case|c|number|replace\(","\s*,\s*""\)))*)\s*(?P<op>==|!=|>=|<=|=|>|<|gte|gt|lte|lt)\s*(?:"(?P<a>[^"]*)"|'(?P<b>[^']*)'|(?P<c>-?\d+(?:\.\d+)?|true|false))$''')
 ONE_OF = _pattern(r'''^\[(?P<values>[^\]]*)\]\?seq_contains\(\s*(?P<ref>REF)(?:!"")?(?:\?(?:string|trim|upper_case|lower_case|c|replace\(","\s*,\s*""\)))*\s*\)$''')
+STARTS = _pattern(r'''^(?P<ref>REF)(?:!"")?(?:\?(?:string|trim|c|replace\(","\s*,\s*""\)))*\?starts_with\(\s*(?:"(?P<a>[^"]*)"|'(?P<b>[^']*)')\s*\)$''')
 THERE = _pattern(r'^\(*(?P<ref>REF)\)*(?:\?\?|(?:\?string)?(?:\?trim)?\)*\?has_content)$')
 # How a comparison of numbers makes sure that there is a number.
 NUMBER = _pattern(r'^\(*(?P<ref>REF)\)*\?(?:string|c)(?:\?replace\(",",\s*""\))?\?matches\("\[\+-\]\?\([^"]*"\)$')
@@ -300,6 +301,9 @@ def condition(code):
     match = ONE_OF.match(code)
     if match:
         return match['ref'], 'in', [a or b for a, b in re.findall(r'"([^"]*)"|\'([^\']*)\'', match['values'])]
+    match = STARTS.match(code)
+    if match:
+        return match['ref'], 'starts', match['a'] if match['a'] is not None else match['b']
     match = THERE.match(code)
     if match:
         return match['ref'], 'exists', None

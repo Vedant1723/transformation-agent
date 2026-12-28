@@ -934,7 +934,7 @@ class Editor:
         at = self.template.index(code, loop[2])
         self.settle(self.put(at, at + len(code), base))
         name = lambda: spoken('.'.join(map(str, path[len(inside):])) or each)
-        words = {'eq': 'is', 'ne': 'is not', 'in': 'is one of', 'not_in': 'is none of', 'gt': 'is more than', 'gte': 'is at least', 'lt': 'is less than', 'lte': 'is at most', 'exists': 'is there', 'not_exists': 'is missing'}
+        words = {'eq': 'is', 'ne': 'is not', 'in': 'is one of', 'not_in': 'is none of', 'gt': 'is more than', 'gte': 'is at least', 'lt': 'is less than', 'lte': 'is at most', 'exists': 'is there', 'not_exists': 'is missing', 'starts': 'starts with'}
         wanted = rule and rule.get('value')
         self.said.append(f'{spoken(target)} has only those of {spoken(each)} where {name()} {words[rule["operator"]]}' + ('' if 'exists' in rule['operator'] else ' ' + (', '.join(map(str, wanted)) if isinstance(wanted, list) else str(wanted))) if rule else f'{spoken(target)} has all of {spoken(each)}')
 

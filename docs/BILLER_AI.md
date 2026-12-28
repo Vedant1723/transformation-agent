@@ -312,8 +312,17 @@ can be read and learned from. All of these do the same:
 No sample or expected output is needed for any of this: `idealRequestOutput` and `responseIdealResponse` are not used. The mapping is in the
 template itself.
 
-**What is learned:** a field that is passed on, also when it is formatted on the way. A value that depends on a condition, is joined from
-several fields, or is fixed teaches nothing.
+**What is learned:** a field that is passed on, also when it is formatted on the way, and what the results of partners mean. A value that is joined from
+several fields or is fixed teaches nothing.
+
+#### What a result means
+
+A response template of a live partner says which of his values are a success, still going on, or a failure. `template_outcomes.py` finds the values that it compares with and runs it with each of
+them, in our own FreeMarker and without a call to Sculpt. So it does not matter how it was written: `<#if>`, `<#switch>`, a list with `seq_contains`, `?then`, a flag that was assigned
+before, or a yes or no. What at least 80 % of the partners agree on is kept, as `TS`, `00` or `IN_PROGRESS` with the name of the field, and never anything longer than such a word.
+
+A document that does not explain its codes is then read with it. `reason` says from how many partners it comes, and with fewer than three the status keeps its `check`. What the document itself
+says always comes first. `learned.results` in `GET /biller-ai/learning` is the number of such codes. A template that decides only by "there is an error code" teaches nothing here.
 
 **Why a template is not used:** the page lists the reasons in two groups. Most have *nothing to learn from*: no request or response template,
 only fixed values, values that depend on conditions, the input passed on as it is, plain text, or disabled in Sculpt. The others *could not be

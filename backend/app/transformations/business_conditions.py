@@ -10,7 +10,7 @@ import math
 import re
 from decimal import Decimal
 
-OPERATORS = {'eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'not_in', 'exists', 'not_exists'}
+OPERATORS = {'eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'not_in', 'exists', 'not_exists', 'starts'}
 TEST = {'field', 'operator', 'value'}
 BRANCH = TEST | {'then', 'from', 'format', 'also', 'any'}
 RULE = {'target', 'branches', 'else', 'else_from', 'else_format'}
@@ -144,6 +144,8 @@ def predicate(test, expression, literal, source_format, source_paths, numeric=No
     if op in ('in', 'not_in'):
         found = '[' + ','.join(literal(text(v)) for v in value) + f']?seq_contains({left})'
         return f'({there} && ({"!(" + found + ")" if op == "not_in" else found}))'
+    if op == 'starts':
+        return f'({there} && {left}?starts_with({literal(text(value))}))'
     if type(value) in (int, float):
         there += f' && {left}?matches("[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?")'
         compare = {'eq': '==', 'ne': '!=', 'gt': 'gt', 'gte': 'gte', 'lt': 'lt', 'lte': 'lte'}[op]
@@ -188,6 +190,8 @@ def holds(test, value):
         return False
     if operator in ('in', 'not_in'):
         return (_text(value) in map(_text, wanted)) == (operator == 'in')
+    if operator == 'starts':
+        return _text(value).startswith(_text(wanted))
     one, two = _float(value), _float(wanted)
     if operator in ('eq', 'ne'):
         same = one == two if type(wanted) in (int, float) or type(value) in (int, float) and two is not None else _text(value) == _text(wanted)
@@ -203,7 +207,7 @@ def chosen(rule, value_of):
     return rule.get('else'), rule.get('else_from')
 
 
-SAYS = {'eq': 'is', 'ne': 'is not', 'gt': 'is more than', 'gte': 'is at least', 'lt': 'is less than', 'lte': 'is at most', 'in': 'is one of', 'not_in': 'is none of', 'exists': 'is there', 'not_exists': 'is missing'}
+SAYS = {'eq': 'is', 'ne': 'is not', 'gt': 'is more than', 'gte': 'is at least', 'lt': 'is less than', 'lte': 'is at most', 'in': 'is one of', 'not_in': 'is none of', 'exists': 'is there', 'not_exists': 'is missing', 'starts': 'starts with'}
 
 
 def _show(value):
