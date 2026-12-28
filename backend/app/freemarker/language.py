@@ -276,7 +276,7 @@ def find(question):
     if not names:
         low = question.lower()
         for look, which, how in TASKS:
-            if re.search(look, low):
+            if re.search(rf'(?<![a-z])(?:{look})', low):  # The count in accountNumber asks nothing.
                 names, code = which, how
                 break
     cards = [one for name in names[:3] if (one := card(name) or card('?' + name) or card('<#' + name))]

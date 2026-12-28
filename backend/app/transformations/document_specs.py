@@ -9,12 +9,12 @@ from xml.sax.saxutils import escape
 
 from lxml import etree
 
-from app.transformations import document_formats, document_links
+from app.transformations import document_formats, document_links, document_parameters
 from app.transformations.document_payloads import find_payloads, looks_failed, looks_like_response, new_operation
 from app.transformations.document_reader import xml
 from app.transformations.document_sections import VERB, is_generic, title
 
-URL_FIELDS = 'This request sends URL parameters. They are shown as a JSON object; your connector must place them in the URL.'
+URL_FIELDS = document_parameters.ONLY_ADDRESS
 
 
 def sample(text):
@@ -56,9 +56,13 @@ def from_postman(data):
         """The fields that the address carries, for a request without a body."""
         if not isinstance(url, dict):
             return {}
-        found = {v['key']: fill(v.get('value')) for v in url.get('variable') or [] if isinstance(v, dict) and v.get('key')}
-        found.update({q['key']: fill(q.get('value')) for q in url.get('query') or [] if isinstance(q, dict) and q.get('key') and not q.get('disabled')})
-        return found
+        for kind, place in (('variable', 'path'), ('query', 'query')):
+            for one in url.get(kind) or []:
+                if isinstance(one, dict) and one.get('key') and not one.get('disabled'):
+                    told = one.get('description')
+                    told = told.get('content') if isinstance(told, dict) else told
+                    item['carried'].append({'name': str(one['key']), 'place': place, 'example': fill(one.get('value')), **({'description': str(told)[:300]} if told else {})})
+        return {one['name']: one['example'] for one in item['carried']}
 
     def walk(items, depth=0):
         for entry in items or []:
@@ -268,6 +272,11 @@ def from_openapi(data):
             item['request'], item['tables']['request'] = side(content)
             item['headers'] = [{'name': p['name'], 'required': bool(p.get('required'))} for p in parameters if p.get('in') == 'header' and p.get('name')]
             query = [p for p in parameters if p.get('in') in ('query', 'path', 'formData') and p.get('name')]
+            for p in query:
+                if p['in'] != 'formData':
+                    fields = []
+                    schema_sample({**(resolve(p.get('schema')) or {k: v for k, v in p.items() if k != 'required'}), **{k: p[k] for k in ('description', 'example') if p.get(k)}}, fields, resolve, str(p['name']), required=bool(p.get('required')))
+                    item['carried'] += [{**f, 'name': str(p['name']), 'place': p['in']} for f in fields[:1]]
             if item['request'] is None and query:
                 schema = {'type': 'object', 'properties': {p['name']: {**(p.get('schema') or p), **{k: p[k] for k in ('description', 'example') if p.get(k)}} for p in query}, 'required': [p['name'] for p in query if p.get('required') is True]}
                 item['request'] = {'format': 'JSON', 'payload': build(schema, item['tables']['request']), 'page': None, 'built': True}
@@ -430,6 +439,10 @@ def from_raml(data):
                 item['headers'] = [{'name': str(h)} for h in spec.get('headers') or {}] if isinstance(spec.get('headers'), dict) else []
                 item['request'], item['tables']['request'] = side(spec.get('body'))
                 carried = {**(node.get('uriParameters') or {}), **(spec.get('queryParameters') or {})}
+                for name_, held in carried.items():
+                    fields = []
+                    schema_sample(as_schema(held), fields, path=str(name_).rstrip('?'), required=not str(name_).endswith('?') and not (isinstance(held, dict) and held.get('required') is False))
+                    item['carried'] += [{**f, 'name': str(name_).rstrip('?'), 'place': 'query' if name_ in (spec.get('queryParameters') or {}) else 'path'} for f in fields[:1]]
                 if item['request'] is None and carried:
                     fields = []
                     item['request'] = {'format': 'JSON', 'payload': schema_sample(as_schema({'properties': carried}), fields), 'page': None, 'built': True}
@@ -532,6 +545,7 @@ def from_blueprint(text):
     from app.transformations.document_parser import sample_from_fields
     for item in operations:
         carried = {f['name']: f for f in item.pop('_carried')}
+        item['carried'] = [dict(f) for f in carried.values()]
         if item['request'] is None and carried:
             item['request'] = {'format': 'JSON', 'payload': sample_from_fields(list(carried.values())), 'page': None}
             item['tables']['request'] = list(carried.values())

@@ -81,7 +81,11 @@ def test_result_codes_need_a_quote_and_pending_is_never_success():
     assert condition['branches'] == [{'field': 'resultCode', 'operator': 'eq', 'value': '0', 'then': 'SUCCESS'}] and condition['else'] == 'FAILED'
     assert condition['evidence'] == 'resultCode | String | 0 means success, 9 means pending'
     assert 'status' not in op['response_plan']['mappings'] and 'status' not in op['response_plan']['unmapped']
-    no_quote = EXAMPLE.replace('| resultCode | String | 0 means success, 9 means pending |', '| resultCode | String | |')
+    no_words = EXAMPLE.replace('| resultCode | String | 0 means success, 9 means pending |', '| resultCode | String | |')
+    # The sample explains its own code: 0 stands beside "Success". Without that word, nobody has said it.
+    op, _ = plan_of(no_words, {'Pay': PRESETS['Pay']})['operations']
+    assert op['response_plan']['conditions'][0]['branches'][0]['value'] == '0' and 'Success' in op['response_plan']['conditions'][0]['evidence']
+    no_quote = no_words.replace('"Success"', '"Text"')
     op, _ = plan_of(no_quote, {'Pay': PRESETS['Pay']})['operations']
     assert op['response_plan']['conditions'] == [] and 'status' in op['response_plan']['unmapped']
 

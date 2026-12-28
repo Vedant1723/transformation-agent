@@ -15,8 +15,9 @@ from app.biller_ai import sculpt
 from app.core import activity
 from app.core.observability import traced
 from app.core.parallel import together
-from app.services import template_work
+from app.services import address_work, template_work
 from app.transformations import billing_terms, diagnostics, http_status, matching, roles, template_reader as reader
+from app.transformations.address_template import PREFIX
 from app.transformations.business_conditions import SAYS, check_test, chosen, holds, tests
 from app.transformations.meaning import kind_of, words
 from app.transformations.payload_scenarios import build_scenarios
@@ -58,8 +59,12 @@ def _in_xml(text, changes):
         node, parts = root, list(parts_of(name))[1:]  # The first is the document itself.
         while parts:
             tag, at = parts.pop(0), parts.pop(0) if parts and isinstance(parts[0], int) else 0
+            if str(tag).startswith('@'):
+                break
             node = [child for child in node if isinstance(child.tag, str) and local(child.tag) == local(tag)][at]
-        if value is MISSING:
+        if str(tag).startswith('@'):
+            node.attrib.pop(tag[1:], None) if value is MISSING else node.set(tag[1:], str(value))
+        elif value is MISSING:
             node.getparent().remove(node)
         else:
             node.text = str(value)
@@ -148,6 +153,9 @@ def suggested(part, opco=''):
         rows, checks, template = describe(editor.now, editor.own_name), editor.checks(), editor.template
     except Unreadable:
         rows, checks, template = [], [], part.template
+    there = address_work.look(part, given)
+    if there:
+        rows = there.rows() + rows
 
     def add(name, changes, kind='works', **expect):
         try:
@@ -435,7 +443,10 @@ def _unescaped(part, given, odd):
 
 def _run(part, one):
     tried = part.model_copy(update={'source': one.source, 'headers': one.headers, 'properties': one.properties, 'made': False})
-    if tried.source.strip():
+    there = address_work.look(tried)
+    if tried.source.strip() and (there or tried.direction == 'REQUEST' and part.url and address_work.writes_nothing(part.template)):
+        done = template_work.with_address(tried, there, address_work.writes_nothing(part.template))
+    elif tried.source.strip():
         whole, _ = correct_bare_references(part.template)
         done = sculpt.render(whole, part.direction, tried.source, tried.headers, http_status.bag(tried.properties, whole) if part.direction == 'RESPONSE' else tried.properties, part.source_format, part.target_format)
     else:
@@ -443,20 +454,21 @@ def _run(part, one):
     status, error, expect = done['status'], done['error'], one.expect or {}
     stops = [message for message in (''.join(re.findall(r'"((?:\\.|[^"\\])*)"', text)).replace('\\"', '"') for text in STOP.findall(part.template)) if message]
     stopped = next((message for message in stops if message in error), '') if status == 'failed' else ''
-    ok, said, fixes = _judged(part, expect, status, error, done['output'], stopped, done['note'])
-    if (ok is False or ok is None and status == 'failed') and not stopped:
+    made = {**{PREFIX + name: value for name, value in template_work._written(done.get('parts') or '', 'JSON').items()}, **template_work._written(done['output'], part.target_format)}
+    ok, said, fixes = _judged(part, expect, status, error, done['output'], stopped, done['note'], made)
+    if (ok is False or ok is None and status == 'failed') and not stopped and not (there and part.template.strip() == ''):
         fixes = _fixes(part, tried, error if status == 'failed' else said, template_work._given(tried), str(expect.get('field') or '') if expect.get('kind') == 'missing' else '')
-    return {'id': one.id, 'status': 'stopped' if stopped else status, 'ok': ok, 'said': said, 'error': re.sub(r'^The saved sample', 'The input', error), 'output': done['output'], 'fixes': fixes[:3],
-            'values': {name: None if value is None else _text(value) for name, value in list(template_work._written(done['output'], part.target_format).items())[:300]} if status == 'passed' else {}}
+    return {'id': one.id, 'status': 'stopped' if stopped else status, 'ok': ok, 'said': said, 'error': re.sub(r'^The saved sample', 'The input', error), 'output': done['output'], 'url': done.get('url') or '', 'fixes': fixes[:3],
+            'values': {name: None if value is None else _text(value) for name, value in list(made.items())[:300]} if status == 'passed' else {}}
 
 
-def _judged(part, expect, status, error, output, stopped, note):
+def _judged(part, expect, status, error, output, stopped, note, made):
     """(is it as it should be, in one sentence, no fixes). ok is None when nobody can say."""
     kind = expect.get('kind', '')
     if status == 'untested':
         return None, note or 'It could not be run.', []
     if kind == 'own':
-        return _as_wanted(part, expect, status, error, output, stopped)
+        return _as_wanted(expect, status, error, stopped, made)
     if kind == 'stops':
         return bool(stopped), 'Stopped, as it should be' if stopped else 'It was not stopped' if status == 'passed' else _first(error), []
     if kind == 'missing' and status == 'failed' and (stopped or _blames(error, str(expect.get('field')).split('.')[-1])):
@@ -467,14 +479,13 @@ def _judged(part, expect, status, error, output, stopped, note):
         return True, f'Stopped: {stopped}', []  # A check for the amount does what it is for.
     if status == 'failed':
         return False if kind else bool(stopped), f'Stopped by a check: {stopped}' if stopped else _first(error), []
-    made = template_work._written(output, part.target_format)
     if kind == 'missing':
         empty = [name for name in expect.get('outputs') or [] if not next((value for target, value in made.items() if spoken(target) == name), '')]
         return True, f'Works, and {" and ".join(empty)} {"is" if len(empty) == 1 else "are"} empty' if empty else 'Works', []
     wrong = [f'{spoken(name)} is {made.get(name) or "empty"}, not {_text(value) or "empty"}' for name, value in (expect.get('fields') or {}).items() if value is not None and name in made and not _alike(made[name], value)]
     if wrong:
         return False, '. '.join(wrong[:2]), []
-    if expect.get('plain') and re.search(r'1,234,567', output):
+    if expect.get('plain') and (re.search(r'1,234,567', output) or any('1,234,567' in str(value) for value in made.values())):
         return False, 'The amount is written as 1,234,567', []
     if (expect.get('sample') or not kind) and part.target.strip():
         different = sculpt._differences(output, part.target, part.target_format)
@@ -483,7 +494,7 @@ def _judged(part, expect, status, error, output, stopped, note):
     return True, 'Works', []
 
 
-def _as_wanted(part, expect, status, error, output, stopped):
+def _as_wanted(expect, status, error, stopped, made):
     """A test case that a person wrote: it says whether it works or stops, and what stands in the output."""
     if expect.get('stops'):
         said = str(expect.get('text') or '').strip()
@@ -493,7 +504,7 @@ def _as_wanted(part, expect, status, error, output, stopped):
         return (True, f'Stopped, as it should be: {about}', []) if said.lower() in (error + about).lower() else (False, f'It stops with another message: {about}', [])
     if status == 'failed':
         return False, f'Stopped by a check: {stopped}' if stopped else _first(error), []
-    made, wrong, checks = template_work._written(output, part.target_format), [], [one for one in expect.get('checks') or [] if isinstance(one, dict) and one.get('field')]
+    wrong, checks = [], [one for one in expect.get('checks') or [] if isinstance(one, dict) and one.get('field')]
     for one in checks[:200]:
         name, operator, value = str(one['field']), one.get('operator') or 'eq', one.get('value')
         is_ = made.get(name)
@@ -517,7 +528,7 @@ def _alike(made, value):
 def run(request):
     """What the template writes for each of these inputs, and whether that is as it should be. Without inputs: those worth trying."""
     part = request.part
-    if not part.template.strip():
+    if not part.template.strip() and not (part.direction == 'REQUEST' and part.url):
         raise HTTPException(422, 'There is no template to test yet.')
     if not request.inputs:
         return {'inputs': suggested(part, request.opco), 'runs': []}

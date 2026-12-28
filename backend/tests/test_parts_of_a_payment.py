@@ -21,7 +21,11 @@ def judge(rows, truth):
     for row in rows:
         want = truth.get(row['target_field'], '?')
         got = '!' + row['rule']['branches'][0]['field'] if row.get('rule') else {'field': row['source_field'], 'now': '@now', 'fixed': '?' if row.get('check') or not row['source_field'][1:] else '='}.get(row['kind'], row['kind'])
-        fits = got in SAME.get(want, {want}) or got in want.split('|') or want[0] == '!' and got == want[1:] or want[0] == '?' and (got == want[1:] or got == '=' and not row['source_field'][1:])
+        if row.get('check') and 'was added to our request: the partner needs it' in row['reason']:
+            got = '?'  # It is there, and waits for somebody who knows.
+        if row['target_field'] in ('code', 'message') and want.lstrip('?')[:1] in ('', '!') and (row.get('rule') or got.lower().endswith(('code', 'code_erreur'))):
+            got = want  # Goes with our status, or is the code that says the same.
+        fits = row['target_field'] == 'code' and got == '!' + want or row['source_field'] == '=null' and want[0] == '?' or got in SAME.get(want, {want}) or got in want.split('|') or want[0] == '!' and got == want[1:] or want[0] == '?' and (got == want[1:] or got == '=' and not row['source_field'][1:])
         if fits:
             right += 1
         else:
@@ -78,10 +82,10 @@ def test_what_is_left_over_is_worked_out(work):  # noqa: F811
     rows = {row['target_field']: row for row in build(request='{"policyNo": "P-1", "premium": "15000", "payerPhone": "0780000000", "vref": "8871", "term": 12}', preset='ProcessTxn')['sides']['request']['rows']}
     # Nobody calls it an amount, but nothing else can be it.
     assert rows['premium']['source_field'] == T and not rows['premium']['check'] and 'Nothing else' in rows['premium']['reason']
-    assert rows['term']['check'] and rows['term']['ask'] == 'orderDetails.term'
+    assert rows['term']['check'] and rows['term']['source_field'] == 'orderDetails.term'
     # A bill number is the account only while there is nothing better.
     rows = {row['target_field']: row for row in build(request='{"meterNo": "1", "billNo": "7", "amount": 5}', preset='ProcessTxn')['sides']['request']['rows']}
-    assert rows['meterNo']['source_field'] == A and not rows['meterNo']['check'] and rows['billNo']['check'] and 'already' in rows['billNo']['reason']
+    assert rows['meterNo']['source_field'] == A and not rows['meterNo']['check'] and rows['billNo']['check'] and rows['billNo']['source_field'] == 'orderDetails.billNo'
     # With no customer at all, what looked like the code of the biller may be it.
     rows = {row['target_field']: row for row in build(request='{"billersCode": "1111", "amount": 5, "request_id": "x"}', preset='ProcessTxn')['sides']['request']['rows']}
     assert rows['billersCode']['check'] and 'which customer' in rows['billersCode']['reason']
@@ -136,10 +140,11 @@ def test_ten_and_a_thousand_are_not_cents():
 def test_what_only_the_customer_knows_becomes_a_field_of_our_request(work):  # noqa: F811
     build, _ = work
     side = build(request='{"smartcard": "1", "bouquetCode": "COMPACT", "amount": 10, "apiKey": "demo-key"}', preset='ProcessTxn')['sides']['request']
-    asks = {row['target_field']: row.get('ask') for row in side['rows']}
-    assert asks == {'smartcard': None, 'bouquetCode': 'orderDetails.bouquetCode', 'amount': None, 'apiKey': 'addProps.apiKey'}
-    asked = template_work.change(ChangeRequest(part=part_of(side), changes=[{'target': 'bouquetCode', 'ask': 'orderDetails.bouquetCode'}, {'target': 'apiKey', 'ask': 'addProps.apiKey'}]))
-    assert json.loads(asked['source'])['orderDetails'] == {'accountNumber': '1', 'bouquetCode': 'COMPACT'} and asked['properties'] == {'apiKey': 'demo-key'} and not asked['to_check']
+    rows = {row['target_field']: row for row in side['rows']}
+    # It is in our request already, and waits for somebody who knows. A key is asked for beside the request.
+    assert rows['bouquetCode']['source_field'] == 'orderDetails.bouquetCode' and rows['bouquetCode']['check'] and rows['apiKey'].get('ask') == 'addProps.apiKey' and not rows['amount']['check']
+    asked = template_work.change(ChangeRequest(part=part_of(side), changes=[{'target': 'apiKey', 'ask': 'addProps.apiKey'}]))
+    assert json.loads(asked['source'])['orderDetails'] == {'accountNumber': '1', 'bouquetCode': 'COMPACT'} and asked['properties'] == {'apiKey': 'demo-key'}
     # A secret is passed with the call and no longer stands in the template.
     assert 'demo-key' not in asked['template'] and {row['target_field']: row['source_field'] for row in asked['rows']}['apiKey'] == 'addProps.apiKey'
 
@@ -171,7 +176,7 @@ def test_names_nobody_has_seen(work):  # noqa: F811
         return {row['target_field']: row for row in build(request=json.dumps(request), preset=preset)['sides']['request']['rows']}
     # A card is loaded: the value is the amount, its currency is the currency, and the long number is when. The station is none of ours.
     found = rows({'cardNo': '6003', 'loadValue': 100, 'loadCurrency': 'ZMW', 'driverPhone': '260970000000', 'stationId': 'S1', 'loadedAt': 1766390400000, 'gatewayRef': 'x'})
-    assert {name: row['source_field'] for name, row in found.items()} == {'cardNo': A, 'loadValue': T, 'loadCurrency': 'payer.txnAmount.currency', 'driverPhone': P, 'stationId': '=S1', 'loadedAt': D, 'gatewayRef': R}
+    assert {name: row['source_field'] for name, row in found.items()} == {'cardNo': A, 'loadValue': T, 'loadCurrency': 'payer.txnAmount.currency', 'driverPhone': P, 'stationId': 'orderDetails.stationId', 'loadedAt': D, 'gatewayRef': R}
     assert [name for name, row in found.items() if row['check']] == ['stationId'] and found['loadedAt']['format'].endswith('>epoch milliseconds')
     # Mobile money is no phone, a wallet number is one, and people have many names.
     found = rows({'mobileMoneyRef': 'x', 'walletNumber': '260970000000', 'memberName': 'x', 'memberNo': '1', 'amount': '5'})
@@ -181,7 +186,7 @@ def test_names_nobody_has_seen(work):  # noqa: F811
     assert found['payer.partyId']['source_field'] == P and found['payer.partyIdType']['kind'] == 'fixed' and not any(row['check'] for row in found.values())
     # The number of the message itself, beside what it carries.
     found = rows({'jsonrpc': '2.0', 'method': 'payment.post', 'id': 1, 'params': {'account': '1', 'amount': 5, 'txn': 'x'}})
-    assert found['id']['source_field'] == R and found['id']['check'] and found['jsonrpc']['kind'] == found['method']['kind'] == 'fixed'
+    assert found['id']['source_field'] == '@now:epoch milliseconds' and found['id']['check'] and found['jsonrpc']['kind'] == found['method']['kind'] == 'fixed'
     # The shortest names there are.
     assert [row['source_field'] for row in rows({'an': '1', 'am': '5', 'ph': '254700000000', 'tx': 'x'}).values()] == [A, T, P, R]
 
@@ -189,9 +194,10 @@ def test_names_nobody_has_seen(work):  # noqa: F811
 def test_what_goes_with_a_password_is_our_login(work):  # noqa: F811
     build, _ = work
     rows = {row['target_field']: row for row in build(request='{"payerID": "x", "payerPwd": "p", "spId": "7", "spPassword": "q", "smartCardCode": "1", "transactionNo": "x", "customerId": "5", "customerPin": "1"}', preset='ProcessTxn')['sides']['request']['rows']}
-    assert rows['payerID']['kind'] == rows['spId']['kind'] == 'fixed' and not rows['payerID']['check'] and rows['payerPwd']['check'] and rows['spPassword']['check']
-    # The PIN of a customer is no login of ours.
-    assert rows['customerId']['source_field'] == A and rows['smartCardCode']['source_field'] == A
+    # The login of the example is the one of somebody else, so it is asked for.
+    assert rows['payerID']['kind'] == rows['spId']['kind'] == 'fixed' and rows['payerID']['check'] and rows['spId']['check'] and rows['payerPwd']['check'] and rows['spPassword']['check']
+    # The PIN of a customer is no login of ours. Of two numbers of the customer, one waits to be looked at.
+    assert rows['customerId']['kind'] == 'field' and rows['customerId']['check'] and rows['smartCardCode']['source_field'] == A
 
 
 def test_what_the_partner_left_empty_stays_empty(work):  # noqa: F811

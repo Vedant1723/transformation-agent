@@ -18,6 +18,8 @@ class Part(BaseModel):
     properties: dict[str, Any] = Field(default_factory=dict)
     made: bool | None = Field(default=None, description='The input was made up, because the template has none. It is shown and not saved.')
     target: str = Field(default='', max_length=MAX_TEXT, description="A sample of the other side's payload. It shows how values are written.")
+    url: str = Field(default='', max_length=8000, description='The address that a request goes to. Sculpt fills it from the same input, so it can hold FreeMarker: …/customers/${body.request.orderDetails.accountNumber}.')
+    names: list[Annotated[str, Field(max_length=80)]] = Field(default_factory=list, max_length=40, description='What the partner calls the parts of the path that change, in their order. The address itself does not say it.')
     auto: bool = Field(default=False, description='Add the conditions that the document says, which the notes bring along.')
     notes: dict[str, dict[str, Any]] = Field(default_factory=dict, max_length=600, description='What generation said about each field, sent back so that it stays in the table.')
 
@@ -49,6 +51,8 @@ class BuildRequest(BaseModel):
     preset: str = Field(default='', max_length=80, description='The standard API on our side. Empty: the one that fits best.')
     ours: dict[Literal['request', 'response'], Annotated[str, Field(max_length=MAX_TEXT)]] = Field(default_factory=dict, description='Our own samples, request and response, instead of a standard API.')
     country: str = Field(default='', max_length=2)
+    url: str = Field(default='', max_length=8000, description='The address of the partner, with a holder for every part that changes. A GET sends its request in it.')
+    method: str = Field(default='', max_length=10)
     mappings: dict[str, dict[str, str]] = Field(default_factory=dict, description='Decisions to keep, by side.')
     learn: bool = True
 
@@ -140,7 +144,7 @@ class DraftRequest(BaseModel):
     api: str = Field(default='', max_length=80, description='The standard API of a new template, such as ProcessTxn.')
     values: dict[str, Any] = Field(default_factory=dict, description='Other values of the record, such as url and httpMethod.')
     complete: bool = Field(default=False, description='Also write the braces around references that are live without them, such as $body.x.')
-    was: dict[Literal['request', 'response'], Annotated[str, Field(max_length=300_000)]] = Field(default_factory=dict, description='The live templates as they were when they were opened. Then the answer says when somebody else changed one of them since.')
+    was: dict[Literal['request', 'response', 'url'], Annotated[str, Field(max_length=300_000)]] = Field(default_factory=dict, description='The live templates as they were when they were opened. Then the answer says when somebody else changed one of them since.')
     _opco = field_validator('opco')(_country)
 
     @model_validator(mode='after')

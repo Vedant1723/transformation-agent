@@ -16,7 +16,7 @@ from app.transformations.template_corrections import correct_bare_references
 from app.transformations.workbench import path_name
 
 # Part of a template's fingerprint: raise it when reading improves, and templates that did not change are read again.
-VERSION = 7
+VERSION = 8
 MAX_TEMPLATE = 300_000
 MAX_WRITTEN = 1_000_000
 MAX_VARIANTS = 4
@@ -852,6 +852,9 @@ WHOLE = ((), ('request',), ('inputRequest',))
 SPACED = re.compile(r'[A-Za-z][\w-]*(?:[ .][\w-]+){1,5}')
 
 
+ROOT = '_root'
+
+
 def _source(path, direction):
     """The name the workbench uses for an input field, or None when it cannot be mapped."""
     parts = [_local(p) if isinstance(p, str) else p for p in path]
@@ -864,6 +867,10 @@ def _source(path, direction):
     elif direction == 'REQUEST' and parts and parts[0] in ('request', 'inputRequest'):
         # The gateway's envelope.
         parts = parts[1:]
+    if parts and isinstance(parts[-1], str) and re.fullmatch(r'@[A-Za-z_][\w.-]*', parts[-1]):
+        # An attribute of an XML element. One of the document itself has no element in front of it, and its name is not known here.
+        held = _source(path[:-1], 'RESPONSE') if len(parts) > 1 else ROOT
+        return held and f'{held}.{parts[-1]}'
     if not parts or isinstance(parts[0], int) or any(isinstance(p, str) and (not p or p[0] == '@' or re.search(r'\d{6}|[.*\s' + OPEN + ']', _bare(p)) and not SPACED.fullmatch(p)) for p in parts):
         return None
     return path_name(parts)

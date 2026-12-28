@@ -6,8 +6,10 @@ import re
 
 from app.core.observability import exception_event, traced
 from app.freemarker import language
-from app.freemarker.explain import Story, quoted
-from app.transformations import http_status
+from app.freemarker.explain import Story, listing, quoted
+from app.services import address_work
+from app.transformations import address_template, http_status
+from app.transformations.address_template import PREFIX
 from app.transformations.template_corrections import correct_bare_references
 from app.transformations.template_words import Question, Reader, find
 
@@ -23,6 +25,11 @@ SMALL = {'why', 'what', 'where', 'which', 'how', 'who', 'does', 'do', 'did', 'is
          'explain', 'describe', 'tell', 'me', 'calculated', 'computed', 'decided', 'set', 'written', 'sent', 'have', 'has', 'always', 'empty', 'missing', 'there', 'when', 'if', 'used', 'about', 'template', 'be', 'you', 'we', 'i', 'can', 'worked', 'out', 'write', 'writes', 'instead', 'now', 'here'}
 
 
+FINE = {'title': 'Nothing is wrong with it', 'lines': [{'text': 'It runs with this input, its output can be read, and no number or special character spoils it.'}]}
+UNSENT = 'The template reads it, and nothing of it is sent for this input.'
+NOTHING = ('The template does not use it.', 'Nothing is wrong with it', 'It never stops', 'Nothing changes. The output stays the same.', UNSENT)
+
+
 def is_question(text):
     text = text.strip()
     if NOT.match(text):
@@ -34,6 +41,61 @@ def story_of(part):
     return Story(correct_bare_references(part.template)[0], part.source, part.direction, part.source_format, part.target_format, part.headers, part.properties)
 
 
+def _stories(part):
+    """(what running the message shows, the same for the parts of the address, how much of the template stands in front of them). Either can be None."""
+    there, bare = address_work.look(part), part.direction == 'REQUEST' and bool(part.url) and address_work.writes_nothing(part.template)
+    if there is None:
+        return story_of(part), None, ''
+    asked = address_work.as_message(part, there)
+    front = asked.template[:len(asked.template) - len(there.message[there.message.index('\n{'):])]
+    return None if bare else story_of(part), story_of(asked), front if part.template.startswith(front) else ''
+
+
+def _in_url(found, front):
+    """The same words about a part of the address. It stands in a small message, and only what is in front of that, in the template, has a line and a fix there. front: that text."""
+    lines, last = [], front.count('\n') + 1 if front else 0
+    for line in found['lines']:
+        if line['text'].endswith('the whole message is broken.') or re.search(r'the whole message is broken: ', line['text']):
+            continue  # A URL has no quotes around its values.
+        line = {**line, 'to': [PREFIX + name for name in line['to']]} if line.get('to') else dict(line)
+        line['text'] = re.sub(r' \(line (\d+)\)', lambda m: m[0] if int(m[1]) <= last else '', line['text'])
+        if line['text'].startswith('It fills '):
+            line['text'] = line['text'][:-1] + ' in the URL.'
+        if 'fixes' in line:
+            line['fixes'] = [fix for fix in line['fixes'] if all(edit['end'] <= len(front) for edit in fix['edits'])]
+        if (line.get('line') or 0) > last:
+            line['line'] = None
+        lines.append(line)
+    return {**found, 'lines': lines} if lines or not found['lines'] else dict(FINE)
+
+
+def _both(message, address):
+    """One answer about the message and about the address. What one of them does not know at all is left out."""
+    empty = lambda one: one is None or one['title'] in NOTHING or all(line['text'] in NOTHING for line in one['lines'])
+    if empty(message) or empty(address):
+        return address if empty(message) and address else message
+    told = {line['text'] for line in message['lines']}
+    here = [line for line in message['lines'] if line['text'] != UNSENT]
+    where = lambda text: text if 'the URL' in text else f'In the URL: {text[:1].lower()}{text[1:]}'
+    return {**message, 'lines': here + [{**line, 'text': where(line['text'])} for line in address['lines'] if line['text'] not in told]}
+
+
+def _whole(part, message, address):
+    """What a request does that has something in its address: what it calls, and what it sends."""
+    there = address_work.look(part)
+    filled = []
+    for row in there.rows():
+        name, source = row['target_field'].removeprefix(PREFIX), row['source_field']
+        if row['kind'] == 'field':
+            filled.append(f'{name} is our field of that name' if source == name else f'{name} is {source}')
+        elif row['kind'] == 'fixed' and not row.get('check'):
+            filled.append(f'{name} is always {quoted(source[1:])}')
+    lines = [{'text': f'It calls {address_template.pattern(part.url, part.names)}'}] + ([{'text': f'In the URL, {listing(filled)}.'}] if filled else [])
+    if message is None:
+        lines.append({'text': 'It sends no message. Everything that it asks is in the URL.'})
+    return {'title': 'What it does', 'lines': lines + (message['lines'] if message else address['lines'][1:])}
+
+
 @traced('app.services.template_questions.answer', level=20)
 def answer(part, question):
     """{'title', 'lines', 'cards', 'code'} or None when it is not clear what is asked. Raises Question when a name fits several fields."""
@@ -42,15 +104,30 @@ def answer(part, question):
     # “why is ?c used” is about the language too, and “why is status “00”” is not.
     if names and not re.match(r'(?i)\s*where\b', text):
         return _taught(language.find(text))
-    story = story_of(part)
-    if story.mistake:
-        return _wrong(story)
-    found = _changed(story, text) or _known(story, text)
+    story, address, front = _stories(part)
+    mine = PREFIX in text  # “why is URL.accountNumber like this?”
+    text = text.replace(PREFIX, '')
+    for one in (story, address):
+        if one and one.mistake:
+            return _wrong(one) if one is story else _in_url(_wrong(one), front)
+    found = (_changed(story, text) or _known(story, text)) if story and not (mine and address) else None
+    if address:
+        there = _changed(address, text) or _known(address, text)
+        if there and WHOLE.match(text) and there['title'] == 'What it does':
+            return _whole(part, found, there)
+        found = _both(found, _in_url(there, front) if there else None)
     if found:
         return found
     taught = language.find(text)
+    if taught:
+        return _taught(taught)
     # Of a template that stops, or that gets no real input, there is only one thing to say.
-    return _taught(taught) if taught else _wrong(story) if story.end() or story.broken() else None
+    ends = next((one for one in (story, address) if one and (one.end() or one.broken())), None)
+    if ends:
+        return _wrong(ends) if ends is story else _in_url(_wrong(ends), front)
+    # A name such as accountNumber or txn_id that is in none of it.
+    name = re.search(r'\b[a-z]+(?:[A-Z][A-Za-z0-9]*|[_.][A-Za-z0-9_.]*\w)\b', text)
+    return {'title': f'{name[0]} is not in it', 'lines': [{'text': f'Neither the template nor its input has a field called {name[0]}.'}]} if name else None
 
 
 def told(part, rows, test):
@@ -59,7 +136,10 @@ def told(part, rows, test):
     if not code and test['status'] != 'failed':
         return None
     try:
-        story = story_of(part)
+        message, address, front = _stories(part) if test['status'] == 'failed' else (story_of(part), None, '')
+        if address and (message is None or test['error'].startswith('In the URL: ')):
+            return None if address.result is None or address.result.fine else _in_url({'lines': address.problems()}, front)['lines'][0]
+        story = message
         if story.mistake or not story.result.fine:
             return (story.problems() or [None])[0] if test['status'] == 'failed' else None
         for row in code[:200]:
@@ -90,7 +170,7 @@ def _taught(found):
 def _wrong(story):
     found = story.problems()
     if not found:
-        return {'title': 'Nothing is wrong with it', 'lines': [{'text': 'It runs with this input, its output can be read, and no number or special character spoils it.'}, *_uncovered(story)]}
+        return {**FINE, 'lines': [*FINE['lines'], *_uncovered(story)]}
     return {'title': 'This stops it' if story.end() else f'{len(found)} {"thing is" if len(found) == 1 else "things are"} worth a look', 'lines': found}
 
 
@@ -135,7 +215,7 @@ def _uses(story, name):
         lines.append({'text': f'It decides about {", ".join(story.leaf(one) for one in decides)}.', 'to': decides})
     if not lines:
         read = any(story.name(path) == name for path in story.result.asked)
-        lines.append({'text': 'The template reads it, and nothing of it is sent for this input.' if read else 'The template does not use it.' if value else 'The input has no such field.'})
+        lines.append({'text': UNSENT if read else 'The template does not use it.' if value else 'The input has no such field.'})
     without = story.with_(name, None)
     if without is not None and (fills or decides):
         lines += [{'text': 'Without it: ' + one['text'][:1].lower() + one['text'][1:], **{k: v for k, v in one.items() if k != 'text'}} for one in story.compare(without)[:3]]

@@ -108,6 +108,19 @@ def test_a_slip_of_the_pen_is_told_from_another_field():
     assert template_review.typos('REQUEST', ['orderDetails.acountNumber', 'orderDetails.accountNumber'], {'REQUEST': known}) == []
 
 
+@pytest.mark.parametrize('line, found', [
+    ('"phone": <#if (body.request.payerPhone)?has_content>"${body.request.msisdn}"<#else>""</#if>', [('beside', 'phone', 'payerPhone', 'msisdn')]),
+    ('"phone": <#if (body.request.msisdn)?has_content>"${body.request.msisdn}"<#else>""</#if>', []),
+    ('"name": <#if (body.request.payer)?has_content>"${body.request.payer.name}"<#else>""</#if>', []),  # The payer has the name in it.
+    ('"phone": <#if (body.request.payerPhone)?has_content>"${body.request.msisdn}"<#else>"${body.request.other}"</#if>', [])])
+def test_a_value_that_is_only_sent_when_another_field_is_there(line, found):
+    """An earlier version left the old field in the condition, when somebody changed what fills an optional field."""
+    seen = [one for one in template_review.look('REQUEST', J + '{\n  ' + line + '\n}', 'JSON') if one['kind'] == 'beside']
+    assert [(one['kind'], one['field'], one['asks'], one['like']) for one in seen] == found
+    assert all('phone is filled from msisdn, and only sent when payerPhone is there.' == template_review.said(one) for one in seen)
+
+
+
 @java
 def test_the_renderer_says_whether_it_can_run_and_what_it_prints(monkeypatch):
     template_review._prints.clear()

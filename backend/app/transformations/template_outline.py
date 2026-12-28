@@ -355,10 +355,10 @@ def scope(outlined, at):
     return env
 
 
-def _only_when_there(rule):
-    """“email when email is there, otherwise empty” is simply the field: that is what a missing one gives anyway."""
+def _only_when_there(rule, nothing=False):
+    """“email when email is there, otherwise empty” is simply the field: that is what a missing one gives anyway. nothing: its “null” is the one of JSON, and no text."""
     one = rule['branches'][0]
-    return len(rule['branches']) == 1 and one['operator'] == 'exists' and one.get('from') == one['field'] and not one.get('also') and not rule.get('else') and not rule.get('else_from')
+    return len(rule['branches']) == 1 and one['operator'] == 'exists' and one.get('from') == one['field'] and not one.get('also') and (nothing or not rule.get('else')) and not rule.get('else_from')
 
 
 def _rule(text, name_of, reads=lambda code: None, fmt='JSON'):
@@ -515,7 +515,7 @@ def outline(template, direction='REQUEST', target_format='JSON'):
         try:
             written = writer.write(nodes, choice)
             written = re.sub(rf'^(?:\s|{AT}\d+{TA}|{OPEN}\d+{CLOSE})+(?=[{{\[<])', _start_at, written)
-            made, fmt, complete, held = _rows(written, writer, direction, target_format)
+            made, fmt, complete, held = _rows(written, writer, direction, target_format, template)
             if begin is None:
                 first = re.search(rf'^(?:\s|{AT}\d+{TA})*', written).end()
                 begin = _Places(written, writer.origins, writer.calls).start(first) if first < len(written) else len(template)
@@ -555,7 +555,7 @@ def outline(template, direction='REQUEST', target_format='JSON'):
     return result
 
 
-def _rows(written, writer, direction, target_format):
+def _rows(written, writer, direction, target_format, template=''):
     plain = _strip_places(written)
     start = plain.lstrip()[:1]
     places, found, whole, holders = _Places(written, writer.origins, writer.calls), [], True, []
@@ -577,6 +577,10 @@ def _rows(written, writer, direction, target_format):
             if str(path[-1])[:1] == '@':
                 # Inside a tag there are no marks of places, so only a value that is one expression can be found again.
                 origin = writer.origins[int(marks[0][1])] if len(marks) == 1 and marks[0][0] == text and marks[0][1] is not None else None
+                if not marks and not origin:
+                    # A fixed text can be found when it stands there once: when="20230115".
+                    same = list(re.finditer(rf'(?<=\s){re.escape(str(path[-1])[1:])}\s*=\s*(["\'])(?P<text>{re.escape(text)})\1', template))
+                    origin = same[0].span('text') if len(same) == 1 else None
                 found.append((path, text, *(origin[:2] if origin else (None, None)), None))
                 continue
             first = next((int(m[2]) for m in marks if m[2] is not None), None)
@@ -603,6 +607,12 @@ def _rows(written, writer, direction, target_format):
         how, source = ('empty', None) if text in ('{}', '[]') and fmt == 'JSON' else reader._content(clean, writer.values, direction)
         rows.append(Row(path=path, target=target, how=how, source=source, start=first, end=last, key=key, marks=marks, text=clean, fmt=fmt))
     return rows, fmt, whole, holders
+
+
+_ANY = r'(?:[\w.@$-]|\[(?:"[^"]*"|\'[^\']*\'|\d+)\])+?'
+# <#if x?is_number>${x?string.computer}<#else>${x}</#if>, as live templates have it, and the other way round.
+EITHER_WAY = re.compile(rf"""<#if\s+\(*(?P<a>{_ANY})\)*\?is_number\)*\s*>\s*"?\$\{{\(*(?P=a)\)*\?(?:c|string\.computer|string\["computer"\]|string\("(?:0|computer|\#)"\))\}}"?\s*<\#else>\s*"?\$\{{\(*(?P=a)\)*(?:\?string|\?trim|\?json_string)*\}}"?\s*</\#if>"""
+                        rf"""|<\#if\s+\(*(?P<b>{_ANY})\)*\?is_string\)*\s*>\s*"?\$\{{\(*(?P=b)\)*(?:\?json_string|\?trim)*\}}"?\s*<\#else>\s*"?\$\{{\(*(?P=b)\)*\?(?:c|string\.computer|string\["computer"\]|string\("(?:0|computer|\#)"\)|string)\}}"?\s*</\#if>""")
 
 
 def _finish(row, variants, result):
@@ -633,6 +643,9 @@ def _finish(row, variants, result):
             break
     said = template[row.start:row.end]
     row.quoted = said[:1] in '"\''
+    if len(named) == 1 and '<#if' in said and EITHER_WAY.fullmatch(said.strip('"')):
+        row.how, row.source, row.format = 'direct', next(iter(named)), ''  # A number and a text, each written so that it comes out as it is.
+        return
     if row.how == 'fixed' and row.marks:
         row.how = 'made'  # At run time, from no input: the time, a counter, a text put together.
     if row.how == 'conditional' or '<#if' in said and '<#else>' in said and (row.how in ('fixed', 'conditional', 'unknown') or row.how == 'changed' and len(variants) > 1):
@@ -649,7 +662,7 @@ def _finish(row, variants, result):
             name, conversion = name_of(code), format_of(code)
             return (name, conversion) if name and conversion is not None else None
         row.rule = _rule(said, name_of, reads, row.fmt)
-        if row.rule and _only_when_there(row.rule):
+        if row.rule and _only_when_there(row.rule, row.fmt == 'JSON' and re.search(r'<#else>\s*null\s*</#if>\s*$', said)):
             only = row.rule['branches'][0]
             row.rule, row.how, row.source, row.format = None, 'changed', only['from'], only.get('format', '')
         elif row.rule:
@@ -688,6 +701,7 @@ def moment_of(code):
     code = _bare(code)
     while (end := ENDING.search(code)) and code[:end.start()].strip('( ') != '.now':
         code = _bare(code[:end.start()])
+    code = re.sub(r'\?c\?number(?:\?c)?$', '?c', code)
     if re.fullmatch(r'\.now\?long(?:\?c)?', code):
         return 'epoch milliseconds'
     if re.fullmatch(r'\(\.now\?long\s*/\s*1000\)\?(?:floor|int|round)(?:\?c)?', code):
@@ -696,8 +710,18 @@ def moment_of(code):
     return next(found for found in match.groups() if found) if match else None
 
 
+def when_there(said):
+    """(the quotes around it, what is asked, the value, what is written otherwise) of <#if x?has_content>"${x}"<#else>""</#if> and "<#if x??>${x}</#if>". None for anything else."""
+    found = re.fullmatch(r'("?)<#if\s+((?:[^>"\']|"[^"]*"|\'[^\']*\')+?)\s*>((?:(?!<#|</#).)*\$\{(?:(?!<#|</#).)*)(?:<#else>((?:(?!<#|</#).)*))?</#if>\1', said.strip(), re.S)
+    return (found[1], found[2], found[3], found[4] or '') if found and THERE.match(found[2].strip()) else None
+
+
 def absent(row, said):
     """{'absent': what is written when the input does not have this field}. None: the template stops there. Nothing at all when that is worked out in another way."""
+    parts = when_there(said) if '<#if' in said and row.how in ('direct', 'changed') else None
+    if parts:
+        other = parts[3].strip()
+        return {'absent': '' if other == 'null' else str(literal_value(other if not parts[0] and row.fmt == 'JSON' else f'"{other}"' if row.fmt == 'JSON' else other)) if other else ''}
     if len(row.marks) != 1 or not row.marks[0][1] or row.marks[0][1][4] or '<#if' in said:
         return {}
     found = default_of(row.marks[0][1][2])
@@ -710,7 +734,7 @@ def absent(row, said):
     if not escaped and row.fmt == 'JSON' and row.quoted:
         said = literal_value(f'"{said}"')
     elif not escaped and row.fmt == 'XML':
-        said = said.replace('&lt;', '<').replace('&gt;', '>').replace('&amp;', '&')
+        said = said.replace('&lt;', '<').replace('&gt;', '>').replace('&quot;', '"').replace('&amp;', '&')
     return {'absent': said}
 
 

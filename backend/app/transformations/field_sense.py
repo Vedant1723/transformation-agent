@@ -64,6 +64,10 @@ def codes(text, enum=()):
         pairs = {m['value']: _clean(m['said']) for m in pattern.finditer(text) if m['said'].strip() and _known_code(m['value']) or m['value'] in ('Y', 'N', 'O', 'S', 'A', 'E', 'I')}
         if len(pairs) > max(len(found), 1):
             found = pairs
+    if len(found) < 2 and re.search(r'(?i)\bairtel\b', text):
+        # “01 Airtel, 02 MTN, 03 Cash office”: names that stand behind their numbers.
+        named = {m[1]: _clean(m[2]) for m in re.finditer(r'(?:^|[,;|/:(]|\bor\b|\band\b)\s*(\d{1,4}|[A-Z]{1,3}\d{0,3})\s+([A-Z][\w .&-]*?)(?=\s*(?:[,;|/)]|$|\.(?:\s|$)|\s(?:or|and)\s))', text)}
+        found = named if len(named) > 1 else found
     turned = {m['value']: _clean(m['said']) for m in _TURNED.finditer(text) if _known_code(m['value'])}
     if len(turned) > max(len(found), 1):
         found = turned
@@ -84,7 +88,7 @@ def _listed(text):
     for match in _WORDS.finditer(text):
         some = [_clean(one) for one in re.split(r'\s*(?:,|/|\||\bor\b|\band\b|\bou\b|\bet\b)\s*', match['all']) if one.strip()]
         some = [re.sub(r'^(?:either|one of)\s+', '', one) for one in some]
-        if any(' ' in one and one != one.upper() for one in some) and not _CHOICE.search(text):
+        if any(' ' in one and one != one.upper() for one in some) and not _CHOICE.search(text) and not any(re.match(r'(?i)airtel\b', one) for one in some):
             continue  # “Bank name or mobile money provider” and “after a cancellation or an expiry” say what it is about. Values have a field that asks which.
         if 1 < len(some) <= 30 and not any(one.lower() in _NOT_VALUES or re.fullmatch(r'(?i)[ymdhs]{2,4}', one) or set(one.lower().split()) & _SPEAKS for one in some):
             return some
@@ -305,8 +309,8 @@ _GETS = {'receiver', 'recipient', 'beneficiary', 'destination', 'payee', 'credit
 _GIVES = {'payer', 'sender', 'debtor', 'debit', 'debited', 'source', 'charged', 'pay', 'paying', 'paid', 'originator', 'depositor', 'buyer', 'expediteur', 'payeur', 'remetente', 'pagador'}
 
 
-_WORKED = {'ok', 'success', 'successful', 'succeeded', 'succes', 'sucesso', 'ack', 'true'}
-_NOT_WORKED = {'error', 'fail', 'failed', 'failure', 'nok', 'ko', 'nack', 'echec', 'erro', 'falha', 'false', 'unsuccessful'}
+_WORKED = {'yes', 'y', 'oui', 'sim', 'accepted', 'found', 'accp', 'ok', 'success', 'successful', 'succeeded', 'succes', 'sucesso', 'ack', 'true'}
+_NOT_WORKED = {'no', 'n', 'non', 'nao', 'rejected', 'declined', 'missing', 'not_found', 'rjct', 'error', 'fail', 'failed', 'failure', 'nok', 'ko', 'nack', 'echec', 'erro', 'falha', 'false', 'unsuccessful'}
 
 
 def receives(path, text):
@@ -365,6 +369,9 @@ _FROM_US = re.compile(r'(?i)\b(?:from|in|of|by) your (?:own )?(?:system|applicat
 def of(path, row, value='', side='request', by=None):
     """The Sense of a field. row: its line of the field table: name, description, type, enum; by: a reader that was taught more."""
     text = str(row.get('description') or '')
+    if not re.search(r'[^\W_]', re.sub(r'(?i)\b(?:optional|mandatory|required|not|string|integer|number|boolean|object|nullable|defaults? to|null)\b', '', text)):
+        text = ''  # “_[optional]_” says nothing about what it is.
+    value = '' if value == 'REDACTED' else value  # What the plan has hidden is no example.
     ranked = tuple((by or reader()).read(path, text, value, row.get('type') or '', side))
     if ranked[0][1] < .9 and document_formats.date_pattern(text) and len(re.sub(r"(?i)[ymdhs:./\-\s'tz]|format|time|date", '', text)) <= 6:
         ranked = (('date', .95), *(pair for pair in ranked if pair[0] != 'date'))  # “MMDDYYHHMMSS” and nothing else.

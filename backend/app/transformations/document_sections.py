@@ -8,7 +8,7 @@ import re
 
 from app.transformations import document_codes, document_curl, document_formats, document_iso, document_links
 from app.transformations.document_dots import LABEL
-from app.transformations.document_payloads import QUOTES, canonical, find_payloads, looks_failed, looks_like_response, names_of, new_operation, pairs_of
+from app.transformations.document_payloads import QUOTES, by_path, canonical, find_payloads, looks_failed, looks_like_response, names_of, new_operation, pairs_of, yes_and_no
 from app.transformations.languages import english
 
 # ---------------------------------------------------------------- words
@@ -34,7 +34,7 @@ CODES = re.compile(r'\b(?:(?:response|result|return|status|error|reason|http|fai
 VERB = r'(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)'
 REQUEST = re.compile(r'\b(?:requests?|req|rq|inputs?|we send|you send|sent to|query(?= (?:param|string))|parameters? (?:in|sent)|to send|(?:the )?call(?=\s*$)|(?:send|post|pass)(?:s|ing)? (?:the |this |a )?(?:following|json|xml|body|payload|message))\b')
 RESPONSE = re.compile(r'\b(?:responses?|resp|rsp|rs|outputs?|repl(?:y|ies)|returns?|returned|answers?|acknowledge?ments?|ack|callback|results?|(?:you|we) (?:get|receive)(?: back)?|receive[sd]?|feedback)\b')
-FAILED = re.compile(r'\b(?:fail\w*|errors?|negative|invalid|unsuccessful|not success\w*|declined?|rejected|refused|exceptions?|faults?|nok|ko|bad request|otherwise|wrong|not found|unauthori[sz]ed|forbidden|duplicate[ds]?|(?:in case of|on|when|if) (?:an? )?(?:error|failure|timeout|problem))\b')
+FAILED = re.compile(r'\b(?:fail\w*|errors?|negative|invalid|unsuccessful|not success\w*|declined?|rejected|refused|exceptions?|faults?|nok|ko|bad request|otherwise|wrong|not found|unauthori[sz]ed|forbidden|duplicate[ds]?|(?:in case of|on|when|if) (?:an? )?(?:error|failure|timeout|problem)|(?:when|if) (?:it|this|that|everything) (?:is|was|does|did|has) not|(?:goes|went|something is) wrong)\b')
 WORKED = re.compile(r'\b(?:success\w*|positive|ok|accepted|approved|normal|everything is fine|found)\b')
 HEADERS = re.compile(r'\bheaders?\b')
 STATUS_CODE = re.compile(r'(?:^|\bhttps?\b[^a-z0-9]{0,4}|\bstatus\b[^a-z0-9]{0,4}|\bcode\b[^a-z0-9]{0,4}|\(|\bresponses?\b[^a-z0-9]{0,4})([1-5]\d\d)\b(?!\s*(?:characters|bytes|kes|rwf|ugx|tzs|zmw))')
@@ -79,7 +79,20 @@ ROLES = r'\b(?:requests?|responses?|samples?|examples?|payloads?|errors?|body)\b
 NUMBERED_API = re.compile(r'(?i)(?:api|service|method|operation|function|interface|web ?service|call|transaction|endpoint|use case|message)s?\s*(?:no\.?|n[°º]|#|-)?\s*\d{1,3}')
 
 
+# "Path parameters", "Query string", "URL variables": what stands below them is a part of the address, not of the message.
+IN_ADDRESS = re.compile(r'(?:(?:the|list of|of|request|https?|url|uri|mandatory|required|optional|supported|available|api|input|in|and|&|/|or|get) )*(?:path|uri|url|route|query(?: ?string)?)(?: (?:and|&|/|or) (?:path|query(?: ?string)?))?(?: ?/ ?query)?'
+                        r' ?(?:string )?(?:param(?:eter)?s?|variables?|arguments?|args|string|fields?)(?: (?:names?|descriptions?|details?|definitions?|table|list|fields?|are|for this request))*')
+
+
+def in_address(text):
+    """Is this the label of a table with parts of the address?"""
+    said = re.sub(r'\s+', ' ', english(str(text or '')[:120])).strip().lower()
+    return bool(IN_ADDRESS.fullmatch(CLOSING.sub('', re.sub(r'^[\W\d_]+(?=[a-z])', '', said)))) and len(said) <= 70
+
+
 def is_generic(text):
+    if in_address(text):
+        return True
     outside = re.sub(r'\([^()]*\)', ' ', text)
     if outside != text and re.search(ROLES, english(outside).lower()):
         text = outside  # "Success response (200 OK, new payment)"
@@ -129,7 +142,7 @@ _BASE = r'(?:https?://|\$?\{\{?[\w .-]{1,40}\}?\}(?=[/:])|<[\w .-]{1,40}>(?=[/:]
 _REST = r'(?:<(?:[\w-]{1,40}|[\w-]+ (?:ip|port|address|name|url|host|id|number))>|[^\s"\'<>|])*'
 ENDPOINT = re.compile(rf'\b({VERB})\b[\s:|`*]+(' + _BASE + _REST + r'|\{{1,2}[\w.-]*(?:url|uri|endpoint|callback)[\w.-]*\}{1,2}(?=\s|$))')
 SMALL_ENDPOINT = re.compile(rf'(?i)^\W*({VERB})\b[\s:|`*]+(' + _BASE + _REST + ')')
-TURNED = re.compile(rf'(https?://[^\s"\'<>|]+|(?<![\w.])/[\w{{][^\s"\'<>|]*)\s*[(\[|–:-]*\s*(?:method\s*[:=-]?\s*)?({VERB})\b')
+TURNED = re.compile(rf'(https?://[^\s"\'<>|]+|(?:\{{\{{?[\w .-]{{1,40}}\}}?\}}|<[\w .-]{{1,40}}>|\[[\w .-]{{1,40}}\]|(?<![\w.}}>\]]))/[\w{{][^\s"\'<>|]*)\s*[(\[|–:-]*\s*(?:method\s*[:=-]?\s*)?({VERB})\b')
 URL = re.compile(r'(?i)https?://' + _REST[:-1] + '+')
 # After "URL:" or "Endpoint:" the address may also be a bare path: "URL: v2/invoices/details", "Endpoint | api.example.com/pay".
 LABELLED_URL = re.compile(rf'(?i)\b(?:url|uri|end-?\s?points?|path|resource|address|route|link|location|wsdl)\b[\w ()/]{{0,20}}?\s*(?:[:|=–-]|\bis\b)[-:>\s]*(?:({VERB})\b[\s:|]+)?'
@@ -137,6 +150,9 @@ LABELLED_URL = re.compile(rf'(?i)\b(?:url|uri|end-?\s?points?|path|resource|addr
 IN_PROSE = re.compile(rf'\b({VERB})\b[^.\n]{{0,60}}?\s(?:to|on|at|against)\s+(?:the (?:url|address|end-?point|path)\s+)?(https?://[^\s"\'<>|]+|/[\w{{][^\s"\'<>|]*)', re.I)
 # "Endpoint: pay" and "API: /v1/pay": all that the line says is the path.
 ONE_WORD = re.compile(r'(?i)\W*(?:api )?(?:end-?\s?point|path|resource|uri|api|api path|relative (?:url|path))\s*[:|=]\s*(/?[a-z][\w-]*(?:/[\w{}.-]+)*|/[\w{}./-]+)/?\W*')
+# "POST: ~base~/v1/pay": whatever stands in front of the path means the server. A domain does not, it is part of the address.
+BEHIND_ANYTHING = re.compile(rf'(?i)^\W*(?:HTTPS?\s+)?({VERB})\b[\s:|–-]+([^\s/:]{{1,40}}(?: [^\s/:]{{1,20}})?)(/[\w{{][^\s"\'<>|]*)\W*$')
+PLACE_ONLY = re.compile(rf'(?i)\W*?((?:\$?\{{\{{?[\w .-]{{1,40}}\}}?\}}|<[\w .-]{{1,40}}>|\[[\w .-]{{1,40}}\])(?::\d+)?/[\w{{][^\s"\'<>|]*)\s*(?:[(\[]?({VERB})[)\]]?)?\W*')
 METHOD_ONLY = re.compile(rf'(?i)\b(?:method|verb|request type)\b\W{{0,6}}(?:type\W{{0,4}}|used\W{{0,4}}|is\W{{0,3}}|https?\W{{0,3}})?({VERB})\b')
 NOT_AN_API = re.compile(r'(?i)w3\.org|xmlsoap\.org|schemas\.|/xmlschema|example\.com/docs|github\.com|wikipedia|\.(?:png|jpe?g|gif|pdf|docx?|xsd|css|js)$')
 
@@ -146,6 +162,11 @@ def clean_address(link):
     while link.endswith((')', ']', '}')) and link.count(link[-1]) > link.count({')': '(', ']': '[', '}': '{'}[link[-1]]):
         link = link[:-1].rstrip('.,;:*`')
     return link
+
+
+def place(link):
+    """The address without its server, for an API that has no other name: "/api/login" of "https://host/api/login" and of "{baseurl}/api/login"."""
+    return re.sub(r'^https?://[^/]+|^(?:\$?\{\{?[^{}/]*(?:ur[li]|host|server|domain|base)[^{}/]*\}?\}|<[^<>/]*(?:ur[li]|host|server|domain|base)[^<>/]*>)(?=/)', '', link, flags=re.I)
 
 
 def route(url):
@@ -287,6 +308,10 @@ def is_required(text, heading):
     return True if yes else False if no else None
 
 
+def cell_at(row, index):
+    return (row[index] or '').strip() if index is not None and index < len(row) else ''
+
+
 def row_text(row):
     """A table row as one line of text, the same way document_text() writes it."""
     return ' | '.join(re.sub(r'\s+', ' ', cell).strip() for cell in row if cell and cell.strip())
@@ -323,6 +348,72 @@ def direction_column(rows, header):
     return None
 
 
+PLACES = {'path': r'(?:in )?(?:the )?(?:path|route|uri|url path)(?: ?(?:param(?:eter)?|variable|segment)s?)?', 'query': r'(?:in )?(?:the )?(?:query|url|query ?string)(?: ?(?:string|param(?:eter)?|variable)s?)?', 'header': r'(?:in )?(?:the )?(?:https? |request )?headers?',
+          'body': r'(?:in )?(?:the )?(?:(?:request |json )?(?:body|payload)|form ?data|form|json|formdata)(?: ?(?:param(?:eter)?|field)s?)?', 'cookie': r'cookies?'}
+PLACE_COLUMN = re.compile(r'(?:in|where|place|part|location|located(?: in)?|position|source|kind|type|(?:param(?:eter)?|field|request|variable) ?(?:type|kind|location|place|position|in|part)|(?:passed|sent|send|goes) ?(?:in|as|via|through|to)|transport|level)')
+# What a printed Swagger page has in the first column: "accountNumber * required string (path)".
+PRINTED = re.compile(r'(?P<name>[A-Za-z_$][\w.$\[\]-]*)\s*(?P<star>\*)?\s*(?P<required>required)?\s*(?P<type>string|integer|number|boolean|object|file|array(?:\[\w*\])?)?\s*(?:\(\$?[\w-]+\))?\s*\((?P<place>path|query|header|body|formData|cookie)\)', re.I)
+
+
+def place_of(text):
+    """path, query, header, body or cookie, as a table says where a field goes. None when this says nothing of the kind."""
+    said = re.sub(r'\s+', ' ', english(str(text or '')[:60])).strip(' .()').lower()
+    return next((place for place, pattern in PLACES.items() if re.fullmatch(pattern, said)), None)
+
+
+def place_column(rows, header):
+    """The column that says for each field where it goes: into the path, behind the question mark, into a header or the body."""
+    for index, title_ in enumerate(rows[0]):
+        if index in (header.get('name'), header.get('required')) or not PLACE_COLUMN.fullmatch(re.sub(r'\s+', ' ', english(str(title_)[:60])).strip(' :*?').lower()):
+            continue
+        values = [row[index] for row in rows[1:] if index < len(row) and (row[index] or '').strip()]
+        if values and sum(place_of(value) is not None for value in values) >= .8 * len(values):
+            return index
+    return None
+
+
+def printed(rows):
+    """The rows of a printed Swagger page with a column for everything that its first column says at once."""
+    found = [PRINTED.fullmatch(re.sub(r'\s+', ' ', row[0] or '').strip()) for row in rows[1:]]
+    if len(rows) < 2 or not rows[0] or not found or not all(found) or 'name' not in columns(rows[0]):
+        return rows
+    rest = [[cell for cell in row[1:]] for row in rows]
+    return [[rows[0][0], 'Type', 'Required', 'In', *rest[0]]] + [[one['name'], one['type'] or '', 'Yes' if one['star'] or one['required'] or one['place'].lower() == 'path' else 'No', one['place'], *more] for one, more in zip(found, rest[1:], strict=True)]
+
+
+def stacked(rows):
+    """The rows of a table that has the type and the need of a field below its name, "email / string / mandatory", with a column for each, and as they stand there."""
+    header = columns(rows[0]) if rows and rows[0] else {}
+    if 'name' not in header or len(rows) < 2 or {'type', 'required'} <= header.keys():
+        return rows, rows
+    at, found, whole, shown = header['name'], [], [], rows[:1]
+    kind_only = lambda cell: bool(cell.strip()) and all(len(part.strip()) > 2 and (TYPE_WORD.fullmatch(part.strip()) or NEED_WORD.fullmatch(part.strip())) for part in cell.strip().split('\n'))
+    # A field can be called "date" or "number", but hardly "string" or "mandatory".
+    if not any(re.fullmatch(r'(?i)string|str|varchar\d?|int(?:eger)?|decimal|alphanumeric|numeric|bool(?:ean)?|mandatory|optional|required|conditional', part.strip(' ,;:()[]')) for row in rows[1:] if at < len(row) for part in re.split(r'\s+', row[at] or '')):
+        return rows, rows
+    for row in rows[1:]:
+        # Without lines, or over the end of a page, the type stands in a row of its own, beside the next lines of the description.
+        if whole and at < len(row) and kind_only(row[at] or '') and at < len(whole[-1]) and not kind_only(whole[-1][at] or ''):
+            whole[-1] = [f'{one}\n{two}' if index == at else f'{one} {two}'.strip() for index, (one, two) in enumerate(zip([cell or '' for cell in whole[-1]], [cell or '' for cell in row]))]
+        else:
+            whole.append(row)
+            shown.append(row)
+    for row in whole:
+        parts = [part.strip(' ,;:()[]') for part in re.split(r'\n', row[at] if at < len(row) and row[at] else '') if part.strip(' ,;:()[]')]
+        if len(parts) == 1:
+            parts = parts[0].split()  # "email string mandatory" in one line.
+        kinds = []
+        while len(parts) > 1 and len(kinds) < 4 and (TYPE_WORD.fullmatch(parts[-1]) or NEED_WORD.fullmatch(parts[-1]) or re.search(r'\d', parts[-1]) and SIZE_WORD.fullmatch(parts[-1])):
+            kinds.append(parts.pop())
+        need = next((kind for kind in kinds if NEED_WORD.fullmatch(kind)), '')
+        found.append((''.join(parts), next((kind for kind in kinds if kind != need and TYPE_WORD.fullmatch(kind)), ''), need, next((kind for kind in kinds if kind != need and not TYPE_WORD.fullmatch(kind)), '')))
+    named = [one for one in found if one[0]]
+    if not named or sum(bool(one[1] or one[2]) for one in named) < .6 * len(named) or not any(one[1] for one in named) and any(len(one[0]) < 3 for one in named):
+        return rows, rows
+    more = [(title_, index) for title_, index, kind in (('Type', 1, 'type'), ('Mandatory', 2, 'required'), ('Length', 3, 'length')) if kind not in header and any(one[index] for one in found)]
+    return [[*rows[0], *(title_ for title_, _ in more)]] + [[*row[:at], one[0] or (row[at] if at < len(row) else ''), *row[at + 1:], *[''] * (len(rows[0]) - len(row)), *(one[index] for _, index in more)] for row, one in zip(whole, found)], shown
+
+
 def field_sides(rows, way=None):
     """[(request, response or None, fields)] of a field table. A row with nothing but "Response" starts the other side.
 
@@ -330,12 +421,19 @@ def field_sides(rows, way=None):
     message = document_iso.numbered(rows)
     if message:
         return document_iso.sides(rows, *message, row_text)
+    shown, rows = rows, printed(rows)
+    if rows is shown:
+        rows, shown = stacked(rows)
+    said_as = {id(new): old for new, old in zip(rows, shown, strict=True)} if rows is not shown else {}
     head = next((i for i, row in enumerate(rows[:3]) if len(columns(row)) >= 2 and 'name' in columns(row)), None)
     if head is None:
         return []
     header = columns(rows[head])
     lead = role_of(' '.join(c for c in rows[head - 1] if c)) if head else None
     way = direction_column(rows[head + 1:], header) if way is None else way
+    where, spot = place_column(rows[head:], header), None
+    if where is not None and header.get('type') == where:
+        del header['type']  # "Type: query" is where it goes, and not what it is.
     said = role_of(rows[head][header['name']])
     sides, side = {}, lead[0] if lead else said[0] if said else None
     cell = lambda row, kind: (row[header[kind]] or '').strip() if kind in header and header[kind] < len(row) else ''
@@ -345,9 +443,12 @@ def field_sides(rows, way=None):
     for row in rows[head + 1:]:
         filled = [c for c in dict.fromkeys(c.strip() for c in row if c and c.strip())]
         if len(filled) == 1 and len(row) > 1:
+            spot = 'query' if in_address(filled[0]) else place_of(filled[0]) if place_of(filled[0]) in ('body', 'header') else spot
+            if in_address(filled[0]) or place_of(filled[0]) in ('body', 'header'):
+                continue
             turned = role_of(filled[0])
             if turned and turned[2]:
-                side = turned[0]
+                side, spot = turned[0], None
                 continue
         if columns(row) == header:
             continue  # The header again, on the next page.
@@ -362,7 +463,10 @@ def field_sides(rows, way=None):
         if len(re.findall(r'[A-Za-z]+', written)) > 5 and ' ' in written.strip():
             continue  # A sentence in the first column.
         # The row as it reads in the document: evidence for every rule taken from it.
-        item = {'name': name, 'evidence': row_text(row)}
+        item = {'name': name, 'evidence': row_text(said_as.get(id(row), row))}
+        place = place_of(cell_at(row, where)) if where is not None else spot
+        if place:
+            item['place'] = place
         kind = english(cell(row, 'type')).lower()
         if re.search(r'bool', kind):
             item['type'] = 'boolean'
@@ -415,7 +519,7 @@ def field_sides(rows, way=None):
             continue
         if way is not None and way < len(row) and row[way].strip():
             last = way_of(row[way]) or last
-        for one in {'both': ('request', 'response')}.get(last, (last,)) if way is not None and last else (side,):
+        for one in ('request',) if place else {'both': ('request', 'response')}.get(last, (last,)) if way is not None and last else (side,):
             sides.setdefault(one, []).append(dict(item))
     return [(one, fields) for one, fields in sides.items() if fields]
 
@@ -424,6 +528,8 @@ def field_sides(rows, way=None):
 
 TYPE_WORD = re.compile(r'(?i)(?:string|str|varchar|char|text|alphanumeric|alphabetic|alpha|an|int(?:eger)?|long|short|number|numeric|decimal|double|float|bigdecimal|money|bool(?:ean)?|date(?:-?time)?|timestamp|time|object|json|array|list|enum|uuid|guid|map|any)'
                        r'(?:\s*[(\[<]\s*[\w .,:-]*\s*[)\]>]|\[\])?(?:\s+(?:of|array of)\s+\w+)?')
+# "- givenName (string, mandatory):" is a field that nothing is said about, and no title.
+_FIELD_WITH_TYPE = re.compile(r'(?i)\W*[A-Za-z_@$][\w.@$\[\]-]*\s*[(\[|–-]+\s*(?:string|str|varchar|char|text|alphanumeric|int(?:eger)?|long|number|numeric|decimal|double|float|bool(?:ean)?|date(?:-?time)?|timestamp|array|list|object|enum)\b')
 NEED_WORD = re.compile(r'(?i)(?:m|o|c|mandatory|required|optional|conditional|compulsory|always|not required|not mandatory|obligatoire|facultatif|obrigat[oó]rio|opcional|oui|non|yes|no)')
 SIZE_WORD = re.compile(r'(?i)(?:(?:max(?:imum)?|min(?:imum)?|length|len|size)\W*)*\d{1,4}(?:\s*(?:-|–|to|\.\.)\s*\d{1,4})?(?:\s*(?:chars?|characters|digits))?')
 FIELD_LINE = re.compile(r"""\s*(?P<bullet>(?:[•*·▪‣◦●○■o–-]|\d{1,2}[.)]|[a-z][.)])\s+)?(?P<quote>[`*_"']{0,3})(?P<name>[A-Za-z_@$][\w.@$-]{0,60}(?:\[\w*\][\w.]*)?)[`*_"']{0,3}(?P<star>\s?\*)?(?P<rest>(?:\s*[(\[:|=,–—-]|\s+(?=[A-Za-z])).*)?""")
@@ -550,7 +656,7 @@ class Sections:
         self.forget()
 
     def forget(self):
-        self.role, self.failed, self.label, self.used, self.in_headers = None, False, False, True, False
+        self.role, self.failed, self.label, self.used, self.in_headers, self.in_address = None, False, False, True, False, False
 
     # ------------------------------------------------ APIs
 
@@ -579,7 +685,7 @@ class Sections:
         if not name or is_generic(name) or len(name) > 90 or SAMPLE.search(value):
             return
         item = self.current
-        begun = item is None or item.get('part') or item['url'] or item['request'] or item['response'] or any(item['tables'].values()) or item.get('given') or item['base'] == self.document and len(self.operations) == 1
+        begun = item is None or item.get('part') or item['url'] or item['request'] or item['response'] or any(item['tables'].values()) or item['carried'] or item.get('given') or item['base'] == self.document and len(self.operations) == 1
         known = self.names.get(key(name))
         if known is not None and known is not item:
             self.current = known
@@ -597,7 +703,7 @@ class Sections:
         role, failed, label = found
         if not label and self.label and not self.used:
             return  # A sentence between a label and its sample changes nothing.
-        self.role, self.failed, self.label, self.used, self.in_headers = role, failed, label, False, False
+        self.role, self.failed, self.label, self.used, self.in_headers, self.in_address = role, failed, label, False, False, False
 
     def address(self, method, link, page, rank, environment=''):
         """rank: 3 a method with its address, 2 a labelled address, 1 one that a sentence mentions. environment: 'UAT', 'Production' or ''."""
@@ -618,14 +724,14 @@ class Sections:
         if item is not None and link and item['url'] and not same_address(item['url'], link):
             if rank == 3 and item['rank'] == 3 and (item['request'] or item['response']):
                 # A second address after a sample is another API in the same section.
-                item = self.start(self.pending or f'{method} {re.sub(r"^https?://[^/]+", "", link)}'.strip()[:90], page, level=item['level'], number=item['number'])
+                item = self.start(self.pending or f'{method} {place(link)}'.strip()[:90], page, level=item['level'], number=item['number'])
             elif rank <= item['rank']:
                 return
             else:
                 item['url'] = ''
         if item is not None and item.get('part') and link and rank >= 2:
             # "Error responses" and other shared parts have no address: the next API begins here.
-            item = self.start(self.pending or f'{method} {re.sub(r"^https?://[^/]+", "", link)}'.strip()[:90], page, level=item['level'])
+            item = self.start(self.pending or f'{method} {place(link)}'.strip()[:90], page, level=item['level'])
         item = item or self.open(page)
         if link and (not item['url'] or link.startswith('http') and not item['url'].startswith('http') and not re.match(r'[{<\[]', item['url']) and rank >= item['rank']):
             if item['url'] and re.fullmatch(r'(?i)https?://[^/?#]+/?', link):
@@ -669,6 +775,14 @@ class Sections:
         prose = IN_PROSE.search(text)
         if prose:
             self.address(prose[1], prose[2], page, 2, environment)
+            return True
+        alone = PLACE_ONLY.fullmatch(text)
+        if alone:
+            self.address(alone[2] or '', alone[1], page, 2, environment)  # The address in a line of its own, below "POST".
+            return True
+        behind = BEHIND_ANYTHING.match(text)
+        if behind and not document_links.tail(behind[2].strip()):
+            self.address(behind[1], behind[3], page, 3, environment)
             return True
         alone = METHOD_ONLY.search(text)
         if alone:
@@ -716,6 +830,9 @@ class Sections:
         side = role
         if role == 'response':
             looks_bad = looks_failed(payload, fmt)
+            if item['response'] is not None and not failed and not item['errorResponse'] and item['response']['format'] == fmt:
+                said = [by_path(one, fmt) for one in (item['response']['payload'], payload)]
+                looks_bad = looks_bad or bool(yes_and_no(*said))
             if failed or looks_bad and item['response'] is not None:
                 side = 'errorResponse'
                 item['errorResponse'] = item['errorResponse'] or record
@@ -809,6 +926,7 @@ class Sections:
         self.role, self.failed, self.label, self.used = 'request', False, True, False
         found = next((one for one in find_payloads(command.body) if one[2] is not None), None) if command.body else None
         if found:
+            item['bodied'] = True
             self.sample(found[1], found[2], found[3], page)
         elif command.fields:
             self.sample('JSON', dict(command.fields), ['read key=value pairs as fields'], page)
@@ -836,6 +954,10 @@ class Sections:
         if self.on_the_wire(text, page) or len(text) > 1000:
             return
         bare = text.strip()
+        if in_address(bare):
+            self.side(('request', False, True))
+            self.in_address = True
+            return
         if self.expect:
             wanted, self.expect = self.expect, None
             if wanted == 'method' and re.fullmatch(rf'(?i){VERB}\W*', bare):
@@ -1001,12 +1123,12 @@ class Sections:
             if rest and not is_generic(rest) and not re.fullmatch(r'\(.*\)|\W*(?:authenticated|public|private|internal|deprecated|new|beta|optional|no auth\w*)\W*', around, re.I):
                 name = rest
             elif item is not None and not item['url'] and not (item['request'] or item['response']) and (self.deeper(level, number, item) or level is None) and item['base'] != self.document:
-                item['took'] = f'{method} {link}'[:90]
+                item['took'] = f'{method} {place(link)}'[:90]
                 self.address(method, link, page, 3)
                 self.keep(text)
                 return
             else:
-                name = f'{method} {link}'[:90]
+                name = f'{method} {place(link)}'[:90]
         beside = URL.search(name) if not found else None
         if beside:
             # "Account Validation (https://...)": a name, and where the API is.
@@ -1039,14 +1161,14 @@ class Sections:
             self.document, self.titled = name, level is None or above.count(level) == 1 and level == min(above)
         bare, about = split_role(name)
         bare = bare or name
-        only = found and name == f'{method} {link}'[:90]
+        only = found and name == f'{method} {place(link)}'[:90]
         known = next((o for o in self.operations if o['url'] and o['method'] in ('', method) and route(o['url']) == route(link) and place_query(o['url']) == place_query(link)), None) if only else self.names.get(key(bare))
         parent = item
         while parent is not None and not self.deeper(level, number, parent):
             parent = parent['part_of']
         if known is not None and bare == name and known['part_of'] is not None and known['part_of'] is not parent and parent is not None and not re.match(r'(?i)(?:appendi|annex)', parent['name']):
             known = None  # "Limits" below every API is a part of each of them. In an appendix it is the API itself.
-        if parent is not None and parent.get('took') and found and name == f'{method} {link}'[:90]:
+        if parent is not None and parent.get('took') and found and name == f'{method} {place(link)}'[:90]:
             # The heading above names a group of addresses, not only the first one.
             parent['name'], parent['took'] = parent['took'], None
         if known is not None and (known is not item or bare != name or found):
@@ -1083,7 +1205,7 @@ class Sections:
             block = blocks[at]
             text = block.text.strip()
             return block.kind == 'text' and '\n' not in text and len(text) <= 100 and bool(TITLE.fullmatch(text)) and len(text.split()) <= 11 and not label_kind(text) and not is_generic(title(text)) \
-                and not re.search(r'[A-Za-z0-9)]\.(?: |$)|\b(?:is|are|will|must|should|please|the following)\b', text) and not PART.fullmatch(title(text)) and not ASIDE.fullmatch(title(text)) and not ENDPOINT.search(text) and not (role_of(text) or (0, 0, 0))[2]
+                and not re.search(r'[A-Za-z0-9)]\.(?: |$)|\b(?:is|are|will|must|should|please|the following)\b', text) and not PART.fullmatch(title(text)) and not ASIDE.fullmatch(title(text)) and not ENDPOINT.search(text) and not (role_of(text) or (0, 0, 0))[2] and not re.fullmatch(rf'\W*(?:{VERB}|HTTPS?)\W*', text) and not _FIELD_WITH_TYPE.match(text)
         def ahead(at):
             for j in range(at + 1, min(at + 9, len(blocks))):
                 block = blocks[j]
@@ -1201,12 +1323,21 @@ class Sections:
             item['headers'] += [f for _, fields in sides for f in fields if f['name'].lower() not in {h['name'].lower() for h in item['headers']}]
             self.in_headers = False
             return
+        placed = self.in_address or any(f.get('place') for _, fields in sides for f in fields)
         for side, fields in sides:
             side = side or self.role
+            item['headers'] += [f for f in fields if f.get('place') in ('header', 'cookie') and f['name'].lower() not in {h['name'].lower() for h in item['headers']}]
+            there = [f for f in fields if f.get('place') in ('path', 'query') or self.in_address and not f.get('place')]
+            item['carried'] += there
+            fields = [f for f in fields if f not in there and f.get('place') not in ('header', 'cookie')]
+            if not fields:
+                continue
             if side:
                 item['tables'][side] += fields
             else:
                 item['open_tables'].append(fields)
+        if placed and (self.in_address or item['method'] == 'GET'):
+            self.forget()  # What comes next is no part of the address, and a GET has nothing else to send.
 
     def matrix(self, rows, service, header, page):
         """One table with the fields of all APIs, and the name of the API in a column of its own."""
@@ -1387,6 +1518,7 @@ class Sections:
             for side in ('request', 'response'):
                 item['tables'][side] += part['tables'][side]
             item['open_tables'] += part['open_tables']
+            item['carried'] += part['carried']
             item['headers'] += [h for h in part['headers'] if h['name'].lower() not in {g['name'].lower() for g in item['headers']}]
             item['url'], item['method'] = item['url'] or part['url'], item['method'] or part['method']
             item['text'] += part['text']
@@ -1418,7 +1550,7 @@ class Sections:
                 give(item, part)
         # An address below a title such as "Partner API", which names no API, is where all of them are.
         first, rest = self.operations[0] if self.operations else None, [o for o in self.operations[1:] if filled(o) and id(o) not in gone]
-        if first and first['url'] and first['level'] is None and not first.get('listed') and not (filled(first) or any(first['tables'].values()) or first['open_tables']) and rest and not any(o['url'] for o in rest):
+        if first and first['url'] and first['level'] is None and not first.get('listed') and not (filled(first) or any(first['tables'].values()) or first['open_tables'] or first['carried']) and rest and not any(o['url'] for o in rest):
             for item in rest:
                 item['url'], item['environment'], item['others'], item['inherited'] = first['url'], first['environment'], list(first['others']), True
         # A table that lists the APIs describes the ones that have a section of their own.

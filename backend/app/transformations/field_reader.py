@@ -55,6 +55,12 @@ def tokens(text, known=None):
             found.append('#' if len(word) > 2 else word)
             continue
         said = _one(word)
+        if known is not None and said not in known and len(one) > 3 and one.upper() == one:
+            # “MSGID of the transfer”: the name of a field in a sentence is read like any name.
+            named = words(one)
+            if len(named) > 1 and all(part in known for part in named):
+                found += named
+                continue
         if known is not None and said not in known and one[:1].isupper() and word not in JOINS:
             said = 'BRAND'
         if found and (found[-1], word) in PAIRS:

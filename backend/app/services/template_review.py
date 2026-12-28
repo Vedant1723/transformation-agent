@@ -28,6 +28,7 @@ KINDS = {
     'number': ('Account number changed', 'The number of a meter, a policy or an account gets another start, as if it were a phone number. The partner gets the number of somebody else.'),
     'always': ('Always answers success', 'The answer to our side is a fixed success. When this partner reports a failure in its reply, nobody notices.'),
     'typo': ('Field name with a typo', 'A letter is different from the field that the other templates use, so it is probably empty.'),
+    'beside': ('Asks for one field and sends another', 'A value is only sent when a different field is there. When that one is missing, the value is missing too, although we have it.'),
     'bare': ('References without braces', 'FreeMarker prints $body.x as that text. Only ${body.x} becomes the value.'),
     'reference': ('A payment without a reference of ours', 'When it is sent twice, the partner cannot tell that it is the same payment.'),
     'secret': ('A password or key in the template', 'Everyone who can read the template can read it, and changing it means changing the template.'),
@@ -95,6 +96,12 @@ def look(direction, template, target_format, rows=None, address='', headers=None
     for name, value in fixed.items():
         if matching.SECRETS.search(str(matching.leaf(_path(name)))) and len(value.strip()) >= 4 and value.strip().lower() not in PLACEHOLDERS:
             found.append({'kind': 'secret', 'field': name})
+    for row in rows:
+        one = row.rule['branches'][0] if row.rule and len(row.rule['branches']) == 1 and row.rule['else'] == '' and not row.rule.get('else_from') else {}
+        asks, sends = one.get('field', ''), one.get('from')
+        # “When payer is there, payer.name” is no mistake.
+        if one.get('operator') == 'exists' and sends and not one.get('also') and sends != asks and not sends.startswith(asks + '.'):
+            found.append({'kind': 'beside', 'field': row.target, 'asks': asks, 'like': sends})
     known = all(row.how in ('direct', 'changed', 'fixed', 'made', 'combined', 'empty') for row in rows)
     parts = {roles.role(_path(name))[0] for name in reads}
     made = any(row.how == 'made' and roles.by_name(_path(row.target))[0] == 'reference' for row in rows)
@@ -184,6 +191,8 @@ def said(finding, known=None):
     if kind == 'typo':
         uses = (known or {}).get(finding['like'], 0)
         return f"It uses {field}, and nobody else does. {str(uses) + ' templates use ' if uses else 'The usual name is '}{finding['like']}."
+    if kind == 'beside':
+        return f"{leaf} is filled from {finding['like'].split('.')[-1]}, and only sent when {finding['asks'].split('.')[-1]} is there."
     if kind == 'bare':
         count = finding.get('count', 1)
         return f"{count} reference{' has' if count == 1 else 's have'} no braces, such as ${field}, so {'it is' if count == 1 else 'they are'} sent as that text."

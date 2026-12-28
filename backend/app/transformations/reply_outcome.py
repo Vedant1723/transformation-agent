@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 
 from app.transformations import billing_terms, contracts, matching, roles
 from app.transformations.document_codes import BAD
+from app.transformations.document_payloads import yes_and_no
 from app.transformations.languages import english
 
 PENDING = re.compile(r'(?i)pending|await|waiting|unconfirmed|queued|initiated|scheduled|submitted|\bnew\b|processing|in[ _-]?pro(?:gress|cess)|not[ _-]?started|on[ _-]?hold|requires|unspecified|'
@@ -176,18 +177,24 @@ def main_rule(rule, good, bad, status, preset, known):
             # A sample that was made from a schema has false everywhere. "error": false is the good one, though.
             good_one = 'false' if _words(name) & TROUBLE else 'true'
             return decide({'field': name, 'operator': 'eq', 'value': good_one, 'then': yes}, no), is_(value, good_one)
-        if state and preset in ABOUT_THINGS and _words(name) & (STATES | {'result'}) and not _split(value) & WORKED:
+        if state and preset in ABOUT_THINGS and _words(name) & (STATES | {'result'}) and not _split(value) & DID:
             other = bad.get(name)
             if _is_word(other) and not re.search(r'(?i)\b(?:active|paid|open|closed|enabled)\b', other):
                 return decide({'field': name, 'operator': 'eq', 'value': other, 'then': no}, yes), False
             if not PENDING.search(value):
                 return filled(name), False
+        elif state and preset in ABOUT_THINGS and _split(value) & DID and not _split(value) & WORKED and not PENDING.search(value):
+            return rule, False  # "delivered": a good word, only an unusual one.
         elif not state or not PENDING.search(value) and value in meanings(value, known.listed.get(name), name)[0]:
             return rule, True
     # Names that are not English, such as codeRetour, or a word for success that is known everywhere.
     tells = matching.indicator({name: (_path(name), value) for name, value in good.items() if not _of_an_error(name, value)})
     if tells and not (bad and bad.get(tells[0]) == tells[1]):
         return matching.outcome(status['field'], yes, tells) | {'else': no}, matching.certain(yes, tells)
+    # "answer": "OK", where the failed answer has "NO": whatever it is called, it says how it went.
+    pair = yes_and_no({name: value for name, value in good.items() if not _in_list(name)}, bad or {})
+    if pair and not isinstance(good[pair], bool):
+        return decide({'field': pair, 'operator': 'eq', 'value': good[pair], 'then': yes}, no), True
     # The state of a payment, from what the document says about its values. One that is still pending is no success.
     states = [name for name in _states(good, known) if preset not in ABOUT_THINGS or _of_the_call(name)]
     for name in sorted(states, key=lambda name: not explained(name)):

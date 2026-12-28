@@ -7,7 +7,7 @@ stands after "names:" is how partners call such a field. Everything here was wri
 SLOTS = {
     # Who is who. In a partner's document "you" is us, and "we" is the partner.
     'payer': 'customer|customer|payer|subscriber|client|person who pays|person paying|user|sender|buyer|paying customer|end user|consumer|depositor|initiator|member|account holder|wallet holder|paying party|payor|remitter|person who made the payment',
-    'whom': 'customer|customer|subscriber|consumer|client|member|student|pupil|learner|patient|tenant|taxpayer|policy holder|policyholder|borrower|insured person|farmer|passenger|player|donor|resident|owner|house owner|employee|citizen|applicant|household|guest|property owner|account holder|user|beneficiary',
+    'whom': 'customer|customer|subscriber|consumer|client|member|student|pupil|learner|patient|tenant|taxpayer|policy holder|policyholder|borrower|insured person|farmer|passenger|player|donor|resident|owner|house owner|employee|citizen|applicant|household|guest|property owner|account holder|user|beneficiary|rider|saver|child|parent|driver|worker|viewer|teacher|trader|fisherman|pensioner|contributor|shareholder|landlord',
     'receiver': 'receiver|recipient|beneficiary|person who receives it|person who gets the airtime|person to be credited|payee|friend|person getting the bundle|receiving party|destination|line that is topped up|person the money is sent to',
     'us': 'partner|client|caller|operator|mobile operator|mobile money operator|MNO|telco|bank|aggregator|merchant|third party|channel partner|vendor|sender|originator|wallet provider|PSP|integrator|calling system|client application|paying institution|agent system|payment provider|gateway|acquirer|collecting agent|financial institution|bank or operator',
     'them': 'biller|provider|utility|company|school|authority|our system|the core system|the billing system|the server|the platform|BRAND|BRAND|BRAND|the insurer|the council|the merchant|the back office|the host',
@@ -27,6 +27,8 @@ SLOTS = {
     'package': 'package|bundle|data bundle|bouquet|plan|tariff|subscription plan|product|offer|airtime product|service package|channel package|cover|fund|class of travel|ticket type',
     'ccy': 'KES|UGX|TZS|RWF|ZMW|NGN|MWK|USD|XAF|CDF|XOF|GHS|MZN|MGA|SCR',
     'country': 'Kenya|Uganda|Tanzania|Rwanda|Zambia|Nigeria|Malawi|Chad|Niger|Gabon|Madagascar|Congo',
+    # What has a number that someone reads from it.
+    'thing2': 'lamp|kit|solar panel|solar home system|pump|water pump|gas cylinder|stove|fridge|generator|gadget|box|tank|tap|gate|house|room|shop|stall|kiosk|boat|bus|taxi|motorbike|tractor|parking bay|locker|library card|travel card|loyalty card|gift card|season ticket|bracelet|tag|sticker|label|badge|register|passbook|savings book|farm|cow|field|grave|seat|unit|device|machine|battery|modem|router|sim card|line|set-top box|dish|satellite dish|cage|plot|bicycle',
     'inst': 'school|company|hospital|institution|organisation|utility|shop|university|college|church|council|authority|clinic|business|ministry|department|merchant|biller|supplier|service provider|bank|insurer|fund|landlord|estate|outlet',
     'n': '10|12|15|20|25|30|32|36|40|50|64|100|255',
 }
@@ -434,7 +436,13 @@ Unique id of the user in your system
 Id for the account
 ID único do cliente no seu sistema
 Identifiant unique du client dans votre système
-names: account accountNumber accountNo acctNo account_id customerNumber customer_no customerId customerRef customerReference custRef meterNumber meterNo meter smartcard smartCardNumber iuc decoderNo policyNumber policyNo studentNumber studentId regNo registrationNumber admissionNo memberNo membershipNumber loanAccount loanId loanNo contractNo cardNumber billNumber billRef invoiceNo invoiceNumber controlNumber control_no PRN prn tin plateNumber plotNumber serialNumber propertyId consumerNo subscriberNo subscriberId reference referenceNumber payRef orderId order.id bookingRef BillCtrNum accountReference AccountNo farmerCode employerNo numeroCompteur numeroClient numAbonne refClient codeClient contrat numeroFacture numeroContador numeroCliente conta referencia clientNumber destinationAccount creditAccount toAccount houseNo standNo utilityref vehicleReg patientId playerId userId identifier cust CUSTNO ACNO acno meterSerial MeterSerial plate numAbonne loan policy student billRef BILLNO acc a/c accno tenant_code advice.customer customer partyIdentifier utilityAccount consumer hhid CreditorAccount.Identification DebtorAccount.Identification iban beneficiaryAccountNumber BillRefNumber PayCtrNum paymentCode employerNo utilityref utilityAccount custRef ref_abonne strPRN customerCode billersCode customerIdentifier param1
+Member number
+The member number
+The number of the member
+Member No.
+Member number of the person who pays
+Number of the member in the group
+names: mem memNo mbrNo account accountNumber accountNo acctNo account_id customerNumber customer_no customerId customerRef customerReference custRef meterNumber meterNo meter smartcard smartCardNumber iuc decoderNo policyNumber policyNo studentNumber studentId regNo registrationNumber admissionNo memberNo membershipNumber loanAccount loanId loanNo contractNo cardNumber billNumber billRef invoiceNo invoiceNumber controlNumber control_no PRN prn tin plateNumber plotNumber serialNumber propertyId consumerNo subscriberNo subscriberId reference referenceNumber payRef orderId order.id bookingRef BillCtrNum accountReference AccountNo farmerCode employerNo numeroCompteur numeroClient numAbonne refClient codeClient contrat numeroFacture numeroContador numeroCliente conta referencia clientNumber destinationAccount creditAccount toAccount houseNo standNo utilityref vehicleReg patientId playerId userId identifier cust CUSTNO ACNO acno meterSerial MeterSerial plate numAbonne loan policy student billRef BILLNO acc a/c accno tenant_code advice.customer customer partyIdentifier utilityAccount consumer hhid CreditorAccount.Identification DebtorAccount.Identification iban beneficiaryAccountNumber BillRefNumber PayCtrNum paymentCode employerNo utilityref utilityAccount custRef ref_abonne strPRN customerCode billersCode customerIdentifier param1
 
 [amount]
 {amount}
@@ -1337,7 +1345,7 @@ Transaction id on the side of BRAND
 Id for the request that {them} made
 The id that {them} gave to this request
 {them}'s id for the request
-names: receipt receiptNumber receiptNo receipt_no transactionId reference providerReference billerReference partnerReference confirmationNumber confirmationCode approvalCode authCode authorizationCode orderId payoutId depositId creditId postingId contributionId renewalId saleId paymentId id internalId internalReference systemRef hostRef vendRef voucherNo journalNo billerTxnId providerTransactionId gatewayRef txnNo ticketNo recordId numeroRecu quittance recibo referenceExterne posting ourReference transaction_ref HREF rcpt permit settlementId documentNumber starviewId rentReceipt ticketNumber numTransaction journal docNo receiptRef certificateNo coverNote fulfilment permitNo proofNumber postingRef transactionRef beepTransactionID financialTransactionId airtel_money_id num_quittance
+names: receipt receiptNumber receiptNo receipt_no transactionId reference providerReference billerReference partnerReference confirmationNumber confirmationCode approvalCode authCode authorizationCode orderId payoutId depositId creditId postingId contributionId renewalId saleId paymentId id internalId internalReference systemRef hostRef vendRef voucherNo journalNo billerTxnId providerTransactionId gatewayRef txnNo ticketNo recordId numeroRecu quittance recibo referenceExterne posting ourReference transaction_ref HREF rcpt permit settlementId documentNumber starviewId rentReceipt ticketNumber numTransaction journal docNo receiptRef bookingNumber bookingNo bookingId bookingRef booking entryNumber entryNo postingNumber postingNo saleNumber voucherNumber confirmationNo confirmationId slipNo journalNumber movementId operationNumber bookedUnder ledgerNo certificateNo coverNote fulfilment permitNo proofNumber postingRef transactionRef beepTransactionID financialTransactionId airtel_money_id num_quittance
 
 [earlier value]
 {id} returned by the {lookup}
@@ -1604,13 +1612,11 @@ End time of the trip
 Time when the session ends
 Time at which the code expires
 Expiration timestamp
-Value date
 Value date of the credit
 Value date of the debit
 Date on which the account will be debited
 Date on which the money is credited
 Settlement date
-Booking date
 Date of the appointment
 First day that is shown
 Last day that is shown
@@ -1704,7 +1710,7 @@ Name of the person who orders
 Name in full of the {whom}
 Given name and family name
 First name and family name of the {whom}
-names: customerName customer_name name fullName fullname accountName accountHolder payerName payer_name subscriberName studentName ownerName memberName holderName clientName names custName beneficiaryName policyHolder customer.name PyrName nomClient nomComplet nom titulaire nomeCliente nome titular farmerName depositorName registeredName holder borrower.fullName cust_name acctName custNm CNAME payerNm CreditorAccount.Name DebtorAccount.Name creditorName debtorName bnfName
+names: customerName customer_name name fullName fullname accountName accountHolder payerName payer_name subscriberName studentName ownerName memberName holderName clientName names custName beneficiaryName policyHolder customer.name PyrName nomClient nomComplet nom titulaire nomeCliente nome titular farmerName depositorName registeredName holder borrower.fullName cust_name acctName custNm CNAME payerNm CreditorAccount.Name DebtorAccount.Name creditorName debtorName bnfName taxpayer taxpayerName farmer farmerName abonne memberName nomAbonne accountHolder rider pupil student
 
 [first name]
 First name
@@ -1730,7 +1736,7 @@ Given name or first name
 First or given name
 First name as in the travel document
 First name as in the passport
-names: firstName first_name givenName forename otherNames middleName prenom prenoms primeiroNome fname givenNames
+names: firstName first_name givenName forename otherNames middleName prenom prenoms primeiroNome fname givenNames otherNames OTHERNAMES other_names othername givenNames GIVEN_NAME
 
 [last name]
 Last name
@@ -1965,7 +1971,7 @@ Id that the broker gave to the third party
 Service provider id that was allocated to you
 Id of the tenant that calls
 Workspace that calls
-names: partnerId partnerCode partner clientId client_id vendorId vendorCode vendor username userName user apiUser login userId institutionId institutionCode bankCode senderId sender source sourceSystem system applicationId appId appCode agentId agentCode merchantId originator PspCode PspName channelId consumerKeyId requester requestor caller accountId partnerName codePartenaire identifiantPartenaire utilisateur utilizador codigoParceiro header.sender collectionAccount spId auth.username usr loginName partnerKey requestSource sourceId paymentVendorCode vendorNumber aggregator TerminalId PspName vendor identifiant_operateur
+names: partnerId partnerCode partner clientId client_id vendorId vendorCode vendor username userName user apiUser login userId institutionId institutionCode senderId sender source sourceSystem system applicationId appId appCode agentId agentCode merchantId originator PspCode PspName channelId consumerKeyId requester requestor caller accountId partnerName codePartenaire identifiantPartenaire utilisateur utilizador codigoParceiro header.sender collectionAccount spId auth.username usr loginName partnerKey requestSource sourceId paymentVendorCode vendorNumber aggregator TerminalId PspName vendor identifiant_operateur
 
 [secret]
 Password
@@ -2107,7 +2113,6 @@ Name of the network
 Name of the mobile network
 Name of the mobile money provider
 Name of the bank or operator
-Name of the bank
 Name of the telco
 Name of the wallet provider
 Name of the PSP
@@ -2158,7 +2163,7 @@ Operadora móvel
 Nome da operadora
 Operadora: AIRTEL, MPESA ou EMOLA
 Rede do cliente
-names: operator operatorName operatorCode network networkCode networkOperator mno mnoCode telco telcoCode provider providerCode walletProvider wallet mobileOperator bank bankName pspName psp carrier issuer operateur reseau operadora rede meta.provider collector mobileNetwork
+names: operator operatorName operatorCode network networkCode networkOperator mno mnoCode telco telcoCode provider providerCode walletProvider wallet mobileOperator pspName psp carrier issuer operateur reseau operadora rede meta.provider collector mobileNetwork
 
 [channel]
 Channel
@@ -2227,7 +2232,6 @@ Service code of the function
 Transaction code
 Transaction code of the core system
 Processing code
-Purpose of the payment
 Purpose code
 Purpose of the transfer, for example BILL_PAYMENT
 Category of the transaction
@@ -2266,7 +2270,7 @@ U50000 to vend a token, 310000 for a customer info request
 Processing code of the message
 The transaction type specified during the payment request
 Payment option of the bill: 1 - Full, 2 - Partial, 3 - Exact
-names: transactionType txnType txn_type type operation operationType action command requestType messageType serviceType transactionCode processingCode purpose purposeCode paymentPurpose category paymentCategory commandId function method txnCode typeTransaction typeOperation tipoTransacao tipo eventType paymentFor revenueType trxType documentType postingType vendType entryType txnKind DOCTYPE mti TransactionType BillPayOpt
+names: transactionType txnType txn_type type operation operationType action command requestType messageType serviceType transactionCode processingCode purposeCode category paymentCategory commandId function method txnCode typeTransaction typeOperation tipoTransacao tipo eventType paymentFor revenueType trxType documentType postingType vendType entryType txnKind DOCTYPE mti TransactionType BillPayOpt
 
 [product]
 Code of the {package}
@@ -3943,8 +3947,1742 @@ Name of the NOUN pattern
 Pattern name
 Updates that match the filter
 Balance updates of the NOUN
-names: title sort sortBy order orderBy filter query q search cursor nextCursor offset limit skip webhookId eventId fileId taskId ruleId jobId projectId resourceId resourceType entityType objectType object kind color colour make model width height weight size image photo picture logo attachment fileName content address chainId blockNumber gas publicKey certificate algorithm keyId risk score rating priority severity level points tags labels keywords metadata echo data permissions scope grantType tokenType expiresIn ttl timeout retries browser os menu position index relationship nextOfKin employer income frequency interval timezone encoding locationId departmentName grade class dependants cardToken redirectAuthToken paymentToken checkoutToken routingNumber merchantCategoryCode mcc
+names: title sort sortBy order orderBy filter query q search cursor nextCursor offset limit skip webhookId eventId fileId taskId ruleId jobId projectId resourceId resourceType entityType objectType object kind color colour make model width height weight size image photo picture logo attachment fileName content address chainId blockNumber gas publicKey certificate algorithm keyId risk score rating priority severity level points tags labels keywords metadata echo data permissions scope grantType tokenType expiresIn ttl timeout retries browser os menu position index relationship nextOfKin employer income frequency interval timezone encoding locationId departmentName grade class dependants cardToken redirectAuthToken paymentToken checkoutToken merchantCategoryCode mcc
 """
+
+# What banks, savings societies, switches and clearing houses write. Blocks with a name from above go on here.
+FIELDS += r"""
+[bank]
+Bank code
+Code of the bank
+Bank code of the {receiver}
+Code of the bank of the {receiver}
+Bank of the {receiver}
+Bank where the account is held
+Bank that holds the account
+Bank to which the money goes
+Bank that receives the {payment}
+Bank the money is sent to
+Bank id
+Bank identifier
+Bank identification code
+Bank identifier code of the {receiver}
+Bank name
+Name of the bank
+Name of the bank of the {receiver}
+Name of the bank that holds the account
+Name of the destination bank
+Destination bank
+Destination bank code
+Destination institution code
+Receiving bank
+Receiving bank code
+Receiving institution
+Beneficiary bank
+Beneficiary bank code
+Beneficiary bank name
+Beneficiary's bank
+Creditor bank
+Sort code
+Sort code of the bank
+Sort code of the branch
+Sort code of the account that is credited
+Six digit sort code
+Clearing code of the bank
+Clearing number of the receiving bank
+Routing number
+Routing number of the bank
+Routing code of the destination
+SWIFT code
+SWIFT code of the bank
+SWIFT or BIC of the {receiver}
+SWIFT BIC of the receiving institution
+BIC
+BIC code
+BIC of the bank
+BIC of the creditor agent
+Bank code as published by the central bank
+Bank code from the list of banks
+Three digit code of the bank
+Central bank code of the institution
+Branch code of the account that is credited
+Branch code of the destination account
+Branch of the {receiver}'s account
+Branch where the account was opened
+Branch where the account is domiciled
+Branch that holds the account of the {receiver}
+Home branch of the account
+Name of the branch where the account is held
+Name of the branch that keeps the account
+Financial institution of the {receiver}
+Institution that holds the account
+Which bank the account is with
+Bank chosen by the {payer}
+Bank selected by the customer
+IFSC code
+National clearing code
+Code banque
+Code de la banque
+Code de la banque du bénéficiaire
+Banque du bénéficiaire
+Banque destinataire
+Nom de la banque
+Code guichet
+Code BIC
+Código do banco
+Banco do beneficiário
+Banco de destino
+Nome do banco
+Código SWIFT
+names: bankCode bank_code bankId bank bankName destBank destinationBank destinationBankCode beneficiaryBank beneficiaryBankCode benBankCode receiverBank creditorBank sortCode sort_code swiftCode swift bic bicCode routingNumber routingCode clearingCode ifsc bc bnkCd toBank destInstCode receivingInstitution creditorAgent codeBanque banque banco codigoBanco branchSortCode
+
+[caller]
+Your code at BRAND
+Your code with us
+Your name at BRAND
+Source system
+Source system, as agreed
+Name of the collecting institution
+Name of the institution that collects
+Paybill number
+Your paybill number
+Paybill number of the {us}
+Paybill or till number of the {us}
+Your till number
+Short code of the organisation
+Short code of the organisation that receives the money
+Your short code
+Business short code
+Business short code given to the {us}
+The organisation that receives the funds, its short code
+Settlement account of the {us}
+Settlement account of the {us} at the bank
+Settlement account of the {us} that is debited
+Settlement account held with the bank
+Settlement account agreed at onboarding
+Settlement account of the operator, provided by the bank
+Account of the {us} that is debited
+Account of the {us} held at the bank
+Account of the operator from which the money is taken
+Collection account of the {us}
+Collection account assigned to the {us}
+Collection account held by the operator
+Trust account of the {us}
+Trust account of the mobile money operator
+Escrow account of the {us}
+Pool account of the operator
+Pooled account of the {us}
+Float account of the {us}
+Float account that is debited
+Prefunded account of the {us}
+Suspense account of the operator
+Nostro account of the {us}
+Mirror account of the operator in our books
+Debit account of the {us}, given during onboarding
+Debit account shared by the bank
+Debit account number of the MNO
+Source account of the {us}
+Source account of the {us}, opened when the contract was signed
+Funding account of the {us}
+Funding account configured for the {us}
+GL account of the {us}
+GL account to debit
+Company account that is charged for all payouts
+Merchant account that funds the payout
+Account number of the partner at the bank
+Corporate account of the {us}
+Corporate id given by the bank
+Corporate code
+Institution code assigned by the switch
+Institution code given to you by the clearing house
+Participant code
+Participant id at the switch
+Participant id given by the scheme
+Member code at the clearing house
+Acquiring institution id
+Acquirer id assigned by the switch
+Forwarding institution id
+Instructing agent
+Instructing institution
+Originating institution code
+Originating bank code of the {us}
+Code issued by the bank to the {us}
+Code issued by the bank to the operator
+Code that the bank assigned to the {us}
+Code that BRAND issued to the MNO
+Code that was handed to the {us} during integration
+Code the utility gave to the {us}
+Source code of the calling channel, issued by the bank
+Source id registered with us
+Application id registered at the bank
+Application code given by the bank
+API user created for the {us}
+API user id shared with the {us}
+API user provisioned by the bank
+Consumer id of the integration
+Integration id given by BRAND
+Company id issued at registration
+Company code of the {us} at BRAND
+System that sends the request
+System that the message comes from
+System the call originates from
+Identifies the sending institution
+Identifies the operator to the bank
+Compte de règlement de l'opérateur
+Compte de l'opérateur à débiter
+Code attribué par la banque à l'opérateur
+Conta de liquidação do operador
+Conta do operador a debitar
+Código atribuído pelo banco ao operador
+names: SRC src sourceSystem operator.code collectorName partyB businessShortCode shortCode paybill paybillNumber shortcode drAcct debitAccount drAccount settlementAccount settlementAcct sourceAccount srcAcct fundingAccount floatAccount trustAccount poolAccount escrowAccount collectionAccount debitAcctNo corporateId corporateCode institutionCode instCode participantId participantCode acquirerId instructingAgent originatingInstitution sourceCode sourceId applicationId appId apiUser consumerId companyId companyCode origin originator
+
+[account]
+Number under the {thing2}
+Number on the {thing2}
+Number behind the {thing2}
+Number at the back of the {thing2}
+Number inside the {thing2}
+Number of the {thing2}
+Number that is engraved on the {thing2}
+Number that is stuck on the {thing2}
+Number that stands on the {thing2}
+Number that you find on the {thing2}
+Code on the {thing2}
+Code at the bottom of the {thing2}
+Digits on the {thing2}
+Digits under the {thing2}
+{thing2} number
+{thing2} id
+{thing2} that is paid for
+{thing2} that the money is for
+{thing2} to which the money is credited
+{thing2} that is topped up
+Id under which he saves
+Number under which he saves
+Number under which the {whom} saves
+Number under which the {whom} is registered
+Number under which the {whom} is known
+Number by which we know the {whom}
+Number we gave to the {whom}
+Number that we gave the {whom} when he registered
+Payment slip that was issued to the {whom}
+Payment slip that is paid
+Slip number that the {whom} received
+Slip that the {payer} wants to pay
+Assessment notice that is paid
+Notice for which he pays
+Bill for which he pays
+What the {payer} types in to say who he is
+What the {payer} enters to say which {thing} he pays for
+Which {thing} is paid
+Who gets the credit, by his number
+As printed on the {thing}
+As printed on the schedule of the policy
+As it stands on the {thing}
+As shown on the {thing}
+As written on the {thing}
+TSC number of the teacher
+Staff number of the teacher
+Payroll number of the {whom}
+Number of his {thing}
+16 digits on the card
+{n} digits on the {thing2}
+Account that is credited
+Account that should be credited
+Account that receives the money
+Account that receives the funds
+Account the money is paid into
+Account into which the money is deposited
+Account into which the funds are posted
+Account into which the {payment} is made
+Account where the money ends up
+Account of the {receiver}
+Account of the {receiver} at the bank
+Account number of the {receiver}
+Account number to credit
+Account number to be credited
+Account number at the destination bank
+Bank account of the {payer}
+Bank account of the {payer} to be credited
+Bank account of the {receiver}
+Bank account of the {receiver} that will be credited
+Bank account number
+Bank account number of the {receiver}
+Bank account number that gets the money
+Bank account to deposit to
+Beneficiary account
+Beneficiary account number
+Beneficiary's account number with the bank
+Credit account
+Credit account number
+Creditor account
+Destination account
+Destination account number
+Target account
+Savings account to be credited
+Savings account of the member
+Share account of the member
+Current account of the {payer}
+Fixed deposit account that is topped up
+IBAN
+IBAN of the {receiver}
+IBAN or account number of the {receiver}
+Core banking account number
+Account number in the core banking system
+Ten digit account number
+Thirteen digit account number at the bank
+Account that is queried
+Account whose name is wanted
+Account whose balance is wanted
+Account that should be checked
+Account that is being validated
+Account to verify before the transfer
+Reference that the {payer} types in
+Number that the {payer} types in
+Number the {payer} enters on the phone
+Number the {payer} enters on the menu
+Number the {payer} dials in for his account
+Number on the {thing}
+Number on the back of the {thing}
+Number printed on the {thing}
+Number written on the {thing}
+Number found on the invoice
+Number shown on the statement
+Number on the notice
+Number on the assessment
+Code printed on the {thing}
+Code on the {thing}
+Code on the invoice
+Code written on the {payer}'s bill
+Code by which the {payer} is known at the {inst}
+Reference on the bill
+Reference on the statement
+Reference on the demand notice
+Loan that is repaid
+Loan facility number
+Loan facility to repay
+Loan contract being repaid
+Mortgage account
+Credit agreement number
+Policy being paid for
+Policy the premium belongs to
+Policy to which the payment is applied
+Member who gets the contribution
+Member to be credited
+Member number in the savings society
+Member number at the SACCO
+Membership card number
+Contributor number
+Employer number at the fund
+Scheme number of the member
+Student whose fees are paid
+Student to be credited
+Admission number at the {inst}
+Pupil code
+Registration number of the {whom}
+Payment registration number of the taxpayer
+Assessment that is paid
+Block and plot number
+Plot number of the property
+Property id in the rates register
+Title number of the land
+Vehicle registration that is paid for
+Chassis number of the car that is insured
+Engine or chassis number of the insured vehicle
+Decoder number
+Digits on the decoder
+Digits printed on the {thing}
+Serial of the decoder
+Compte à créditer
+Compte bancaire du bénéficiaire
+Compte bancaire à créditer
+Compte destinataire
+Numéro de compte du bénéficiaire
+Numéro figurant sur la facture
+Numéro inscrit sur le compteur
+Conta a creditar
+Conta bancária do beneficiário
+Conta de destino
+Conta que é creditada
+Número que consta na factura
+Número impresso no contador
+names: lamp kit tsc staffNo payrollNo saverNo saverId contributorId playerNo playerId slipNumber cardSerial lampNo deviceNo tagNo policyRef crAcct creditAccount crAccount creditAcctNo beneficiaryAccount benAcct benAccount beneficiaryAccountNo destAccount destinationAccount toAccount toAcct targetAccount creditorAccount iban acctNbr acctNo acNo an accNo bankAccount bankAccountNumber loanFacility facilityNo mortgageNo policyNo memberNo memberCode contributorNo propertyNumber plotNo parcelNo titleNo demandNo assessmentNo chassisNo decoderNo compteBeneficiaire compteDestinataire contaDestino contaBeneficiario custRef cust_ref custCode
+
+[amount]
+Money that the {payer} loaded
+Money that he paid
+Money that was paid
+Money that is loaded
+Money to load
+Shillings paid
+Kwacha paid
+Shillings that he paid
+What he paid
+What was paid
+What the {payer} paid
+What the {payer} gave
+What is paid in
+Value to load
+Value that is loaded
+Value to load, in cents
+Stake of the player
+Amount to load on the card
+Amount of the entry
+Amount for this account
+Amount to be credited
+Amount to be deposited
+Amount that is deposited
+Amount that is posted
+Amount to post
+Amount to be transferred
+Amount that is moved
+Amount to move
+Amount in figures
+Amount of the deposit
+Amount of the credit
+Amount of the instruction
+Amount of the transfer without charges
+Amount the {receiver} gets
+Amount the {payer} wants to send
+Principal amount
+Principal of the transfer, without charges
+Value of the {payment}
+Value to be posted
+Value to be credited
+Value of the deposit
+Value of the instruction
+Value of the voucher that is bought
+Figure that is credited
+Figure to credit to the account
+How much is transferred
+How much is paid in
+How much is credited
+How much was collected
+How much money is moved
+How much the {payer} sends
+Sum to be credited
+Sum to deposit
+Sum that is deposited
+Sum paid in by the {payer}
+Instructed amount
+Settlement amount
+Interbank settlement amount
+Consideration paid
+Montant à créditer
+Montant du dépôt
+Montant du virement
+Montant à virer
+Somme versée
+Montante a creditar
+Montante do depósito
+Montante da transferência
+Valor a depositar
+Valor a creditar
+names: paid money stake shillings load loadValue fare value trnAmt txnAmt tranAmt amt instdAmt instructedAmount principal principalAmount creditAmount crAmt depositAmount transferAmount postingAmount settlementAmount sum figure amountPaid paidAmount montantVirement montante valor
+
+[currency]
+Currency of the account
+Currency in which the account is kept
+Currency in which the account is held
+Currency of the posting
+Currency of the instruction
+Three letter currency
+Three character code of the money
+Denomination
+Denomination of the amount
+Denomination in which it is paid
+Money in which the {payment} is made
+ISO code of the money that is moved
+Unit of money
+names: trnCcy ccy acctCcy txnCcy tranCcy cur curr crncy ccyCd instdCcy unit
+
+[reference]
+Anything that is different each time
+Anything that you never repeat
+Any text that you never use twice
+Something that is new for every call
+Something you will never send again
+Must not have been used before
+Must be new for each {payment}
+Never use the same one twice
+Never send the same one twice
+The same value is never accepted twice
+A repeated one is refused
+A second message with the same value is ignored
+Different for each call
+Different for every {payment}
+Changes with every message
+Changes with each request
+New for every request
+Your own number of the {payment}
+Your own transaction number
+Your own receipt number
+Your number for this {payment}
+Your id for this {payment}
+Your reference of this registration
+Your reference of the registration
+Your id of this registration
+Our partners put their own transaction number here
+What you call this {payment} in your books
+By which you will recognise the {payment} later
+With which you can ask for the {payment} later
+Receipt number of the collecting institution
+Receipt number at the {us}
+Number of the {payment} at the {us}
+Number of the payment at the collecting company
+Id of this message
+Id of this call
+Identification of this message
+Identification of this enquiry
+Identifies this message
+Identifies this call
+Identifies the batch
+MSGID of the original message
+TXNID of the earlier transfer
+Reference of the transfer that is asked about
+Reference of the {payment} that is asked about
+Reference of the original transfer
+Id of the original {payment}
+Message id of the transfer
+Message id of the original request
+M-Pesa transaction code
+MPesa transaction code of the {payment}
+M-Pesa code
+M-Pesa confirmation code
+Mobile money transaction code
+Mobile money confirmation code
+Airtel Money transaction id
+Airtel Money transaction code
+Transaction code on the SMS of the {payer}
+Code of the transaction in the mobile money system
+Code that the {payer} got by SMS after paying
+Idempotency key, {n} characters
+Idempotency key (letters and digits)
+Idempotency id of the request
+Id of the {payment}, made by the {us}
+{unique} id of the transfer
+{unique} id of the {payment}
+{unique} transfer id
+{unique} order id
+{unique} order number
+Order id
+Order id that uniquely identifies the {payment}
+Order id that identifies the order
+Order id of the {us}
+Order number that identifies the {payment}
+Uniquely identifies the {payment}
+Uniquely identifies the order
+Uniquely identifies the transfer
+Identifies the {payment}
+{unique} merchant order id
+UUID of the transfer
+UUID of the {payment}
+UUID generated by the {us}
+Reference of the channel
+Reference of the channel, must be unique
+Reference generated by the channel
+Reference of the MNO
+Reference of the MNO for this transaction
+Reference of the operator for the {payment}
+Reference made by the calling system
+Reference made up by the {us}
+Reference with which the {us} can find the transaction again
+Reference number that the {us} gives to the message
+Reference quoted by the {us} in reconciliation files
+Reference used for reconciliation between both parties
+Reference used to find duplicates
+Used to detect duplicates
+Used to find out whether a message was sent twice
+Prevents that a payment is posted twice
+Prevents double posting
+Protects against double posting, differs for every call
+Makes sure that a repeated call is not booked again
+Any value that is different for each call
+Any string that the caller never repeats
+A number that is never repeated
+A number that differs with every request
+A value chosen by the {us}, different for each message
+A value generated by you for each call
+Chosen by the {us} and never repeated
+Chosen by the {us}
+Generated by the {us} for every request
+Generated by the calling system
+Given by the {us} to each transaction
+Assigned by the {us}, never used again
+Assigned by the calling party
+Assigned by the instructing party
+Running number of the message
+Running number per day
+Running number given by the {us}
+Sequence number of the message
+Sequence number that goes up with every request
+System trace audit number
+STAN
+Trace number
+Trace number of the message
+Trace id of the call
+Retrieval reference number
+Retrieval reference
+RRN
+Correlation id
+Correlation id for this call
+Correlates the response with the request
+Ties the reply to the request
+Returned unchanged in the reply
+Echoed back in the response
+End to end id
+End to end identification of the payment
+End to end reference that travels with the money
+Travels with the payment from the sender to the {receiver}
+Instruction id
+Instruction identification
+Identification of the instruction, given by the {us}
+Message id
+Message identification
+Message id, different for each message
+Unique per message
+Unique per request
+Unique per transaction
+Unique number of this inquiry
+Unique number of this message
+Unique reference of this inquiry
+Unique reference of the enquiry
+Unique id of this call
+Unique value per call
+Universally unique id of the request
+Idempotency key
+Key for idempotent calls
+Key that identifies the call when it is repeated
+Order number of the {us}
+Order number chosen by the {us}
+Order number, chosen freely
+Batch reference of the {us}
+Receipt number of the {us}
+Receipt number of the collecting agent
+Receipt number issued by the {us} to the {payer}
+Mobile money transaction id
+Mobile money receipt number
+Id of the transaction in the mobile money system
+Id of the payment in the {us}'s system
+Id of the payment at the mobile network
+Id of the payment at the operator
+Référence du canal
+Référence attribuée par l'opérateur
+Numéro de séquence du message
+Identifiant du message
+Clé d'idempotence
+Referência do canal
+Referência atribuída pelo operador
+Número sequencial da mensagem
+Identificador da mensagem
+names: uniq unique nonce ourTxn ourRef ourTransaction yourTxn callId orgMsgId origMsgId originalMsgId origRef origTxnId originalTransactionId batchId MSGID ORGMSGID ORGTXNID enrolRef collectorReceipt loaderRef uid mpesaCode mpesa_code mpesaReceipt momoTxnId idempotencyId idemKey transferId paymentRequestId orderId order_id mchOrderId transferRef chnRef channelRef channelReference extRef externalRef externalReference extTxnId opRef operatorRef mnoRef mnoTxnId telcoTxn telcoTxnId momoRef stan rrn traceNo traceId traceNumber msgId messageId correlationId corrId endToEndId e2eId instrId instructionId rqUid reqId inqRef idempotencyKey clientRef callerRef orderNo orderRef seqNo sequenceNo refOperateur refExterne
+
+[phone]
+Phone he used
+Phone that he used to pay
+Phone of the person asking
+Phone of whoever is asking
+Phone of who asks
+Number he called from
+Number he paid from
+Number of the buyer, starts with 0
+Number of the {payer}, starts with 07
+Number of the {payer}, with 254 in front
+Line he used
+Line on which he paid
+The line used for the {payment}
+His phone number
+His phone number without the first zero
+His phone number with the country code
+Who pays, by his phone number
+Player number, it is his phone number
+Phone of the {payer} who deposits
+Phone from which the money is taken
+Phone the money comes from
+Phone that sends the money
+Phone that made the deposit
+Phone used for the {payment}
+Phone on which the {payer} dialled
+Phone the {payer} is calling from
+Phone of who made the payment
+Phone of the one who pays
+Phone of whoever asks
+Phone of whoever pays in the money
+Phone of the depositor
+Phone of the remitter
+Phone where the {payer} can be reached
+Phone to reach the {payer}
+Phone to send the receipt to
+Phone for the confirmation message
+Phone for SMS alerts
+Phone for the SMS receipt
+Mobile wallet
+Mobile wallet that is debited
+Mobile wallet from which the money is sent
+Mobile wallet of the sender
+Mobile money wallet of the {payer}
+Mobile money account that is debited
+Wallet number
+Wallet number of the sender
+Wallet that is debited
+Wallet that sends the money
+Wallet from which the deposit is made
+Wallet id of the subscriber, his MSISDN
+Subscriber that is debited
+Subscriber number that initiated the transfer
+Subscriber number for the notification
+Line that is debited
+Line from which the {payer} pays
+Line of the {payer}
+Handset that started the session
+Telephone of the {payer}
+Telephone of whoever deposits
+Telephone contact of the {payer}
+Contact number of the depositor
+Number that is told about the deposit
+Number that receives the notification of the payment
+Number of the sender in the mobile money system
+SMS number of the {payer}
+Portefeuille mobile débité
+Numéro du portefeuille
+Numéro de l'émetteur
+Numéro qui envoie l'argent
+Téléphone du déposant
+Téléphone de l'émetteur
+Carteira móvel debitada
+Número da carteira
+Número de quem envia o dinheiro
+Telefone do depositante
+Telefone do remetente
+names: line who askedBy calledFrom paidFrom usedLine buyerPhone sndrMob senderMobile srcMsisdn sourceMsisdn srcWallet sourceWallet walletNo walletNumber walletId fromMsisdn fromWallet custTel custMobile depositorPhone depositorTel payerTel payerMobile smsTel smsNumber notifyNo alertNo contactNo remitterPhone mob tel telephoneEmetteur numeroEmetteur telefoneOrigem
+
+[receiver phone]
+Phone that gets the voucher
+Phone that gets the units
+Phone that receives the voucher by SMS
+Phone the code is sent to
+Phone that will be loaded
+Wallet that is credited
+Wallet that receives the money
+Wallet of the {receiver}
+Mobile wallet of the {receiver}
+Mobile wallet to be credited
+Subscriber that receives the money
+Line that receives the bundle
+Destination wallet
+Destination msisdn
+Portefeuille du bénéficiaire
+Carteira do beneficiário
+names: destWallet toWallet toMsisdn destMsisdn creditMsisdn receiverMsisdn benMobile beneficiaryPhone voucherPhone
+
+[date]
+Day on which he paid
+Day on which it was paid
+Day he paid
+When he paid
+When it was paid
+At what time he paid
+Milliseconds since 1970
+Seconds since 1970
+Milliseconds since 1 January 1970
+Value date
+Value date of the transaction
+Value date of the {payment}
+Value date of the credit
+Value date in the format {format}
+Posting date
+Posting date of the entry
+Booking date
+Booking date of the {payment}
+Business date
+Business date of the {payment}
+Business date of the {us}
+Transaction date in the books of the {us}
+Date on which the wallet was debited
+Date on which the {payer} was debited
+Date of the instruction
+Date of this inquiry
+Date of the enquiry
+Date of the message
+Date and time at which the message was created
+Creation time of the message
+Creation date and time
+Time of this enquiry
+Time of the call
+Time at which the message leaves your system
+Time at which the wallet was debited
+Moment of the debit
+Moment the money left the wallet
+When the money was taken from the wallet
+When the message was made
+When the message was sent
+When the deposit was made
+When the call was made
+When the {payer} paid
+When it was collected
+Transmission date and time
+Local transaction time
+Local transaction date
+Unix seconds
+Unix time of the message
+Epoch time in seconds
+Date de valeur
+Date comptable
+Date de l'opération
+Date d'envoi du message
+Data valor
+Data da operação
+Data de lançamento
+Data de envio da mensagem
+names: paidOn paidAt stamp at when on valDt valueDate valueDt postingDate bookingDate businessDate txnDt trnDt tranDate reqDt rqDt inqDt msgTime createdAt creDtTm transmissionTime sentAt sentOn asOf collectedOn dateOperation dateValeur dataValor dataOperacao
+
+[other date]
+Month that is paid for
+Month the {payment} is for
+Month for which the contribution is made
+Month and year that is paid
+Period that the payment covers
+Contribution period
+Academic year
+School term
+Financial year
+Tax period
+Day on which the cover ends
+Day until which it is valid
+Day by which it must be paid
+Last day on which it can be paid
+Deadline for the payment
+Maturity date of the loan
+Date of the next instalment
+Date of the last payment
+Date on which the account was opened
+Value date of the last deposit
+Day of the last payment
+names: period contributionMonth monthYear payPeriod taxPeriod academicYear maturityDate nextDue dueOn payBy lastPaid lastPaymentDate openedOn openDate coverEnds
+
+[customer name]
+{whom}
+{whom}, first name and surname
+First name and surname
+First name and surname of the {whom}
+Names of the {whom}
+Who is covered
+Who is insured
+Who owns it
+Who owns the {thing}
+Who the account belongs to
+Who the {thing} belongs to
+Who the {thing} is registered to
+To whom the {thing} belongs
+In whose name it is
+In whose name the {thing} is
+Whose {thing} it is
+What the {whom} is called
+How the {whom} is called
+The {whom}, by name
+Saver
+Policyholder
+Member as in our books
+Name of the receiver
+Name of the recipient
+Name of the beneficiary
+Name of the sender
+Name of the payer
+Names of the {receiver}
+{receiver} name
+{receiver}'s name
+Full name of the {receiver}
+Name of the {receiver} of the {payment}
+Name of the person who receives the money
+Name of the person who gets the money
+Name of who receives it
+Name of who sends it
+Name of the {receiver}
+Name of the {receiver} as registered at the bank
+Name of the {receiver} of the money
+Name of the account
+Name of the account owner
+Name of the account that is credited
+Name on the account
+Name in which the account is held
+Name in the bank's records
+Name behind the account number
+Name of who deposits
+Name of whoever makes the deposit
+Name of the {payer} who deposits
+Name of the depositor
+Name of the remitter
+Name of the originator
+Name of the sender of the money
+Name of the sender as registered for mobile money
+Name of the person who sends
+Name of the initiator
+Name of the debtor
+Name of the creditor
+Name of the insured
+Name of the policy owner
+Name of the student
+Name of the {whom} as in the register
+Name of the {whom} on the register
+Name of the {whom} as recorded
+Account name
+Account title
+Title of the account
+Account holder
+Holder of the account
+Holder of the {thing}
+Holder of the policy
+Owner of the account
+Owner of the {thing}
+Owner of the property
+Registered owner of the {thing}
+Registered owner
+Registered name of the {payer}
+Beneficiary name
+Beneficiary full name
+Person who owns the account
+Person who owns the {thing}
+Person whose account is credited
+Person in whose name the account is
+Person insured
+Person covered
+Person covered by the insurance
+Insured person
+Insured
+Student
+Student as recorded at the {inst}
+Student as registered
+{whom} as registered
+{whom} as in our books
+Depositor
+Remitter
+Full name as on the national ID
+Full names as printed on the ID card
+Titulaire
+Titulaire du compte
+Nom du titulaire
+Intitulé du compte
+Nom du bénéficiaire
+Nom du déposant
+Titular
+Titular da conta
+Nome do beneficiário
+Nome do depositante
+names: rider farmer child parent driver worker viewer teacher trader pensioner shareholder childName names person.names insured covered saver belongsTo registeredTo whose target.name recipient.name receiver.name sender.name beneficiary.name destination.name debtor.name creditor.name acctName acctNm accName acName accountTitle acctTitle nm holder holderName accountHolder ownerName owner benName beneficiaryName receiverName creditorName debtorName remitterName depositorName senderName initiatorName insuredName studentName titulaire intitule nomTitulaire titular nomeTitular
+
+[first name]
+First and middle names
+First and second name
+Other names
+Other names of the {payer}
+Given names
+Christian name
+Prénoms
+names: otherNames othernames givenNames forenames middleNames
+
+[last name]
+Family name
+Family name of the {whom}
+Family name as on the ID
+Surname of the {whom}
+names: familyName surname sname lname
+
+[amount due]
+Everything that is owed
+Everything that has to be paid now
+Total that is owed
+Total still open
+Total open balance of the bills
+Total of the charges of this month and the arrears
+Total of current and earlier charges
+Current charges plus arrears
+Charges of this period together with earlier unpaid ones
+What is owed in total
+What is still open on the account
+What the {payer} still owes
+What has to be paid to clear the account
+What has to be paid to settle the bill
+Amount to clear the account
+Amount that clears the bill
+Amount needed to settle everything
+Amount still open
+Sum that is still open
+Payable now
+Total payable
+Total payable by the {payer}
+Outstanding loan balance
+Balance still to be repaid
+Total à payer
+Reste à payer
+Montant restant dû
+Solde à régler
+Total em dívida
+Valor total a pagar
+Saldo em dívida
+names: totPayable totalPayable totalOwed totalOutstanding outstanding outstandingBal outstandingBalance owed owing dues toPay amountToPay payable resteAPayer soldeDu montantDu emDivida totalDivida
+
+[other amount]
+Arrears from earlier months
+Arrears that were carried forward
+Arrears of earlier periods
+Not paid in earlier months
+Not paid from before
+Left over from earlier months
+Carried forward from last month
+Unpaid from before
+Unpaid from the previous period
+Unpaid part of older bills
+Charges of the current month
+Charges of the current period
+Charges for this month
+This month's charges
+Current charges
+Consumption charges of the month
+Smallest amount that can be paid
+Smallest deposit that is taken
+Largest amount that can be paid
+Largest deposit allowed
+Highest amount that is accepted
+Daily limit of the account
+Overdraft limit
+Interest that has accrued
+Interest due
+Penalty for late payment
+Fine for late payment
+Minimum balance of the account
+Arriérés
+Arriérés des mois précédents
+Charges du mois en cours
+Valores em atraso
+Encargos do mês corrente
+names: arr arrearsAmount broughtForward carriedForward currChg currentCharges monthCharges minPay maxPay minDeposit maxDeposit dailyLimit overdraft penaltyAmount interestDue arrieres atraso
+
+[balance]
+Balance of the account after the deposit
+Balance after the posting
+Closing balance
+Closing balance of the account
+Opening balance
+Ledger balance
+Available balance
+Cleared balance
+Funds that can be used
+Funds available in the account
+Money that is in the account
+names: closingBal closing openingBal ledgerBal availBal avail clearedBal balAfter newBalance
+
+[fee]
+Charge of the operator
+Charge taken by the {us}
+Charge that the {us} kept
+Charge for the transfer
+Tariff charged to the {payer}
+Commission of the {us}
+Commission kept by the {us}
+Commission paid to the agent
+Commission earned by the agent
+Excise duty on the charge
+Excise duty on the fee
+Levy on mobile money
+Tax on the charge
+Withholding tax
+Service charge
+Bank charges
+Transfer charges
+0 when there is no charge
+Frais bancaires
+Commission de l'opérateur
+Comissão do operador
+Encargos bancários
+names: chg charge charges chrgAmt exciseDuty excise levy wht serviceCharge bankCharges commissionAmt
+
+[total with fee]
+Gross amount
+Gross amount of the {payment}
+Gross, with charges
+Amount with the charge of the {us}
+Amount that was taken from the {payer} including charges
+Total debited from the wallet
+names: gross grossAmt totalDebited amountInclCharges
+
+[payment method]
+How the {payer} paid
+How the money was paid in
+How the money came in
+How the deposit was made
+How the {payer} paid: cash, cheque or mobile
+How the {payment} was funded
+Means used to pay
+Means of payment
+Means by which the {payer} paid
+Instrument used
+Instrument of payment
+Payment instrument
+Tender type
+Tender used
+Type of tender
+Mode of payment
+Mode of deposit
+Mode of collection
+Source of the funds
+Source of the money: wallet, card or bank
+Where the funds come from: WALLET, BANK or CARD
+CASH, CHEQUE, MOBILE or EFT
+CASH, BANK or MOBILE
+Moyen utilisé
+Mode de versement
+Modo de pagamento
+Forma de depósito
+names: tender tenderType payMode modeOfPayment instrument instrumentType fundingSource sourceOfFunds paidBy paidVia moyenPaiement
+
+[operator]
+01 Airtel, 02 MTN, 03 Cash office
+1 Airtel, 2 MTN
+Company that takes the money
+Company that collects the money
+Company that collected it: 01 Airtel, 02 MTN
+Company at which the {payer} paid
+Mobile network
+Mobile network of the {payer}
+Mobile network operator
+Mobile network that sends the money
+Name of the mobile network
+Name of the mobile money service
+Name of the operator
+Name of the telecom company
+Which network the {payer} uses
+Which mobile money service was used
+Network that the wallet belongs to
+Network of the wallet
+Telecom company
+Telco
+Telco of the payer
+Wallet provider
+Airtel Money or MTN Mobile Money
+AIRTEL or MTN
+AIRTEL, MTN or VODACOM
+Mobile money provider that collected the money
+Opérateur mobile
+Opérateur du portefeuille
+Rede móvel
+Operadora móvel
+names: loader collector collectedBy takenBy telco mno mnoName mnoCode network networkCode momoProvider walletProvider mobileOperator operatorCode operatorName codeOperateur operadora rede
+
+[channel]
+Channel code of the request
+Channel through which the {payer} came
+Channel that sends the message
+Channel type, MOB for mobile
+Channel identifier: MOB, WEB or ATM
+Channel of origin
+Origin channel
+Delivery channel
+Canal
+Canal d'origine
+Canal de origem
+names: chnl chn chnlId chCode channelType srcChannel originChannel
+
+[kind of transaction]
+Transfer type
+Type of transfer
+Type of transfer: wallet to bank or bank to wallet
+W2B or B2W
+Type of the message
+Message type
+Transaction type code
+Transaction type code of the bank
+Transaction code
+Transaction code in the core banking system
+Kind of posting
+Kind of instruction
+Direction of the transfer
+Direction of the money: C for credit, D for debit
+FT for a funds transfer
+CR for a credit, DR for a debit
+Debit or credit
+C or D
+Service code of the transfer
+Local instrument
+Type d'opération
+Sens de l'opération
+Tipo de operação
+Tipo de transferência
+names: trnTyp txnTyp tranType trnCode txnCode tranCode transferType transferKind msgType drCr crDr direction serviceCode localInstrument typeOperation tipoOperacao
+
+[note]
+Narration
+Narration of the entry
+Narration for the statement
+Narration that appears on the statement
+Text on the statement
+Text on the statement of the {payer}
+Text on the account statement of the {receiver}
+Text for the {receiver}
+Text that the {receiver} sees
+Text that is printed in the passbook
+Text printed on the statement
+Text that goes with the payment
+Shown on the statement
+Shown to the {receiver}
+Shown in the passbook
+Printed on the slip
+Remittance information
+Remittance details
+Information for the {receiver} of the money
+Information that goes with the payment
+Unstructured information
+Details of payment
+Details of the payment for the {receiver}
+Particulars
+Particulars of the deposit
+Reason for the payment
+Reason for the transfer
+Reason of the {payment}
+Reason the {payer} gives for the payment
+Purpose of the payment
+Purpose of the transfer
+Purpose of the {payment}
+Why the money is sent
+What the money is for
+What the transfer is for
+What the payment is for, in words
+Motif
+Motif de l'opération
+Libellé de l'opération
+Informations pour le bénéficiaire
+Motivo da transferência
+Descritivo do movimento
+Finalidade do pagamento
+names: nar narr nar1 nar2 narration narrative1 memo remittance remittanceInfo particulars purpose paymentPurpose reasonForPayment txnDetails statementText motif libelleOperation motivo descritivo finalidade
+
+[secret]
+Hash of the request
+Hash over the fields with the shared key
+Hash of the concatenated values
+SHA-256 over the fields of the message
+SHA-256 hash of the body with the secret
+SHA512 of the key and the reference
+MD5 of the fields and the password
+MD5 checksum over the values
+Message digest
+Digest of the message
+Message authentication code
+MAC of the message
+MAC over the fields
+HMAC of the body
+Checksum over the message
+Checksum with which the bank verifies the message
+Signature over the message
+Signature made with your private key
+Signature with the private key of the {us}
+Signed with your private key
+Signed with the private key of the {us}
+Digital signature
+Digital signature of the message
+RSA signature of the fields
+RSA signature in base64
+Encrypted key
+Password of the user
+Password of the API user
+Password given by the bank
+PIN of the {us}
+Empreinte du message
+Signature du message
+Assinatura da mensagem
+Assinatura digital
+names: sig sign signature hash hashValue mac hmac digest checksum chksum secureHash requestHash passwd pwd pass apiPassword msgSignature assinatura
+
+[identity]
+TIN of the person who paid
+TIN of the {payer}
+TIN of the {payer}, when it is known
+Tax number of the person who paid
+ID card of the person who paid
+National id
+National identification number
+National identification number of the {payer}
+Number of the national id
+Number of the identity card of the depositor
+Identity card number of the {payer}
+Passport or national id number
+Number of the document with which the {payer} identified himself
+Document number of the depositor
+Tax number of the {payer}
+Tax identification number of the {payer}
+BVN of the {payer}
+Numéro de la pièce d'identité
+Número do bilhete de identidade
+names: payerTin payerId payerNin nin nationalId natId idNo idNumber idCardNo passportNo tin bvn docNumber kycId
+
+[seller]
+Till number
+Till where it was paid
+Till where the money came in
+Till that took the money
+Till used by the cashier
+Counter where the money was received
+Teller who received the cash
+Teller who took the deposit
+Branch where the deposit was made
+Branch where the transaction took place
+Branch at which it was paid in
+Processing branch
+Transaction branch
+Terminal at which the deposit was made
+Terminal identification
+Terminal identification code
+Eight character id of the terminal
+Merchant terminal
+Agent who took the deposit
+Card acceptor terminal
+names: till tillNo tillId counter tellerNo txnBranch processingBranch branchOfDeposit termId tid1 cardAcceptorId
+
+[product]
+Kind of fuel
+PMS, AGO or BIK
+Grade of the fuel
+Product that is insured
+Class of the insurance
+Bouquet chosen by the viewer
+Bouquet to be renewed
+Bundle that is bought
+Bundle chosen by the {payer}
+Fee type: tuition, hostel or library
+Which fee is paid
+names: fuel fuelType grade bouquet bouquetCode bundleCode bundleId feeType coverType
+
+[count]
+Number of entries
+Number of entries in the batch
+Number of payments in the batch
+Number of records
+Number of lines
+Position in the batch
+Position in the batch, from 1
+Position in the list
+Position of the entry
+Running number inside the batch
+Line number
+Which entry it is
+Semester
+Semester that is paid
+Semester number, 1 or 2
+Term number
+Year of study
+Number of vouchers
+Number of days it stays valid
+Number of days until it expires
+Days that the voucher is valid
+Number of instalments
+names: batchCount noOfEntries noOfRecords entryCount recordCount seq position lineNo index semester sem term yearOfStudy validDays expiresInDays noOfVouchers instalments
+
+[switch]
+true on the test system only
+true on the test system
+true when this is only a test
+The {payer} agreed to the terms
+The {payer} accepted the terms
+Whether the {payer} said yes
+true to renew it automatically
+true when it is a reversal
+true when it undoes an earlier one
+Whether it is a resend
+Whether it is a repeated message
+Set when the message is sent again
+Whether an SMS is sent to the {payer}
+Whether the {payer} agrees
+Y when a receipt is wanted
+names: test isTest consent agreed termsAccepted isReversal reversalFlag resend isRepeat repeatFlag dupFlag renew autoRenew sendSms wantReceipt
+
+[version]
+Version of this interface
+Version of the message
+Interface version
+Version of the specification
+Version of the API that is called
+Version de l'interface
+Versão da interface
+names: ver version apiVer msgVersion ifVersion specVersion
+
+[link]
+Where the result is sent
+Where the final result is posted
+Where the bank posts the final result
+Where we send the final status
+Address to which the final answer is sent
+Your endpoint for the final result
+names: cbUrl resultUrl notifyUrl finalUrl
+
+[earlier value]
+Reference that the name enquiry returned
+Reference returned by the {lookup}
+Reference obtained from the {lookup}
+Id returned by the {lookup}
+Id obtained from the {lookup}
+Session id of the name enquiry
+Name enquiry reference
+Name enquiry session id
+Token that the {lookup} gave
+Number that the {lookup} answered with
+names: nameEnquiryRef neRef enquiryRef lookupRef validationRef quoteId quoteRef sessionRef validationId
+
+[result code]
+YES or NO
+NO or YES
+Whether it worked, YES or NO
+YES when it worked
+ACCP accepted, RJCT rejected
+ACCP or RJCT
+See the list of codes
+See the table of codes
+See codes
+See the codes below
+100 confirmed, 300 unknown
+yes or no
+ok or not ok
+000 when it was posted
+000 when the {payment} was posted
+000 means that it was posted, anything else is a failure
+00 when it was accepted, other codes are failures
+00 means approved
+00 for approved
+00 approved, anything else declined
+0 when everything went well
+0 means that everything went well
+Zero when everything went well
+Zero when it worked, otherwise an error
+Zero for success, other numbers are errors
+1 when it was found, 0 when not
+1 = found, 0 = not found
+1 = yes, 0 = no
+1 yes, 0 no
+1 if it was booked, 0 if not
+200 when it was accepted
+201 when it was created, otherwise an error code
+Y or N
+Y when it is valid, N when not
+Y when it was booked
+Yes or no
+OK or NOK
+OK or ERROR
+SUCCESS or ERROR
+ACCEPTED or REJECTED
+ACCEPTED or DECLINED
+FOUND or MISSING
+FOUND or NOT_FOUND
+ACK or NACK
+Whether it was booked
+Whether it was accepted
+Whether it was found
+Whether it went through
+Whether the deposit was posted
+Whether the transfer was made
+Whether the message was accepted
+Tells whether it went through
+Tells whether the deposit was booked
+Tells whether the account was found
+Says if it worked
+Says whether the {payment} was accepted
+Outcome
+Outcome of the {payment}
+Outcome of the call
+Outcome of the posting
+Code of the outcome
+Response code of the host
+Code of the core banking system for the result
+00 succès, autre valeur échec
+00 = succès
+0 si l'opération a réussi
+Code retour
+0 = sucesso, outro valor = erro
+00 sucesso, outros valores erro
+Código de retorno
+names: answer done ok enrolled loaded confirmed loadedOk rc rspCd respCd rspCode respCode resCode res rslt outcome state posted accepted valid found ok success1 done retCode returnCode codeRetour codigoRetorno codigo
+
+[result text]
+Text for the customer
+What the code means
+What the code means, in words
+The code in words
+More about it
+What to tell the {payer}
+What the {payer} should be told
+Words that go with the code
+Explanation of the code
+Explanation of the result
+Explanation of the response code
+Description of the code
+Description of the result code
+Description of the response
+Meaning of the code
+Words for the code
+Text for the code
+Text that explains the code
+Text that belongs to the code
+Text that explains the result
+Text for the screen
+Text for the {payer}
+Message for the {payer}
+Message to show to the {payer}
+Message that can be shown to the {payer}
+Message that the teller sees
+Message about the result
+Remark of the host
+Remark about the result
+Remark on the posting
+Response message
+Narrative of the result
+Status narrative
+Libellé du code
+Libellé du retour
+Libellé de la réponse
+Descrição do código
+Descrição do resultado
+Mensagem de retorno
+names: say words tell sayToCustomer moreInfo rspTxt respTxt rspMsg respMsg resMsg res_msg rd rm rcDesc codeDesc statusDesc stateText outcomeText remark remarks info narrative libelle libelleRetour mensagem descricaoRetorno
+
+[error text]
+Why not
+Why it did not work
+Why it could not be done
+Why he cannot be paid
+What the trouble was
+What the trouble is
+Because of what it failed
+What stopped it
+Given when the answer is NO
+Only when the answer is no
+Only there when it did not work
+Error
+Error message
+Error in words
+The error, when there is one
+Error that happened
+What the error was
+Why it was rejected
+Why it was declined
+Why it failed
+Why the {payment} was refused
+Why it did not go through
+Reason of the rejection
+Reason for the rejection
+Reason of a refusal
+Reason when it is rejected
+Reason when the result is not OK
+Reason when it failed
+Reason, only when it failed
+Reject reason
+Decline reason
+Only when it failed
+Only filled when it failed
+Only given when there is an error
+Only there when success is 0
+What is wrong
+What went wrong
+What the problem is
+What the host complained about
+Explains the failure
+Explains the error, empty when it worked
+Explanation of the failure
+Details of the failure
+Details of the problem
+Motif du rejet
+Motif de l'échec
+Raison du refus
+Motivo da rejeição
+Motivo da falha
+names: because trouble whyNot wrong cause complaint obstacle problem issue error error error.message errorMessage why reason rejectReason declineReason failReason failureReason failure errDesc errMsg errorDetail problem detail motifRejet motivoRejeicao
+
+[partner reference]
+Number of the sale
+Number of the load
+Number of the entry in the savings book
+Slip of the load
+Slip number of the load
+Ticket of the load
+Entry in our books
+Entry in the ledger
+Host reference
+Sale number
+Number of the document
+Number of the document that was posted
+Number of the document that was created
+Document number of the posting
+Document number in the ledger
+Number of the accounting document
+Transaction id of the mobile money system
+Id that the mobile money system gave to the {payment}
+Reference of the core banking system
+Reference in the core banking system
+Reference of the bank
+Reference of the bank for this posting
+Reference of the deposit at the bank
+Reference of the posting
+Reference of the host
+Reference given by the switch
+Reference given by the clearing house
+Core banking reference
+Bank reference
+Host reference
+Switch reference
+FT reference
+Funds transfer reference
+Funds transfer number
+Number of the entry in the books
+Number of the entry in the ledger
+Number of the journal entry
+Number of the voucher under which it was booked
+Number of the receipt
+Number of the payment slip
+Number of the deposit slip
+Number under which we booked the payment
+Number under which it was posted
+Our number for this payment
+Our number for the posting
+Our number for this transaction
+Our id for the transaction
+Our reference for the deposit
+Our receipt for the payment
+Transaction id at the bank
+Transaction id in the core banking system
+Transaction id of the SACCO
+Transaction id of the {them}
+Transaction number of the host
+Id at the bank
+Id at the switch
+Id at the clearing house
+Id of the entry
+Id of the posting
+Id that the bank gave to the transaction
+Id that the {them} gave to the payment
+Journal number
+Journal entry
+Journal entry number of the host
+Ledger entry number
+Posting number
+Booking number of the {payment}
+Proof of the payment
+Proof of payment
+Slip number
+Serial number of the receipt
+Serial number of the voucher
+Serial of the voucher that was sold
+Receipt that proves the payment
+Référence de la banque
+Référence comptable
+Numéro de pièce comptable
+Référence du système bancaire
+Referência do banco
+Referência do sistema bancário
+Número do lançamento
+names: sale saleNo entry entryNo slipNo ticket hostref HOSTREF documentNumber docNo documentNo accountingDocument airtel_money_id airtelMoneyId momoId cbsRef coreRef bankRef bankReference bankTxnId hostRef switchRef clearingId ftNumber ftRef ftNo journal journalNo journalId entryId entryNo postingId postingRef ledgerRef voucherNo voucher slip slipNo receipt rcptNo receiptNo serial refBanque refBancaria numeroLancamento
+
+[payment state]
+POSTED, HELD or RETURNED
+POSTED when the account was credited
+POSTED = the account was credited, REVERSED = it was taken back
+S = successful, F = failed, P = pending
+S successful, F failed
+S, F or P
+ACSC settled, RJCT rejected, PDNG pending
+Settled, rejected or pending
+Whether the earlier transfer was posted
+Whether the earlier deposit was credited
+What became of the transfer
+What became of the deposit
+What happened to the transfer
+What happened to the earlier {payment}
+State of the transfer
+State of the earlier transfer
+State of the deposit
+State of the original transaction
+Final state of the {payment}
+Status of the original transfer
+Status of the transfer at the bank
+Status of the posting
+Where the transfer stands
+État du virement
+Statut de l'opération
+Estado da transferência
+Situação da operação
+names: trnSts txnSts tranSts txStatus trnStatus transferStatus postingStatus origStatus finalStatus settlementStatus etat statutOperation estadoOperacao
+
+[account state]
+A active, D dormant, C closed
+A = active, D = dormant, C = closed
+Active, dormant or closed
+Active, dormant, frozen or closed
+Whether the account can receive money
+Whether the account is dormant
+Whether the account may be credited
+Whether the account is frozen
+Status of the account at the bank
+State in which the account is
+État du compte
+Estado da conta
+names: acctSts acctStatus accStatus acState accountState dormant frozen etatCompte estadoConta
+
+[token]
+Code that the buyer types into the lamp
+Code that the {payer} types into the {thing2}
+Code that unlocks the {thing2}
+Unlock code
+Code that switches the {thing2} on
+Digits that the {payer} types into the {thing2}
+Code for the pump
+Code for the meter
+Code that the {payer} keys in
+Code to enter into the meter
+Code with which the voucher is redeemed
+Code that is typed into the meter
+Digits to key into the meter
+Digits that load the units
+Pin of the voucher
+Secret number of the voucher
+Voucher pin
+Voucher code
+Activation code of the voucher
+names: unlock unlockCode activation voucherPin voucherCode pinCode pumpCode vendCode rechargePin meterCode
+
+[biller]
+Company that receives the money
+Company that gets the payment
+Company that is paid
+Company whose bill is paid
+Institution that is paid
+Institution whose bill is paid
+Merchant that is paid
+Utility that is paid
+School that is paid
+Who gets the bill payment
+names: billerName billCompany companyPaid utility payeeCode
+
+[place]
+District of the plot
+District where the property lies
+Village of the customer
+Physical address
+Physical address of the {payer}
+Postal address of the depositor
+Zone in which the property lies
+names: district village zone physicalAddress postalAddress
+
+[country]
+Country of the wallet
+Country in which the wallet is registered
+Country in which the account is held
+Market of the operator
+Country of the {receiver}
+names: nation market walletCountry benCountry ctry
+
+[email]
+Address for the electronic receipt
+Mail address for the receipt
+Where the receipt is mailed to
+Mail to which the statement is sent
+names: mail emailAddr receiptMail
+"""
+
 
 # Names that say nothing or lead astray: what the description says must win over them.
 VAGUE = 'field1 field2 param1 value data item element code id number ref key info f1 p2 arg input attribute text content var1 x1 udf1 userDefined1 extra1 custom1 parameter1 fld_3 col2 additionalField reference1 name1 val'.split()

@@ -71,10 +71,19 @@ parts; see [Large documents](#large-documents).
 | Once for all APIs | `Base URL: …`, a table of environments, "All requests are sent to …". The path of each API goes behind it |
 | In pieces | Server, port and path on lines of their own |
 | With a holder | `{{baseUrl}}/pay` or `<server_ip>:<port>`, where another line says what to put there |
+| With a holder that lost its brace | `{baseurlK/pay`, `{baseurl/pay`, `baseurl}/pay`. The font of many PDF files hands out `}` as another sign or not at all. `document_braces.py` puts it back, in addresses and in samples. Only when brace and slash are both gone (`{baseurlpay`) nobody can tell |
 
 An address for testing comes before the one for production, and `domains` lists all of them. `path` keeps the address as the document writes it, and `addressNote`
 says how the whole one was put together. When the document has no domain, `PARTNER_DUMMY_URL` stands in, with `dummyUrl: true`. The page shows that, and one entry of
-the real domain changes every API of the document. A part that changes with every call, as in `/accounts/{accountNumber}`, stays in the address the way it is written.
+the real domain changes every API of the document.
+
+**What changes in it.** `parameters` lists the parts that are different in every call, in the order of the address: `{"name", "in": "path" or "query", "example",
+"description", "required"}`. They come from holders (`/accounts/{accountNumber}`, `:id`, `<id>`), from what stands behind the question mark, from tables called
+"Path parameters" or "Query parameters", from a column "In", and from OpenAPI, Postman and RAML files. A fixed value such as `channel=AIRTEL` stays as it is, and the
+real ID in a cURL command becomes a holder. A GET sends no message, so `request.inAddress` is true and what it asks is only there.
+
+`/transformations/onboard` with `url` (`templateUrl`, or `url` without one) and `parameters` fills each of them the way a field of a message is filled, and answers with
+the address as a template in `result.url`. See [The URL](BILLER_AI.md#the-url).
 
 ## Standard APIs
 
@@ -138,7 +147,7 @@ object around it cannot be built, and `problems` says so.
 
 ### What a document says about a field
 
-`field_reader.py` is a small model of our own. It reads the description, the name and the example of a field together, and says which of 49 things it is (the
+`field_reader.py` is a small model of our own. It reads the description, the name and the example of a field together, and says which of 50 things it is (the
 account, our reference, the fee, who calls …) and how sure that is. `field_sense.py` takes from the same sentence what to write: a fixed value, a default, the values
 that the field accepts, how long it is, and how a phone number, a country, a currency, a date or an amount is written. `understanding.py` decides with both.
 
@@ -147,6 +156,7 @@ that the field accepts, how long it is, and how a phone number, a country, a cur
   account numbers, the ID of a thing that is no part of a payment, a password, a list of networks without Airtel, another way to pay than ours, and a sample value that belongs to one
   customer, such as a UUID: `check` is true, and `reason` says why.
 - **A value from a list:** `01 = Cash, 02 = Mobile money` gives `02`. When no value is clearly ours, it is asked.
+- **Sentences count like a table.** "We need the member number (`mem`), and in `t` you put the time as seconds since 1970" describes two fields (`document_prose.py`).
 - **In an answer** it finds the field that says how the call went and which of its values are good ones, the text of the partner (also when the call failed), the partner's own
   reference beside ours that comes back, and the state of a payment or an account, translated into our words.
 - **Words that it does not know make it unsure,** and what it is not sure of is asked.
@@ -159,7 +169,7 @@ python training/train_field_reader.py --check    # trains on two thirds of the s
 python training/train_field_reader.py            # writes app/transformations/field_reader.json.gz
 ```
 
-`tests/test_generation_exam.py` takes 55 contracts from the document to what both templates write for new inputs, and compares that with what an expert would send. When a
+`tests/test_generation_exam.py` takes 109 contracts from the document to what both templates write for new inputs, and compares that with what an expert would send. When a
 document was read wrongly, write a contract like it there first. That shows whether a new sentence or a new rule helps, and whether it breaks another one.
 
 ### What people teach it
@@ -209,9 +219,11 @@ that the document has decides:
 - **The state of a bill or an account,** such as UNPAID, says nothing about the call: it is passed on, and the answer counts as a good one.
 - **0 and false of a sample that was built from a field table or a schema** are nobody's values (`built` on the sample, `example` on a field). With a code that the document
   never explains, our status stays a question instead of a guess.
+- **A sample that explains its own code,** `<ResponseCode>00</ResponseCode>` beside `<ResponseMessage>Success</ResponseMessage>`, needs no question.
+- **An error code that only the failed answer has,** such as `"error_code": "KIT_UNKNOWN"`, becomes our `code` then. Otherwise `code` goes with our status.
 - **Our own number that comes back** is not the reference of the partner: `operatorReference` is, beside a `reference` that our request sent.
 
-Only a status that the document explains in words is not marked `check`. Our `code` and `message` depend on the same condition and need no look of their
+Only a status that the document explains in words, or by 00 or SUCCESS, is not marked `check`. Our `code` and `message` depend on the same condition and need no look of their
 own: when somebody changes the condition of the status in a template, they go along (`Editor.follow` in `template_edit.py`).
 
 Limits on optional fields are not turned into checks, because a check also rejects a missing value.
@@ -282,6 +294,8 @@ Only what the plan needs is used. Everything else is left out, and the page of t
   through the prompt. Personal contact details never reach any of them.
 - **Tables** are used when they document fields, headers or result codes. Others, such as revision history, contacts or sign-off
   tables, are ignored.
+- **A cell with three things in it,** such as "email / string / mandatory", is read as the name, the type and whether it is needed.
+- **What is printed across the page,** such as CONFIDENTIAL, is no text. Its letters used to land in the middle of addresses and names.
 - **Pictures** count only when they hold a sample:
   - With OCR (Tesseract) on the server, a picture's text is used only if it is valid JSON or XML after repairing the quote damage OCR
     leaves. Logos, diagrams and photos are dropped.
@@ -320,7 +334,9 @@ sent in parts, and the UI does this by itself:
 `GET /transformation-agent/ready` returns `data.api_level` (`backend/app/version.py`). The UI compares it with the level it needs and says so
 when the deployed backend is older. Level 1: documents in parts. Level 2: learning from live templates. Level 3: templates as a table, one search,
 what is worth a look, and the same change in other countries. Level 4: the control room, and putting a record back to how it was. Level 5: groups and lists in
-templates. Level 6: replicating several templates. Level 7: how an API of a document was recognised, and choices that are remembered. Level 8: conditions that are found, test cases of one's own, and whole addresses. A backend without `api_level` is older than all of them. An older UI keeps working with a newer backend.
+templates. Level 6: replicating several templates. Level 7: how an API of a document was recognised, and choices that are remembered. Level 8: conditions that are found, test cases of one's own, and whole addresses. Level 9: questions about templates, and
+what puts a mistake right. Level 10: the changing parts of a URL,
+and attributes of XML as fields. A backend without `api_level` is older than all of them. An older UI keeps working with a newer backend.
 
 ## Tests
 

@@ -20,11 +20,12 @@ OF_ACCOUNT = {'product', 'branch', 'currency', 'type', 'package', 'plan', 'tarif
 
 # Alone they do not say of what.
 VAGUE = {'line', 'city', 'code', 'number', 'name', 'value', 'id', 'type', 'date', 'country', 'street', 'state', 'zip', 'status', 'reference', '1', '2'}
-EXAMPLE = 'This is the example of the document. Enter the one that the partner gave you'
+EXAMPLE = 'This is the value of the example. Enter the one that the partner gave you'
 
 
 # With one of these in its name a field says who calls or how, the same in every call. The customer cannot know it.
 CALLS = {'token', 'key', 'password', 'secret', 'signature', 'hash', 'partner', 'vendor', 'institution', 'agent', 'client', 'terminal', 'source', 'callback', 'url', 'webhook', 'gateway', 'aggregator', 'application', 'app', 'system', 'originator', 'initiator', 'reseller'}
+LOGIN = {'auth', 'authentication', 'authorization', 'credential', 'credentials', 'security', 'login', 'access'}
 ALWAYS = {'action', 'command', 'operation', 'function', 'method', 'version', 'language', 'format', 'encoding', 'mode', 'channel', 'network', 'operator', 'provider', 'telco', 'mno'}
 WHO_CALLS = 'This says who calls the partner. It gives you the value once, and it is the same for every customer'
 SAME = 'The same in every call, but the document does not say what it is'
@@ -77,9 +78,11 @@ def _filled(node, name=''):
     return _example(name) if node in ('', None) else node
 
 
-def _place(ours, parts, preset=''):
-    """The object of our request that takes a field nobody planned for: orderDetails, customerParameters, or whom it is about. () is the top."""
-    contract = contracts.classify(ours, 'JSON')
+def _place(ours, parts, preset='', known=None):
+    """The object of our request that takes a field nobody planned for: orderDetails, customerParameters, or whom it is about. () is the top.
+    known: remembers which contract our request is. That stays the same, however many fields are added to it."""
+    known = {} if known is None else known
+    contract = known['contract'] = known.get('contract') or contracts.classify(ours, 'JSON')
     if contract['bag']:
         path, _ = contracts.find_bag(ours, contract['bag']['name'])
         if path:
@@ -99,9 +102,12 @@ def _called(parts):
     return (inside, alone) if vague else (alone, inside)
 
 
+PLACE_IN_LIST = {'seq', 'sequence', 'position', 'line', 'index', 'row', 'order'}  # Which entry it is, and not how many of something.
+
+
 def _is_payment(name, senses):
     """Is each item of this list a payment? A partner that takes several at once gets ours as the only one. Its lines of an order are another thing."""
-    parts = {sense.part for field, sense in senses.items() if sense.chance >= .6 and field.startswith(f'{name}.0.') and not re.search(r'\.\d+\.', field[len(name) + 3:])}
+    parts = {sense.part for field, sense in senses.items() if sense.chance >= .6 and field.startswith(f'{name}.0.') and not (sense.part == 'count' and set(roles.words(_leaf(field))) & PLACE_IN_LIST) and not re.search(r'\.\d+\.', field[len(name) + 3:])}
     who = parts & {'account', 'reference', 'phone', 'receiver phone'} or any(sense.part == 'customer name' and sense.told and sense.chance >= .6 for field, sense in senses.items() if field.startswith(f'{name}.0.'))
     return 'amount' in parts and bool(who) and 'count' not in parts and not (
         {sense.part for field, sense in senses.items() if sense.chance >= .6 and '.0.' not in field} >= {'amount', 'account'})
@@ -219,11 +225,17 @@ def fill(rows, ours, fields, values, preset, said=(), made=(), asked=None, reads
             if key in holders:
                 give(left[0], holders[key], IDENTIFIES, len(rows) > 1)
     # What nobody but the customer knows.
+    contract = {}
     for name, row in rows.items():
         twice = row.get('check') and part_of(row.get('source_field') or '')[0] == 'account' and taken(row['source_field'])  # A bill beside its customer.
         if name in said or not (open_one(row) or twice) or in_list(name) or matching.SECRETS.search(name.split('.')[-1]) or isinstance(values.get(name), (dict, list)):
             continue
         parts = path_of(name)
+        if len(parts) > 1 and set(roles.words(parts[-1])) <= roles.SECRET_WORDS and set(roles.words(parts[-2])) & LOGIN or roles.by_name(parts)[0] == 'own account':
+            continue  # auth.pass, and the account of ours that is debited: the customer cannot know either.
+        if name in number and not described.get(name) and open_one(row) and set(roles.words(parts[-1])) == {'id'} and any(part_of(row_.get('source_field') or '')[0] == 'reference' for row_ in rows.values()):
+            give(name, '@now:epoch milliseconds', 'It takes a number, and our reference is sent already. So every request gets a new one', True)  # "id": 1 of JSON-RPC
+            continue
         searched = preset == 'LookupDetails' and set(roles.words(parts[-1])) == {'date'}  # The date of a journey, and not of the message.
         if name not in asked and not values.get(name) and not twice and not searched and _of_every_call(name, row, rules.get(name), described.get(name), name in number):
             continue
@@ -232,7 +244,7 @@ def fill(rows, ours, fields, values, preset, said=(), made=(), asked=None, reads
         if len(parts) > 1 and any(other != name and canonical(_leaf(other)) == canonical(_leaf(name)) for other in rows):
             names = names if canonical(names[0]) != canonical(_leaf(name)) else names[::-1]  # The document of the sender, and the one of the receiver.
         for called in (*own, *names):
-            where = _add(ours, _place(ours, parts, preset), called, shown(name, called))
+            where = _add(ours, _place(ours, parts, preset, contract), called, shown(name, called))
             if where and called in own:
                 added.append(where)
                 give(name, where, f'The document says: “{described[name].strip().rstrip(".")[:120]}”', False)

@@ -14,14 +14,15 @@ from app.biller_ai import countries, learning, service
 from app.core import activity
 from app.core.observability import exception_event, traced
 from app.knowledge.db_models import KnowledgeItemModel as Item
-from app.services import live_templates, template_work
+from app.services import address_work, live_templates, template_work
 from app.transformations import conversions, matching
+from app.transformations.address_template import PREFIX
 from app.transformations.template_corrections import correct_bare_references
 from app.transformations.template_edit import Cannot
 from app.transformations.template_outline import describe
 from app.transformations.template_reader import Unreadable
 
-MOST = 14
+MOST, URL = 14, 'url'
 
 
 def _rows(part):
@@ -107,10 +108,11 @@ def _make(part, wanted):
             continue
         source = change.get('source') or ''
         try:
-            if source[:1] not in ('', '=', '@') and '.' in source and source not in editor.given and change.get('target'):
+            if source[:1] not in ('', '=', '@') and '.' in source and source not in editor.given and (change.get('target') or change.get('add')):
                 # A field that our request got here for the first time is asked for there as well.
                 part = part.model_copy(update={'template': editor.template})
-                part, change = template_work._ask(part, {'target': name, 'ask': source})
+                part, asked = template_work._ask(part, {'target': name, 'ask': source})
+                change = asked if change.get('target') else {**change, 'source': asked['source']}
                 editor, _ = _rows(part)
             editor.apply(change)
             done.append(name)
@@ -125,15 +127,27 @@ def _place(opco, flow, tenant, wanted):
     found = {'opco': opco, 'name': countries.name(opco), 'flow': flow, 'tenant': params['tenantId'], 'state': 'failed', 'why': '', 'done': [], 'draft': None}
     try:
         live = service.fetch('template', opco, params)
-        parts, done, already, left = [], [], [], []
+        now, parts, done, already, left = template_work._parts(live), {}, [], [], []
         for side, changes in wanted.items():
-            part = template_work._parts(live).get(side)
-            if part is None:
-                left.append(f'It has no {side} template.')
+            part = parts.get('request') or now.get('request') if side == URL else now.get(side)
+            there = address_work.look(part) if part is not None and side == URL else None
+            if part is None or side == URL and there is None:
+                left.append('Nothing in its URL changes.' if side == URL else f'It has no {side} template.')
+                continue
+            if side == URL:
+                made = _make(address_work.alone(part, there), changes)
+                try:
+                    parts['request'] = address_work.back(part.model_copy(update={'source': made[0].source, 'properties': made[0].properties}), there, made[0].template)
+                except Cannot as exc:
+                    left.append(f'In the URL: {exc}')
+                    continue
+                done, already, left = done + [PREFIX + name for name in made[1]], already + made[2], left + [f'In the URL: {why}' for why in made[3]]
                 continue
             made = _make(part, changes)
-            parts.append(made[0])
+            parts[side] = made[0]
             done, already, left = done + made[1], already + made[2], left + made[3]
+        said = {change['target'] for side, changes in wanted.items() for change, *_ in changes if change.get('target') and not change.get('rename') for change in [{'target': (PREFIX if side == URL else '') + change['target']}]}
+        parts = [template_work.with_its_checks(now[side], part, said & set(done))[0] for side, part in parts.items()]
         if not done:
             return {**found, 'state': 'already' if already and not left else 'different', 'why': ' '.join(left) or 'It is like this there already.'}
         broken = next((test['error'] for part in parts for _, test in [template_work.run(part)] if test['status'] == 'failed'), '')
@@ -177,6 +191,13 @@ def elsewhere(request, db):
         unclear += hidden
         if found:
             wanted[side] = found
+        if side == 'request' and part.url != live[side].url:
+            # Its fixed text, such as the host, belongs to one country. What fills its parts can be the same everywhere.
+            before, after = address_work.look(live[side]), address_work.look(part)
+            found, hidden = moves(address_work.alone(live[side], before), address_work.alone(part, after)) if before and after else ([], [])
+            unclear += [PREFIX + name for name in hidden]
+            if found:
+                wanted[URL] = found
     if not wanted:
         return {'places': [], 'unclear': unclear}
     with ThreadPoolExecutor(max_workers=6) as pool:

@@ -11,6 +11,7 @@ from app.control_room.postgres_repository import PostgresControlRoomRepository
 from app.control_room.service import ControlRoomService
 from app.core import activity
 from app.core.observability import exception_event
+from app.transformations.address_template import is_code
 
 AGENTS = {'biller': 'Biller agent', 'route': 'Route agent', 'passthrough': 'Pass-through agent', 'template': 'Sculpt agent'}
 NOUN = {'biller': 'biller', 'route': 'route', 'passthrough': 'pass-through', 'template': 'template'}
@@ -412,9 +413,11 @@ def changes_of(user, db, kind, opco, params):
     for event in _events(user, db, _said('kind') == kind, _said('opco') == opco, _said('params', 'id') == params.get('id', '')):
         if ((event.details_json.get('params') or {}).get('tenantId') or opco) != tenant:
             continue
-        told, texts = _told(event, 'by', 'changes'), {fields[0]: side for side, fields in sculpt.SIDES.items()}
-        told['lines'] = {texts[c['path']]: template_work.lines(str(c.get('before') or ''), str(c.get('after') or '')) for c in told['changes'] or [] if kind == 'template' and c['path'] in texts}
-        told['changes'] = [c for c in told['changes'] or [] if kind != 'template' or c['path'] not in texts]
+        told, texts = _told(event, 'by', 'changes'), {**{fields[0]: side for side, fields in sculpt.SIDES.items()}, 'url': 'url'}
+        # A plain address is one value like the others. One that is filled at run time is code.
+        code = [c for c in told['changes'] or [] if kind == 'template' and c['path'] in texts and (c['path'] != 'url' or is_code(f"{c.get('before')}{c.get('after')}"))]
+        told['lines'] = {texts[c['path']]: template_work.lines(str(c.get('before') or ''), str(c.get('after') or '')) for c in code}
+        told['changes'] = [c for c in told['changes'] or [] if c not in code]
         found.append(told)
     return found
 

@@ -209,7 +209,7 @@ class Story:
             if node.op in ('&&', '||'):
                 # x?? && x == "1": that it is there goes without saying.
                 parts = self.asked_of(node)
-                said = [self.say(one, False) for one in parts]
+                said = list(dict.fromkeys(self.say(one, False) for one in parts))  # Being there and having more than spaces in it is one thing.
                 words = (' and ' if node.op == '&&' else ' or ').join(said)
                 return words if top or len(said) == 1 else f'({words})'
             if node.op in ('==', '!=') or node.op in ('<', '<=', '>', '>='):
@@ -229,6 +229,8 @@ class Story:
                 return f'{self.say(_there(inner), False)} is missing' + ('' if inner.kind == 'there' else ' or empty')
             if inner.kind == 'call' and inner.a.kind == 'builtin' and inner.a.name == 'seq_contains':
                 return self.say(inner, False).replace(' is one of ', ' is none of ')
+            if inner.kind == 'builtin' and inner.name in KINDS_OF:
+                return f'{self.say(inner.a, False)} is not {KINDS_OF[inner.name]}'
             if inner.kind in ('dot', 'key', 'name'):
                 return f'{self.say(inner, False)} is false'
             return f'not ({self.say(inner)})'
@@ -245,6 +247,8 @@ class Story:
                 return f'{self.say(node.a, False)} is there and not empty'
             if node.name in ('string', 'c', 'number', 'trim', 'upper_case', 'lower_case', 'boolean', 'c_upper_case', 'c_lower_case', 'json_string', 'xml', 'cn'):
                 return self.say(node.a, False)
+            if node.name in KINDS_OF:
+                return f'{self.say(node.a, False)} is {KINDS_OF[node.name]}'
             if node.name in ('size', 'length'):
                 return f'the {"number of" if node.name == "size" else "length of"} {self.say(node.a, False)}'
             if node.name in ('has_next', 'is_first', 'is_last'):
@@ -302,11 +306,11 @@ class Story:
         if node.kind == 'not':
             return self.say(node.a, False)
         if node.kind == 'pair' and node.op in ('&&', '||'):
-            return (' or ' if node.op == '&&' else ' and ').join(self.deny(one) for one in self.asked_of(node))
+            return (' or ' if node.op == '&&' else ' and ').join(dict.fromkeys(self.deny(one) for one in self.asked_of(node)))
         if node.kind == 'pair' and node.op in ('==', '!=', '<', '<=', '>', '>='):
             other = {'==': '!=', '!=': '==', '<': '>=', '<=': '>', '>': '<=', '>=': '<'}[node.op]
             return self.say(Node('pair', node.at, node.end, op=other, a=node.a, b=node.b))
-        if _there(node) is not None or node.kind in ('dot', 'key', 'name') or node.kind == 'call' and node.a.kind == 'builtin' and node.a.name == 'seq_contains':
+        if _there(node) is not None or node.kind in ('dot', 'key', 'name') or node.kind == 'builtin' and node.name in KINDS_OF or node.kind == 'call' and node.a.kind == 'builtin' and node.a.name == 'seq_contains':
             return self.say(Node('not', node.at, node.end, a=node))
         return f'it is not so that {self.say(node)}'
 
@@ -852,6 +856,7 @@ def _writes(body):
     return said if said and len(said) <= 60 and not re.search(r'[{}<>]|":', said) else None
 
 
+KINDS_OF = {'is_number': 'a number', 'is_string': 'a text', 'is_boolean': 'true or false', 'is_sequence': 'a list', 'is_enumerable': 'a list', 'is_hash': 'an object', 'is_hash_ex': 'an object'}
 STEPS = {'c': 'It is written as a plain number.', 'trim': 'Spaces around it are taken away.', 'upper_case': 'It is written in capitals.', 'lower_case': 'It is written in small letters.', 'number': 'It is read as a number.', 'json_string': '', 'xml': '', 'html': '', 'long': 'It becomes the milliseconds since 1970.', 'boolean': 'It is read as true or false.',
          'cap_first': 'Its first letter becomes a capital.', 'first': 'The first entry is taken.', 'last': 'The last entry is taken.', 'size': 'They are counted.', 'round': 'It is rounded to a whole number.', 'number_to_datetime': 'It is read as milliseconds since 1970.'}
 
@@ -897,6 +902,12 @@ def _changed(source, fmt, changes):
         root = etree.fromstring(source.strip().encode(), etree.XMLParser(resolve_entities=False, no_network=True))
         places = {tuple(map(str, way(node))): node for node in root.iter() if isinstance(node.tag, str)}
         for path, value in changes:
+            if str(path[-1]).startswith('@'):
+                node = places.get(tuple(map(str, path[:-1])))
+                if node is None:
+                    return None
+                node.attrib.pop(path[-1][1:], None) if value is None else node.set(path[-1][1:], str(value))
+                continue
             node = places.get(tuple(map(str, path)))
             if node is None or value is None and node.getparent() is None:
                 return None

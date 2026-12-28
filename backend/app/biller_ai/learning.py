@@ -32,6 +32,8 @@ from app.core import activity
 from app.core.observability import correlation_id, exception_event, place, quietly
 from app.knowledge.db_models import KnowledgeItemModel as Item
 from app.services import live_templates, template_check, template_review
+from app.transformations import address_template
+from app.transformations.address_template import site
 from app.transformations.template_corrections import correct_bare_references
 from app.transformations.template_outline import outline
 from app.transformations.template_reader import PASSED_ON, VERSION, NoFields, Unreadable, _target as target_of
@@ -108,6 +110,8 @@ def read_record(record, run=None, extra=None):
             how.update(found['how'])
         if problem and not (found and found['fields']):
             problems.append(problem)
+    address = _read_address(record)
+    sides += [address] if address else []
     if any(side['fields'] for side in sides):
         return sides, ''
     if problems or nothing:
@@ -155,10 +159,27 @@ def _read_side(record, side, run, extra):
     return found, problem
 
 
+def _read_address(record):
+    """What a request asks behind the question mark of its address: ?meterNo=${…} says what the partner calls our field. None without that. The parts of a path have no name that the partner gave them."""
+    try:
+        address = address_template.read(record.get('url'))
+        message = address_template.asked(address)
+        if not message:
+            return None
+        body, headers, properties = sculpt.unwrap(record.get('requestInput'))
+        found = live_templates.example('REQUEST', message, 'JSON', 'JSON', '' if sculpt._empty(body, 'JSON') else body, '', headers, properties)
+        shape = found['shape'] if not any(part.where != 'query' for part in address.parts) else []
+        return {**found, **live_templates.details('REQUEST', message, 'JSON', found), 'shape': shape, 'from': 'url'} if found['fields'] else None
+    except Exception as exc:
+        if not isinstance(exc, (Unreadable, NoFields, ValueError)):
+            exception_event('app.biller_ai.learning.read_address', exc, handled=True)
+        return None  # It is only more about a template that is read without it.
+
+
 def _partner(record):
     """Which partner it is, by the host of the address. The address itself is not kept."""
     try:
-        host = (urlsplit(str(record.get('url') or '')).hostname or '').lower()
+        host = (urlsplit(site(record.get('url'))).hostname or '').lower()
     except ValueError:
         return ''  # https://[host]/pay is no address yet.
     return hashlib.sha256(host.encode()).hexdigest()[:12] if host else ''
@@ -197,7 +218,7 @@ def _worth_a_look(record, run):
 
 
 def fingerprint(record):
-    used = [record.get(field) for fields in sculpt.SIDES.values() for field in fields]
+    used = [record.get(field) for fields in sculpt.SIDES.values() for field in fields] + [record.get('url')]
     return records.fingerprint([VERSION, str(record.get('status') or ''), used])
 
 
@@ -301,7 +322,7 @@ def learn_country(opco, db, again, progress):
         if missed or why.startswith(ODD):
             meta['fingerprint'] = ''  # It is read again next time.
         if counts['checked'] < CHECKS:
-            found = {run(template_check.check, sculpt._text(row[sculpt.SIDES[side['direction'].lower()][0]]), side) for side in sides if side['fields'] and 'traced' not in side['how']}
+            found = {run(template_check.check, sculpt._text(row[sculpt.SIDES[side['direction'].lower()][0]]), side) for side in sides if side['fields'] and 'traced' not in side['how'] and 'from' not in side}
             counts['checked'] += bool(found - {None})
             counts['different'] += 'different' in found
         learned.append((ident, key, {'sides': sides}, meta))

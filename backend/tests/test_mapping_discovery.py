@@ -43,7 +43,7 @@ def test_xml_attributes_and_empty_arrays_are_explicit(client):
         'target':{'items':[]}})
     assert response.status_code==200,response.text
     data=response.json()['data']
-    assert data['sourcePayloadKeys']==['Payment.items.item.0.code','Payment.items.item.1.code']
+    assert data['sourcePayloadKeys']==['Payment.@id','Payment.items.item.0.code','Payment.items.item.1.code']  # An attribute is a field too.
     assert data['targetPayloadKeys']==[]
     assert data['warnings']
 

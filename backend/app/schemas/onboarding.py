@@ -68,15 +68,24 @@ class FieldRule(BaseModel):
         return text and text[:300]  # As the reader cuts it: what is looked for in it stands at its beginning.
 
 
+class Parameter(FieldRule):
+    """A part of the address that changes: {accountNumber} in its path, or what stands behind the question mark."""
+    model_config = ConfigDict(populate_by_name=True)
+    where: Literal['path', 'query'] = Field(default='query', alias='in')
+
+
 class PartnerSide(BaseModel):
     format: Literal['JSON', 'XML', 'ISO'] = 'JSON'
     payload: Any
     built: bool = Field(default=False, description='The document has no sample. This one was made from its field table or its schema, so that 0 and false in it are nobody\'s values.')
     fields: list[FieldRule] = Field(default_factory=list, max_length=3000)
+    inAddress: bool = Field(default=False, description='This is no message: all of it goes into the address, as with a GET.')
 
 
 class OnboardRequest(BaseModel):
     preset: str = Field(min_length=1, max_length=60)
+    url: str = Field(default='', max_length=8000, description='The address of the API, with a holder for every part that changes: https://api.partner.com/customers/{accountNumber}.')
+    parameters: list[Parameter] = Field(default_factory=list, max_length=200, description='What the document says about these parts. With them, the answer has the address as a template.')
     request: PartnerSide | None = None
     response: PartnerSide | None = None
     errorResponse: PartnerSide | None = None

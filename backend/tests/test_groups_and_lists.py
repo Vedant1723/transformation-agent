@@ -145,9 +145,9 @@ def test_attributes_of_xml_are_in_the_table_and_are_compared():
     shown = template_work.view(Part(target_format='XML', template=template, source={'cur': 'KES', 'amount': '5'}, target='<Pay version="1.0"><Amount currency="UGX">5</Amount><Empty/></Pay>'))
     rows = {row['target_field']: (row['value'], row['same']) for row in shown['rows']}
     assert rows['Pay.@version'] == ('1.0', True) and rows['Pay.Amount.@currency'] == ('KES', False) and rows['Pay.Amount'] == ('5', True) and 'Pay.Empty' in rows
-    with pytest.raises(HTTPException) as refused:
-        template_work.change(ChangeRequest(part=Part(target_format='XML', template=template), changes=[{'target': 'Pay.@version', 'source': '=2'}]))
-    assert 'is an attribute, and is changed in the code' in refused.value.detail
+    # An attribute is a field like any other: it takes a fixed value or one of our fields.
+    changed = template_work.change(ChangeRequest(part=Part(target_format='XML', template=template, source={'cur': 'KES', 'amount': '5'}), changes=[{'target': 'Pay.@version', 'source': '=2'}]))
+    assert '<Pay version="2">' in changed['template'] and '<Amount currency="${' in changed['template']
 
 
 def test_lines_that_only_prepare_the_request_are_read_past():

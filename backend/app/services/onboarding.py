@@ -7,13 +7,16 @@ from fastapi import HTTPException
 from lxml import etree
 from app.core import activity
 from app.core.observability import exception_event, traced
-from app.schemas.onboarding import OnboardRequest
+from app.schemas.onboarding import FieldRule, OnboardRequest, PartnerSide
 from app.schemas.transformations import TransformationChatRequest, TransformationTestRequest
-from app.services import document_choices, presets, transformations, uploads
+from app.services import address_work, document_choices, presets, transformations, uploads
 from app.transformations import business_conditions, condition_ideas, document_codes, document_formats, document_plan, matching, places, reply_outcome, request_gaps, roles, structure, understanding
+from app.transformations.address_template import PREFIX
 from app.transformations.document_parser import STATUS_NAMES, canonical, parse_document
 from app.transformations.payload_generator import generate_payload
-from app.transformations.workbench import leaves, normalize, path_name, xml_root
+from app.transformations.template_outline import outline
+from app.transformations.template_reader import Unreadable
+from app.transformations.workbench import leaves, normalize, path_name, placed_in, xml_root
 
 MAX_TESTS = 8
 LARGE = 1_000_000  # Bytes. Reading such a document can take many seconds and much memory, so these take turns.
@@ -137,18 +140,15 @@ def with_values(payload, fmt, values):
     if fmt == 'XML':
         root = xml_root(payload)
         for path, value in values.items():
-            node = root
-            for tag in path[1:]:
-                found = node.find(tag) if not tag.startswith('@') else None
-                node = found if found is not None else etree.SubElement(node, tag)
-            node.text = str(value)
+            placed_in(root, path, value)
         return etree.tostring(root, encoding='unicode')
     changed = json.loads(json.dumps(payload))
     for path, value in values.items():
         node = changed
         for part, after in zip(path[:-1], path[1:]):
-            fresh = [] if isinstance(after, int) else {}
+            fresh = [] if str(after).isdigit() else {}
             if isinstance(node, list):
+                part = int(part)  # A path that was a name before has “0” in it.
                 if part >= len(node):
                     node.append(fresh)
                 node = node[part]
@@ -156,10 +156,10 @@ def with_values(payload, fmt, values):
                 if node.get(part) is None:
                     node[part] = fresh
                 node = node[part]
-        if isinstance(node, list) and path[-1] >= len(node):
+        if isinstance(node, list) and int(path[-1]) >= len(node):
             node.append(value)
         else:
-            node[path[-1]] = value
+            node[int(path[-1]) if isinstance(node, list) else path[-1]] = value
     return changed
 
 
@@ -374,9 +374,9 @@ def quoted(side, rows):
     return rules, [{'field': f, 'type': 'required', 'on_failure': 'fallback', 'fallback_value': ''} for f in side.get('optional') or [] if f not in needed and f in filling]
 
 
-def build(direction, ours, partner, preset, failure, request, user, db):
+def build(direction, ours, partner, preset, failure, request, user, db, beside=({}, {})):
     """One side. What the document plan is sure of stays as it is; what the document leaves open is matched like any other sample, and
-    marked to be looked at where that is not certain."""
+    marked to be looked at where that is not certain. beside: headers and additional properties that come with our request."""
     from app.services import field_lessons, template_work
     sent, added, lists = direction == 'REQUEST', [], []
     fmt = 'XML' if isinstance(ours, str) else 'JSON'
@@ -410,7 +410,7 @@ def build(direction, ours, partner, preset, failure, request, user, db):
     if last:
         said = {**{name: filled for name, filled in said.items() if name not in keep}, **last['mappings']}
         conditions = [c for c in conditions if c['target'] not in keep] + last['conditions']
-    context = TransformationChatRequest(direction=direction, use_learned=request.use_learned, mappings=said, conditions=conditions,
+    context = TransformationChatRequest(direction=direction, use_learned=request.use_learned, mappings=said, conditions=conditions, headers=beside[0], additionalProperties=beside[1],
         source={'format': source[0], 'payload': source[1]}, target={'format': target[0], 'payload': target[1]})
     first, notes = transformations.preview(context, user, db), []
     rows, changes, unsure, reasons = {r['target_field']: dict(r) for r in first['mappings']}, {}, set(), {}
@@ -502,6 +502,10 @@ def build(direction, ours, partner, preset, failure, request, user, db):
             asks = lambda one: [(b['field'], b['operator'], b.get('value')) for b in one['branches']]
             if name != status and set(matching.words(label(name))) & {'code', 'message', 'description', 'text'} and asks(value) == asks(main):
                 reasons[name] = reply_outcome.WITH_STATUS  # Nobody has to look at it: when the condition of our status is changed, it goes along.
+                theirs = understanding.error_code(good, bad, senses) if tuple(matching.words(label(name))) == ('code',) else ''
+                if theirs and theirs != value['branches'][0]['field']:
+                    value = {**value, 'branches': [{'field': theirs, 'operator': 'exists', 'from': theirs}, *value['branches']]}
+                    reasons[name] = f'The code of the partner when it fails. {reply_outcome.WITH_STATUS} otherwise'
                 changes['conditions'].append(value)
                 ruled.add(name)
                 continue
@@ -510,11 +514,12 @@ def build(direction, ours, partner, preset, failure, request, user, db):
             waits = known.why and len(value['branches']) < 2 and reply_outcome.PENDING.search(known.why.split(': ', 1)[1])
             branch = value['branches'][0]
             going = reply_outcome.still_going(known.listed.get(branch['field']), {str(one) for one in (branch['value'] if isinstance(branch.get('value'), list) else [branch.get('value')])}) if name == status and preset['id'] == 'ProcessTxn' and len(value['branches']) < 2 else []
+            going = going or (documented or {}).get('waits') or [] if name == status and preset['id'] == 'ProcessTxn' and len(value['branches']) < 2 else going
             if going:
                 unsure.add(name)
                 several = len(going) > 1
                 reasons[name] += f". {' and '.join([', '.join(going[:-1][:4])] * several + going[-1:])} {'mean' if several else 'means'} that it is still going on. Here {'they count' if several else 'it counts'} as {value['else']}"
-            if not (decided and name == status) and (waits or not (certain and (documented or known.why or main['branches'][0].get('value') == 'true' and reply_outcome.says_success(main['branches'][0]['field'])))):
+            if not (decided and name == status) and (waits or not (certain and (documented or known.why or str(main['branches'][0].get('value')).casefold() in ('00', '000', '0000', 'success', 'successful', 'approved') or main['branches'][0].get('value') == 'true' and reply_outcome.says_success(main['branches'][0]['field'])))):
                 unsure.add(name)
             changes['conditions'].append(value)
             ruled.add(name)
@@ -535,6 +540,9 @@ def build(direction, ours, partner, preset, failure, request, user, db):
         # What the document says about each field, over what the names suggested.
         decides = next((c for c in changes['conditions'] if c['target'] == status), None)
         formats, more, spoken = understanding.answer(rows, {**missing, **whole}, wrong, senses, fields_of(ours, fmt), preset, known, decides, ruled, keep)
+        for name, row in rows.items():
+            if name not in ruled and name not in more and row.get('source_field') in missing and row['source_field'] not in wrong and not row.get('check') and 'reference' in name.lower():
+                row.update(check=True, confidence=.8, reason=f"{row['reason']}. The example of the document does not have it")
         for name in spoken - set(more):
             # What the partner writes comes before a text of ours that goes with the status.
             changes['conditions'] = [c for c in changes['conditions'] if c['target'] != name]
@@ -545,7 +553,7 @@ def build(direction, ours, partner, preset, failure, request, user, db):
             ruled.add(name)
             reasons[name] = why
             unsure.discard(name) if certain else unsure.add(name)
-        needed = {one for rule, _, _ in more.values() for one in business_conditions.fields(rule)} | {row['source_field'] for name, row in rows.items() if name not in ruled and row['source_field'] in missing}
+        needed = {one for rule in [*(rule for rule, _, _ in more.values()), *changes['conditions']] for one in business_conditions.fields(rule)} | {row['source_field'] for name, row in rows.items() if name not in ruled and row['source_field'] in missing}
         paths = {**{name: tuple(name.split('.')) for name in missing}, **{path_name(path): path for one in (failure, partner) if one for path, _ in leaves(normalize(one.payload, one.format))}}
         lacking = {paths[name]: '' for name in needed if name in paths and name not in fields_of(partner.payload, partner.format)}
         if lacking:
@@ -558,6 +566,11 @@ def build(direction, ours, partner, preset, failure, request, user, db):
         # What the partner does not send stays empty: a value of our own example would look like a real one.
         for row in rows.values():
             if not row['source_field'] and row['target_field'] not in ruled:
+                part = understanding.part_of_answer(row['target_field'], fields_of(ours, fmt).get(row['target_field']))
+                other = lambda one: part and senses.get(one) and senses[one].chance >= understanding.READ and not understanding.same(senses[one].part, part)
+                if row.get('suggestions') and row['reason'] != matching.NO_OUTCOME and all(other(one) for one in row['suggestions']):
+                    row.pop('suggestions')  # AccountName is no number of an account.
+                    row['reason'] = matching.NOTHING
                 always = row['reason'] == matching.NO_OUTCOME and preset['id'] == 'LookupDetails' and not speaks  # An answer that only has a list of things says nothing of how it went.
                 row.update(source_field=f"={fields_of(ours, fmt).get(row['target_field'])}" if always else '=', check=bool(row.get('suggestions')) or row['reason'] == matching.NO_OUTCOME)
         # Declined payments usually leave out receipts, names and balances.
@@ -596,8 +609,11 @@ def build(direction, ours, partner, preset, failure, request, user, db):
             row['reason'] = sense.quote()  # What the plan is sure of, it is sure of because the document says so.
         if row['source_field'] in added and set(matching.words(label(row['target_field']))) == {'name'} and not structure.party(tuple(row['target_field'].split('.'))) and row['target_field'] not in reasons and not (senses.get(row['target_field']) and senses[row['target_field']].told):
             row['check'] = True  # A name alone can be the one of anybody.
+        if sent and row['source_field'] in added and not row.get('check') and sense and not sense.told and sense.part == 'caller' and sense.chance >= .5:
+            row.update(check=True, reason='Nothing is said about it. It can be the account of the customer, or the one that the partner gave you')
         if row['source_field'] in added and not row.get('check'):
-            row['reason'] = f"{row['source_field']} was added to our request, because this partner needs it"
+            said = row['reason'] if row['reason'].startswith('The document says: ') else ''
+            row['reason'] = f"{said}. {row['source_field']} was added to our request for it" if said else f"{row['source_field']} was added to our request, because this partner needs it"
         whole = next((one for one in lists if row['source_field'].startswith(one + '.')), None)
         if whole:
             row.update(check=True, reason=f'{whole} was added to our request: the partner needs this list, and we send none')
@@ -661,6 +677,40 @@ def finished(direction, context, partner, failure, preset, request, user, db, no
             'target_format': context.target.format, 'result': data, 'tests': tests, 'test_problem': problem}
 
 
+def with_ideas(fields, rows):
+    said = condition_ideas.from_document([field if isinstance(field, dict) else field.model_dump() for field in fields or []], rows)
+    for row in rows:
+        if row['target_field'] in said:
+            row['ideas'] = said[row['target_field']]
+
+
+def addressed(request, ours, preset, body, user, db):
+    """The request with its address as a template. The parts of the address are filled the way the fields of a message are.
+
+    body: the side of the message, None when the API has none and everything that it asks is in its address."""
+    shown = request.request.payload if request.request and request.request.inAddress and isinstance(request.request.payload, dict) else {}
+    partner = PartnerSide(format='JSON', payload={one.name: shown.get(one.name, one.example or '') for one in request.parameters}, built=not any(one.example for one in request.parameters),
+                          fields=[FieldRule(**{**one.model_dump(exclude={'where'}), 'path': one.name}) for one in request.parameters])
+    asked = request if body is None else request.model_copy(update={'plan': {**(request.plan or {}), 'request_plan': None}})
+    made = build('REQUEST', ours if body is None else body['source'], partner, preset, None, asked, user, db)
+    template, rows = made['result']['template'], made['result']['mappings']
+    with_ideas(partner.fields, rows)
+    (url, names), rows = address_work.built(request.url, template), [{**row, 'target_field': PREFIX + row['target_field']} for row in rows]
+    if body is None:
+        made['result'].update(template=address_work.checks_of(template), mappings=rows, url=url, names=names)
+        return {**made, 'target': ''}
+    whole = body['result']['template']
+    try:
+        # What the address needs is checked together with what the message needs.
+        at = outline(whole, 'REQUEST', body['target_format']).begin
+        checks = [line for line in address_work.checks_of(template).splitlines() if '<#stop' in line and line not in whole]
+        whole = whole[:at] + ''.join(f'{line}\n' for line in checks) + whole[at:]
+    except Unreadable:
+        pass
+    body['result'].update(template=whole, mappings=rows + body['result']['mappings'], url=url, names=names)
+    return {**body, 'source': made['source'], 'tests': body['tests'] + [test for test in made['tests'] if not test['ok'] or test['expected'] == 'reject'][:MAX_TESTS]}
+
+
 @traced('app.services.onboarding.onboard', level=10)
 def onboard(request: OnboardRequest, user, db):
     preset = presets.all_presets(user, db).get(request.preset)
@@ -671,29 +721,31 @@ def onboard(request: OnboardRequest, user, db):
     results, problems, still = {}, {}, []
     for side, direction in (('request', 'REQUEST'), ('response', 'RESPONSE')):
         partner = getattr(request, side)
-        if partner is None:
+        there = side == 'request' and bool(request.url and request.parameters)
+        if there and (partner is None or partner.inAddress):
+            partner = None
+        elif partner is None:
             continue
-        if isinstance(partner.payload, list):
+        if partner is not None and isinstance(partner.payload, list):
             problems[side] = 'It is a list without an object around it, and a template reads named fields. Write this side by hand, or ask the partner to put the list into an object.'
             continue
         try:
-            if partner.format == 'XML':
+            if partner is not None and partner.format == 'XML':
                 xml_root(partner.payload)
-            if not fields_of(partner.payload, partner.format):
+            if partner is not None and not fields_of(partner.payload, partner.format):
                 problems[side] = 'The document names a list but not what is in it. Paste a sample to build this side.'
                 continue
             failure = request.errorResponse if side == 'response' else None
             other = failure is not None and (failure.format != partner.format or isinstance(failure.payload, list))
-            results[side] = build(direction, presets.copy_of(preset, side), partner, preset, None if other else failure, request, user, db)
+            results[side] = build(direction, presets.copy_of(preset, side), partner, preset, None if other else failure, request, user, db) if partner is not None else None
+            if side == 'request' and partner is not None:
+                with_ideas(partner.fields, results[side]['result']['mappings'])
+            if there:
+                results[side] = addressed(request, presets.copy_of(preset, side), preset, results[side], user, db)
             # What is worth asking the partner: a field that nothing of ours fills, a value that it gives us, and which answers mean success.
             rows, status = results[side]['result']['mappings'], (preset.get('status') or {}).get('field')
-            if side == 'request':
-                said = condition_ideas.from_document([field if isinstance(field, dict) else field.model_dump() for field in partner.fields or []], rows)
-                for row in rows:
-                    if row['target_field'] in said:
-                        row['ideas'] = said[row['target_field']]
             settled = results[side].pop('settled', False)  # The document says which answers are good ones.
-            still += [r['target_field'] for r in rows if (not r['source_field'] and not r.get('rule') and (r.get('check') or not r.get('fixed')) if side == 'request' else r['target_field'] == status and r.get('check') and not settled)]
+            still += [r['target_field'].removeprefix(PREFIX) for r in rows if (not r['source_field'] and not r.get('rule') and (r.get('check') or not r.get('fixed')) if side == 'request' else r['target_field'] == status and r.get('check') and not settled)]
             if other:
                 results[side]['result']['warnings'].append('The failed example is written in another form than the good one, so the template was not tried with it.')
         except HTTPException as exc:

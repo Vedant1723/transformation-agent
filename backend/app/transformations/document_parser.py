@@ -11,10 +11,11 @@ from urllib.parse import parse_qsl
 from lxml import etree
 
 from app.core.observability import traced
-from app.transformations import document_address, document_codes, document_curl, document_iso, document_kind, document_links, document_names, document_specs as specs
+from app.transformations import document_address, document_braces, document_codes, document_curl, document_iso, document_kind, document_links, document_names, document_parameters, document_prose, document_specs as specs
 from app.transformations.document_payloads import (STATUS_NAMES, balanced, canonical, find_payloads, looks_failed, looks_like_response,  # noqa: F401 - the module's public names
                                                    new_operation, ocr_repair, parse_json)
 from app.transformations.document_reader import read
+from app.transformations.field_reader import reader
 from app.transformations.document_sections import Sections, columns, is_generic, key, place_query, read_fields, render, route, title  # noqa: F401
 from app.transformations.document_text import read_text
 from app.transformations.workbench import leaves, normalize, path_name
@@ -164,6 +165,15 @@ def shortened(node):
     return [shortened(value) for value in node[:LONGEST_LIST]] if isinstance(node, list) else node
 
 
+_EXAMPLE_OF = re.compile(r'(?i)(?:an? |the |here is |this is )?(?:full |complete |sample |typical )?(?:example|sample|exemple|exemplo)s?\b|what (?:we|you) (?:expect|send|get)\b')
+
+
+def plain_name(name):
+    """Whether a name says by itself what it is, as phoneNumber does and mem does not."""
+    part, chance = reader().read((name,), '', '', '', 'request')[0]
+    return chance >= .6 and part != 'something else'
+
+
 def finish(operations, blocks=()):
     """Joins samples and field tables, and drops what is no API. blocks: the document, when some samples were read from pictures."""
     kinds = document_kind.Kinds(operations, blocks)
@@ -172,6 +182,11 @@ def finish(operations, blocks=()):
     if pictured:
         scanned = document_names.words_of(blocks, True)
         names = document_names.Names(document_names.words_of(blocks), [key for record in pictured for key in document_names._keys(record)] + scanned, bool(scanned))
+    for before, item in zip(operations, operations[1:]):
+        # "Paying for water" explains a call, and "Example of what we expect:" below it shows the same one.
+        if before['url'] and item['url'] in ('', before['url']) and (item['request'] or item['response']) and not any(before[side] for side in ('request', 'response', 'errorResponse')) and _EXAMPLE_OF.match(item['name']):
+            item['name'], item['text'] = before['name'], before['text'] + item['text']
+            item['method'], item['url'] = item['method'] or before['method'], before['url']
     for item in operations:
         unnamed = item.pop('unnamed', False)
         opened = item.pop('open_tables', [])
@@ -198,6 +213,7 @@ def finish(operations, blocks=()):
             if item[side] and item[side]['format'] == 'JSON':
                 message = kinds.numbered(item, item[side]['payload'])
                 item[side].update({'format': 'ISO', 'payload': message} if message else {'payload': shortened(item[side]['payload'])})
+        document_parameters.belong(item, tables, known)
         choices = {side: kinds.of(item, side) for side in ('request', 'response') if item[side] is None and tables[side]}
         failed = item['errorResponse']
         if failed:
@@ -224,6 +240,8 @@ def finish(operations, blocks=()):
                 if added:
                     item['warnings'].append(f'The {side} sample leaves fields out. Added from its field table: {", ".join(added[:12])}.')
             item[side].pop('dotted', None)
+            said = {canonical(f['name'].split('.')[-1]) for f in fields}
+            fields = fields + document_prose.fields(item.get('text') or [], [path_name(path).split('.')[-1] for path, _ in safe_leaves(item[side]) if canonical(path_name(path).split('.')[-1]) not in said], plain_name)
             fields, missing = attach(fields, item[side]['payload'], item[side]['format'])
             item[side]['fields'] = fields
             if missing:
@@ -232,9 +250,8 @@ def finish(operations, blocks=()):
             carried = carried_by(item['url']) or (document_curl.written_id(item['url']) if item.get('called') and item['method'] == 'GET' else {})
             if carried and (item['response'] or item['errorResponse'] or item['method'] == 'GET'):
                 item['request'] = {'format': 'JSON', 'payload': carried, 'page': item['page'], 'fields': []}
-                item['warnings'].append('This request sends query parameters. They are shown as a JSON object; your connector must place them in the URL.' if '?' in item['url'] else specs.URL_FIELDS)
+                item['warnings'].append(specs.URL_FIELDS)
         item.pop('unread', None)
-        item.pop('called', None)
         for seen in item['pictures']:
             page = f'Page {seen["page"]}: t' if seen['page'] else 'T'
             side = {'errorResponse': 'failure'}.get(seen['side'], seen['side'])
@@ -335,6 +352,21 @@ def unique(operations):
 
 # ---------------------------------------------------------------- one file
 
+# Above most APIs such a word only says how to call them. Right above an address it is the name of the API that gives the token.
+_LOGIN_HEADING = re.compile(r'(?i)\W*(?:\d{1,2}(?:\.\d{1,2})*[.)]?\s+)?(?P<name>(?:authori[sz]ation|authentication|login|log ?in|sign ?in|(?:get |generate |access |bearer |auth\w* )?tokens?(?: (?:generation|request|api))?|authenti\w+(?: api)?))\W*')
+
+
+def named_after_heading(operations, blocks):
+    """“2. AUTHORIZATION” right above “POST: {baseurl}/api/login” is a better name than the address."""
+    for item in operations:
+        found = re.fullmatch(r'(?:GET|POST|PUT) (/\S+)', item['name'])
+        at = next((i for i, block in enumerate(blocks) if found and found[1] in (block.text or '')), None)
+        above = [block.text for block in blocks[max(0, at - 2):at] if block.text] if at is not None else []
+        said = next((m for text in reversed(above) if (m := _LOGIN_HEADING.fullmatch(text.split('\n')[-1]))), None)
+        if said and not any(other['name'].lower() == said['name'].lower() for other in operations):
+            item['name'] = said['name'][:1].upper() + (said['name'][1:].lower() if said['name'].isupper() else said['name'][1:])
+
+
 def as_text(name, blocks, sheet=False):
     """The APIs in a document that people read, and the text that the plan may quote."""
     longer = len(blocks) > MAX_BLOCKS
@@ -343,7 +375,7 @@ def as_text(name, blocks, sheet=False):
         # Whole addresses, before anything looks for one.
         block.text = document_links.plain(document_links.closed(block.text))
         block.rows = [[document_links.plain(document_links.closed(cell)) if cell else cell for cell in row] for row in block.rows]
-    blocks = document_links.over_pages(blocks)
+    blocks = document_links.over_pages(document_braces.mended(blocks))
     operations, problems, heading, preamble = Sections(blocks).read()
     if longer:
         problems.append('This document is very long, so only its beginning was read. Upload the pages that describe the APIs.')
@@ -354,6 +386,7 @@ def as_text(name, blocks, sheet=False):
     elif any(item['name'] == heading for item in operations):
         heading = ''  # No document title: the first heading is already an API.
     operations = without_fragments(operations)
+    named_after_heading(operations, blocks)
     # Only what the plan needs: each API's own section, and from the rest only what applies to every call.
     kept = {id(item) for item in operations}
     others = [section for section in sections if id(section) not in kept]
@@ -466,6 +499,7 @@ def joined(found):
                     same[side]['fields'], _ = attach(item[side]['fields'], same[side]['payload'], same[side]['format'])
             same['url'], same['method'] = same['url'] or item['url'], same['method'] or item['method']
             same['headers'] = same['headers'] or item['headers']
+            same['carried'] = (same.get('carried') or []) + [f for f in item.get('carried') or [] if canonical(f['name']) not in {canonical(g['name']) for g in same.get('carried') or []}]
             same['text'] = (same.get('text') or []) + (item.get('text') or [])
             gone = ('No request' if same['request'] else '\0', 'No response' if same['response'] else '\0', 'This request has no saved' if same['response'] else '\0')
             same['warnings'] = [w for w in same['warnings'] if not w.startswith(gone)]
@@ -524,6 +558,8 @@ def parse_document(filename, data):
         partner = next(filter(None, (host_name(item['url']) for item in operations)), partner)
     text = '\n'.join(line for part in found if part['operations'] or len(documents) > 1 for line in part['text'])
     domains = document_address.complete(operations, *([line for part in found for line in part.get(kind) or []] for kind in ('lines', 'links')))
+    for item in operations:
+        document_parameters.settle(item)
     return {'partner': re.sub(r'\s+', ' ', partner).strip(' -–:')[:60] or filename.rsplit('.', 1)[0][:60],
             'filename': filename, 'kind': documents[0][1] if len(documents) == 1 else 'archive', 'operations': copy.deepcopy(operations), 'warnings': list(dict.fromkeys(problems)), 'text': redact_text(text[:MOST_TEXT]),
             'domains': domains, 'leftOut': [name for part in found for name in part['left_out']][:40]}

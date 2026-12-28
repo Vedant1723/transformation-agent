@@ -3,7 +3,7 @@ import json
 from collections import Counter
 from lxml import etree
 from app.core.observability import traced
-from app.transformations.workbench import normalize, path_name, xml_root
+from app.transformations.workbench import attributes as xml_attributes, normalize, path_name, xml_root
 
 VALIDATIONS = [
     {'type':'required','valueType':'none'},
@@ -62,13 +62,16 @@ def discover(request):
                 nonlocal count
                 node=by_path.get(path)
                 if node is not None:
+                    known=xml_attributes(element)
                     for name in element.attrib:
+                        if path+('@'+name,) in by_path:continue
                         count+=1
                         if count>2000:raise ValueError('Mapping discovery supports at most 2000 nodes.')
                         attribute={'key':'@'+name,'path':path_name(path+('@'+name,)),
-                                   'type':'string','mappable':False}
+                                   'type':'string','mappable':'@'+name in known}
                         node.setdefault('children',[]).append(attribute)
-                    if element.attrib: warnings.append(f'{side} {path_name(path)}: XML attributes are shown but are not supported as mapping fields by the generator.')
+                        if attribute['mappable']:flat.append(attribute)
+                    if any('@'+name not in known for name in element.attrib): warnings.append(f'{side} {path_name(path)}: XML attributes that name an element or belong to XML itself are shown, and are no fields to map.')
                     if len(element) and (element.text or '').strip():
                         node.setdefault('children',[]).append({'key':'#text','path':path_name(path+('#text',)),'type':'string','mappable':False})
                         warnings.append(f'{side} {path_name(path)}: mixed XML text is not supported as a mapping field.')

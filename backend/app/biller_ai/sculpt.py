@@ -6,6 +6,7 @@ import httpx
 from lxml import etree
 
 from app.core.parallel import together
+from app.transformations.address_template import pattern
 from app.transformations.json_validation import strict_json
 from app.transformations.payload_generator import generate_payload
 from app.transformations import http_status, template_tools
@@ -39,7 +40,7 @@ def has_body(template):
 def summary_of(record):
     """What a search result needs, without headers or other settings that may hold secrets."""
     return {'flowName': record.get('flowName') or '', 'tenantId': record.get('tenantId') or '', 'status': record.get('status') or '',
-            'httpMethod': record.get('httpMethod') or '', 'url': _text(record.get('url'))[:200], 'namespace': record.get('namespace') or '',
+            'httpMethod': record.get('httpMethod') or '', 'url': pattern(_text(record.get('url')))[:200], 'namespace': record.get('namespace') or '',
             'requestType': record.get('requestTransformationType') or '', 'responseType': record.get('responseTransformationType') or '',
             'hasRequest': has_body(record.get('requestTemplate')), 'hasResponse': has_body(record.get('responseTemplate')),
             'updatedAt': record.get('updatedAt') or '', 'updatedBy': record.get('updatedBy') or ''}

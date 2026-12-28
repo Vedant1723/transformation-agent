@@ -45,6 +45,9 @@ def _tree(values):
 def _xml(value, tag):
     node = etree.Element(tag)
     for name, child in (value.items() if isinstance(value, dict) else ()):
+        if name.startswith('@'):
+            node.set(name[1:], str(child))
+            continue
         for item in child if isinstance(child, list) else [child]:
             node.append(_xml(item, name))
     if not isinstance(value, dict):

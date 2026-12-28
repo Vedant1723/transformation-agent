@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 
 from lxml import etree
 
-from app.transformations import contracts, document_address, document_curl, document_iso, matching
+from app.transformations import contracts, document_address, document_curl, document_iso, document_parameters, matching
 from app.transformations.document_dots import closed_quotes
 from app.transformations.document_parser import carried_by
 from app.transformations.document_payloads import QUOTES, find_payloads
@@ -225,6 +225,9 @@ def curl(command, text):
     found['request'] = json.dumps(fields, ensure_ascii=False, indent=2) if fields else readable(command.body) if command.body else ''
     sent = fields or re.findall(r'["<]([\w.-]+)[">]', command.body or '')
     found['url'] = document_address.for_template(command.url, {re.sub(r'[\W_]', '', name).lower() for name in sent})
+    if not command.body and command.method in document_parameters.ASKS:
+        found['url'], _, asked = document_parameters.of_call(command.method, command.url, fields, command=True)
+        found['request'] = json.dumps(asked, ensure_ascii=False, indent=2) if asked else found['request']
     below = text[command.end:].strip()
     if below:
         replies = [(before if RESPONSE_WORDS.search(before) else 'response', sample) for before, sample in samples_in(below)[:3]]

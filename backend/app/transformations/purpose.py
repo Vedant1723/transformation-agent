@@ -32,7 +32,7 @@ deposit deposits withdrawal withdrawals repayment repayments renewal renewals di
 refund refunds reversal reversals cashin cashout checkout checkouts instalment installment ticket tickets booking bookings push advice prompt mandate mandates'''.split())
 PARTY = set('''customer customers client clients consumer consumers subscriber subscribers member members user users student students pupil pupils farmer farmers beneficiary beneficiaries cardholder cardholders
 taxpayer taxpayers patient patients player players borrower borrowers policyholder policyholders holder holders person people individual individuals tenant tenants donor donors payer payers passenger passengers
-household households applicant applicants insured employee employees guest guests citizen citizens resident residents'''.split())
+rider riders worker workers child children parent parents owner owners landlord landlords saver savers depositor depositors teacher teachers pensioner pensioners contributor contributors driver drivers viewer viewers household households applicant applicants insured employee employees guest guests citizen citizens resident residents'''.split())
 ACCOUNT = set('''account accounts wallet wallets card cards policy policies meter meters kit kits line lines sim sims subscription subscriptions membership memberships contract contracts profile profiles connection
 connections smartcard smartcards decoder decoders loan loans msisdn'''.split())
 # People and things that use the API or belong to the partner: creating one of them creates no customer.
@@ -125,8 +125,10 @@ def read_what(rest):
         about = _about(_phrases(clause))
         if about == 'txn':
             return TXN_STATUS
-        if about in ('party', 'account') and STATE.search(clause):
-            return ACCOUNT_STATUS
+        if about in ('party', 'account') and (STATE.search(clause) or re.search(r'\b(?:can|may|could|is able to|is allowed to) (?:still )?(?:be (?:used|credited|debited|paid into|charged)|receive|accept|transact|send)\b', clause)):
+            return ACCOUNT_STATUS  # “Whether an account can be used”
+        if about is None and re.search(r'\b(?:was|were|is|are|has been|have been|had been|got) (?:already |really |correctly )?(?:booked|paid|received|posted|credited|processed|settled|accepted|completed|successful|allocated|applied)\b', clause):
+            return TXN_STATUS  # “Whether a premium was booked”
         return LOOKUP if about or re.search(r'\b(?:exists?|valid|correct|registered|known)\b', clause) else None
     if re.match(r'what (?:happened|has happened|became|has become)\b', rest):
         return TXN_STATUS if _about(_phrases(rest.split(' ', 2)[-1])) in ('txn', None) else LOOKUP
@@ -180,7 +182,7 @@ _PAYMENT = (r"(?:payments?|transactions?|txns?|purchases?|transfers?|collections
             r"remittances?|settlements?|bookings?|checkout)\b(?! (?:status|history|methods?|options?|channels?|types?|plans?|terms|modes?|pages?|links?|details? of|systems?|platforms?|engines?|gateways?|providers?|settings?|instruments?|profiles?|networks?|infrastructure))")
 _WHO = (r"(?:accounts?|wallets?|customers?|subscribers?|consumers?|clients?|members?|students?|pupils?|farmers?|beneficiar(?:y|ies)|cardholders?|taxpayers?|patients?|players?|borrowers?|policy ?holders?|users?|profiles?|tenants?|citizens?|"
         r"individuals?|persons?|employees?|households?|meters?|connections?|memberships?)\b(?! (?:payments?|transactions?|status|bills?|invoices?|deposits?))")
-_READS = (r"validat\w*|verif\w*|look(?:s|ing)?[ -]?ups?|looks? for|enquir\w*|inquir\w*|retriev\w*|fetch\w*|check(?:s|ing)?|quer(?:y|ies|ying)(?! (?:param|string|field))|search(?:es|ing)?(?: for)?|finds?|finding|know(?:s|ing)?|tells?|telling|determin\w*|identif(?:y|ies|ying)|"
+_READS = (r"validat\w*|verif\w*|look(?:s|ing)?[ -]?ups?|looks? for|enquir\w*|inquir\w*|retriev\w*|fetch\w*|check(?:s|ing)?|quer(?:y|ies|ying)(?! (?:param|string|field))|search(?:es|ing)?(?: for)?|finds?|finding|know(?:s|ing)?|tells?|telling|says?(?= (?:whether|if|who|what|how much))|determin\w*|identif(?:y|ies|ying)|"
           r"polls?|polling|tracks?|tracking|inspects?|follows(?= (?:up|(?:a|an|the|every|each) (?:\w+ )?(?:payment|transaction|transfer|order|request|status|progress|application|deposit|withdrawal|collection|remittance|purchase|top-?up|payout|settlement))\b)")
 _GIVES = (r"gets?|getting|returns?|returning|reads?|reading|shows?|showing|displays?|displaying|lists?|listing|views?|viewing|gives? (?:back )?|giving|provid\w*|obtain\w*|(?<=to )see|pulls?|responds? with|answers? with|"
           r"requests (?=(?:the|a|an|all|any|information|details|data|its|their)\b)")
@@ -201,6 +203,7 @@ ACTIONS = [(weight, kind, re.compile(pattern)) for weight, kind, pattern in (
     (2, PAY, r'\b(?:payment|transaction|purchase|transfer|collection)s? (?:is|are|will be|gets?) (?:then )?(?:post|process|confirm|record|submitt|made|sent|sav|complet|execut|initiat)\w*'),
     (3, CREATE, r"\b(?:creat(?:e|es|ing|ion of)|open(?:s|ing)?(?: of)?|regist(?:er|ers|ering|ration of)|onboard(?:s|ing)?|add(?:s|ing)?|enrol(?:l|ls|s|ling|lment of|ment of)?|sign(?:s|ing)?[ -]?up|sets? up|setting up|provision(?:s|ing)?)"
                 r" (?:of )?(?:a |an |the |new |any )*(?:(?!payments?\b|transactions?\b|orders?\b|by\b|for\b|with\b|to\b|in\b|from\b|and\b|when\b|if\b|that\b|which\b)[\w'’-]+ ){0,3}?" + _WHO),
+    (3, CREATE, r"\b(?:customer|subscriber|member|person|user|farmer|saver|worker|employee|client)s? (?:joins?|signs? up|becomes? (?:a |an )?(?:member|saver|customer|contributor))\b"),
     (4, CREATE, r"\b(?:creat|open|regist|add|start|set up|sets up)(?:s|es|e|ers|er|ing)? (?:a |an |the |new )*(?:file|record|entry|folder|dossier|profile) (?:for|of|on|about) (?:a |an |the |new |every |each )*(?:\w+ )?(?:" + '|'.join(sorted(PARTY)) + r")\b"),
     (3, CREATE, r"\b(?:" + '|'.join(sorted(PARTY | ACCOUNT)) + r")(?:[ -]account)? (?:registration|creation|opening|on-?boarding|enrol(?:l)?ment|sign-?up)\b"),
     (3, OTHER, r"\b(?:creat|open|regist|onboard|add|enrol|set up|sets up|provision)(?:s|es|e|ers|er|ing|l|ls)? (?:a |an |the |new )*(?:[\w'’-]+ ){0,5}?(?:urls?|webhooks?|callbacks?)\b|\b(?:creat|open|regist|onboard|add|enrol|set up|sets up|provision)(?:s|es|e|ers|er|ing|l|ls)? (?:a |an |the |new )*(?:[\w'’-]+ ){0,2}?(?:operator|agent|teller|cashier|merchant|partner|biller|role|webhook|callback|device|terminal|branch|staff|admin|administrator|"
@@ -294,7 +297,7 @@ _NAME = {
     'change': set('approve reject decline deny modify tag upload archive publish import export configure waive toggle unregister deregister unsubscribe desubscribe unenrol unenroll del freeze unfreeze reactivate restore replace update delete remove change modify edit reset activate deactivate suspend block unblock lock unlock close disable enable terminate link unlink assign'.split()),
     'read': set('''enquiry inquiry enquire inquire query verify verification check validate validation lookup detail details info information get fetch retrieve list search find statement balance balances history show view read
                    preview quote quotation calculate eligibility report validator verifier checker select getall inquiries enquiries track tracking trace poll'''.split()),
-    'create': set('create creation open opening register registration onboard onboarding add new enrol enroll enrolment enrollment signup provision'.split()),
+    'create': set('join create creation open opening register registration onboard onboarding add new enrol enroll enrolment enrollment signup provision'.split()),
     'pay': set('''pay buy vend vending topup recharge transfer deposit withdraw withdrawal debit credit disburse disbursement payout repay settle settlement contribute donate charge renew renewal remit advise advice notify notification
                   stk push b2c c2b paybill cashin cashout load purchase redeem checkout sell'''.split()),
 }
@@ -559,6 +562,8 @@ def allowed(found, item):
     named = by_name(words)
     if found == PAY and named == (UNDO, 2):
         return UNDO
+    if found == OTHER and set(words[:1]) & {'reactivate', 'activate', 'renew', 'extend', 'unlock', 'restore', 'upgrade', 'reconnect', 'load', 'refill', 'top'} and by_fields(item.get('request'), None)[0] == PAY:
+        return PAY  # “Reactivates a decoder after it was paid”, with the amount and the account: that is how the payment is told.
     if found == ACCOUNT_STATUS and named[0] != ACCOUNT_STATUS and _tells_what_is_due(item.get('response')):
         return LOOKUP  # “The state of a loan” is a name and what is owed, and not whether it is active.
     if found == LOOKUP and named[0] == OTHER and set(words) & (_NAME['auth'] | {'otp', 'password', 'token', 'tokens'}) and words[0] not in _NAME['read']:
@@ -627,6 +632,9 @@ def without_words(item, learned=None):
             said.setdefault(found, []).append(source)
     if not votes:
         return None, False, [], []
+    if set(votes) == {LOOKUP, ACCOUNT_STATUS} and fields[0] == ACCOUNT_STATUS and fields[1] >= 2 and not re.search(r'(?i)info|details|kyc|profile|who', str(item.get('name'))):
+        # “Account check” is asked about an account either way. The answer has its state, and nothing that is owed.
+        votes, said = Counter({ACCOUNT_STATUS: sum(votes.values())}), {ACCOUNT_STATUS: [*said[ACCOUNT_STATUS], *said[LOOKUP]]}
     (best, points), *rest = votes.most_common()
     against = rest[0][1] if rest else 0
     # Two that agree, or one that leaves no doubt. Less than that is a proposal, and as many against it is none.

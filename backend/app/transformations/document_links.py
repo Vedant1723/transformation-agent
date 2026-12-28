@@ -13,7 +13,7 @@ _DOMAIN = r'(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}|\d{1,3}(?:\.\d{1,3})
 # What an address can have in it, also a holder such as {id}, <id> or [id].
 _INSIDE = r'[^\s"\'<>|“”‘’«»]'
 _START = re.compile(rf'(?i)(?:https?://|www\.|(?:{_DOMAIN})(?::\d{{2,5}})?/|(?:{_DOMAIN}):\d{{2,5}}\b|\{{\{{?[\w .-]{{1,40}}\}}?\}}/|<[\w .-]{{1,40}}>/|\[[\w .-]{{1,40}}\]/)')
-_TAIL = re.compile(rf'(?i)(?:https?://{_INSIDE}*|www\.{_INSIDE}*|(?<![\w/.-])(?:{_DOMAIN})(?::\d{{1,5}})?(?:/{_INSIDE}*)?|(?:\{{\{{?[\w .-]{{1,40}}\}}?\}}|\[[\w .-]{{1,40}}\]|(?<![\w/.<])(?=/\w))/{_INSIDE}*)$')
+_TAIL = re.compile(rf'(?i)(?:https?://{_INSIDE}*|www\.{_INSIDE}*|(?<![\w/.-])(?:{_DOMAIN})(?::\d{{1,5}})?(?:/{_INSIDE}*)?|(?:\{{\{{?[\w .-]{{1,40}}(?:\}}\}}?|\(cid:\d+\)|[^\s\w/])?|\[[\w .-]{{1,40}}\]|(?<![\w/.<])(?=/\w))/{_INSIDE}*)$')
 _PARTS = r'[\w./?=&%{}~+@$#*,:;()\[\]-]'
 # Which environment a document talks about: one to test with, or the real one. French and Portuguese too.
 _TEST = r'(?:uat|tests?|testing|testes|teste|sandbox|sand box|staging|stage|dev(?:elopment)?|demo|pre-?prod(?:uction)?|qa|sit|integration|recette|homologa\w+|essais?|acceptance)'
@@ -33,6 +33,7 @@ method methods post get put patch delete http https header headers body content 
 shall must will can may should has have had not only also please see following followed below above json xml format security authentication username password
 et ou avec par pour dans sur le la les un une des du de est sont en au aux ce cette qui que selon via méthode methode corps entête
 e ou com por para em no na os as um uma do da é são este esta que método metodo corpo'''.split())
+_KINDS = set('string str integer int number numeric decimal double float boolean bool date datetime object array list text varchar char mandatory optional required true false yes none null'.split())
 _POINTER = re.compile(r'(?i)[\W_]*(?:(?:please |kindly )?(?:click|press|tap|see|open|visit|follow|go to|cliquez|clique|voir|ver)\s*)?(?:on |the |this |to |le |ce |aqui |ici )*(?:here|ici|aqui|links?|url|uri|end-?points?|address|adresse|endereço|open|view|access|lien|'
                       r'(?:uat|test|sandbox|staging|prod(?:uction)?|live|base|api|service|web ?service|wsdl|demo|qa|dev)(?: (?:url|uri|link|end-?point|address|environment|server|api|service|wsdl|base))*)?[\W_]*')
 _LABEL = re.compile(r'(?i)(?:\b(?:url|uri|end-?\s?points?|address|link|location|resource|path|wsdl|web ?service|service|server|host|domain|adresse|lien|point d.acc[èe]s|endereço|ponto de acesso)\b[\w /()-]{0,24}[:=|–-]?\s*)$')
@@ -136,6 +137,8 @@ def goes_on(before, after, full=None, room=None):
     piece = re.match(rf'{_PARTS}+', first)
     if not piece or '://' in first or first.count('[') != first.count(']') or re.match(r'[\w.-]+=', first) and '?' not in link and link[-1] not in '?&':
         return False  # "MOMO_RETURN_URL=https://..." is the next setting.
+    if link[-1] == '/' and len(words) == 1 and re.fullmatch(r'[a-z][\w-]{2,}|[A-Za-z]*[a-z][A-Z]\w*', first) and first.lower() not in _KINDS:
+        return True  # ".../api/Mno/" and "validateAccount": nobody writes a lone word like that below an address.
     # Where a line may be broken: behind / and -, and in front of ? and &. What stands before the next such place would have had to fit.
     step = re.match(r'[^/?&-]*[/-]?', first)[0] or first
     if room is not None and not full and room < 14 and len(words) == 1 and re.match(r'[a-z\d]\S*/', first) and not re.match(r'v\d', first):

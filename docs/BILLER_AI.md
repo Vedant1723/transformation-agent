@@ -151,7 +151,7 @@ and what it writes for the sample. All paths are under `/transformation-agent/ap
 |---|---|
 | `POST /live` | A live template by country and flow name: both sides as a table, and what is worth a look in them (`found`) |
 | `POST /open` | The same for any template text, with or without a sample |
-| `POST /build` | Templates for both sides from samples of the partner, or from anything pasted: JSON, XML, ISO lines, cURL with its reply, a template, a Sculpt record. Our side comes from a standard API (`preset`, or the one that fits), or from our own samples: `"ours": {"request": …, "response": …}` |
+| `POST /build` | Templates for both sides from samples of the partner (with `url` and `method` when they are known), or from anything pasted: JSON, XML, ISO lines, cURL with its reply, a template, a Sculpt record. Our side comes from a standard API (`preset`, or the one that fits), or from our own samples: `"ours": {"request": …, "response": …}` |
 | `POST /change` | One change, or several: `{"target": "status", "source": "result_code"}`, or in words, `send the date as 22/12/2026` |
 | `POST /test` | Tries a template with inputs. Without `inputs` it suggests those worth trying; with them it says what each gives (`runs`), whether that is as it should be, and what would put it right. A test case of one's own says what it expects: `"expect": {"kind": "own", "checks": [{"field": "status", "operator": "eq", "value": "FAILED"}]}`, or `{"kind": "own", "stops": true, "text": "part of the message"}` |
 | `POST /approve` | Remembers how the fields are filled, for the next partner |
@@ -163,6 +163,10 @@ and what it writes for the sample. All paths are under `/transformation-agent/ap
   make sure that the change did what was asked.
 - **What cannot be shown as a table** (macros of its own, plain text) opens as code, with its output beside it. What it writes is listed too.
 - **The table is complete.** Empty objects and lists, attributes of XML, fields with unusual names and what only shows when the template runs are in it.
+- **A paste is understood like a document.** `POST /build` works out what each field is with the same model (`field_reader.py`), knows which numbers of the request come back
+  in the reply, and reads the field table or the sentences around the samples when the pasted text has them. Our own samples (`ours`) are matched by name and value, because
+  nothing is known about them.
+- **An attribute of XML is a field** like any other: `Pay.Amount.@currency` takes a field of ours, a fixed value, a format or a condition, and can be removed.
 - **Groups and lists** are made on the way: `{"add": "customer.address.city"}`, `{"add": "items[].code", "source": "lines.0.sku"}`. `"exact": true` counts from
   the top level; without it, the end of a name is enough. A list that is begun like this gets one item for every item of the list that its first field
   comes from. `{"target": "items", "each": "lines"}` does the same with one that has a single item, and `{"target": "customer", "remove": true}` takes a
@@ -185,6 +189,30 @@ and what it writes for the sample. All paths are under `/transformation-agent/ap
   a live template does not get it with a change (`made` says so). A sample that a person writes is saved.
 - **A template is named by country and flow name.** The tenant is the country unless another one is given.
 - **`$body.x` without braces** is shown completed, but saved as it is, unless `complete` is set.
+
+### The URL
+
+Sculpt fills the `url` of a flow template from the same input as the message, so it can be FreeMarker too:
+
+```
+<#assign body=JsonUtils.getJsonAsMap(input)>https://api.partner.example/customers/${body.request.orderDetails.accountNumber}?type=WATER
+```
+
+A part of a request has it as `url`. Every part of it that is filled at run time, and everything behind the question mark, is a row called `URL.accountNumber`, with
+`where` saying `path` or `query`. It is changed like any other field: another source, a fixed value, a condition, a check, an added or a removed parameter.
+
+- `pattern` in the answer is the address as people read it: `https://api.partner.example/customers/{accountNumber}?type=WATER`. `{"address": "…"}` as a change takes one
+  written like that. What filled `{accountNumber}` goes along with the name, and `{orderDetails.accountNumber}` is one of our own fields.
+- `names` says what the partner calls the parts of the path. The address itself does not say it, so it is sent along.
+- A parameter that can be missing is left out with its name: `<#if (…)?has_content>&from=${…}</#if>`. A number is written without commas.
+- Values are not encoded, as in the templates that are live.
+- `test.url` is the address that is called with the sample. A test case can say what a part of it should be: `{"field": "URL.type", "operator": "eq", "value": "WATER"}`.
+- **An API without a message,** such as a GET, has a request template that only sets things up and checks what comes in. A live one can be empty.
+- An address that nobody changed stays letter for letter as it is live. A part that nothing fills yet is said before saving.
+- What fills the parts is remembered with an approval, and the names behind the question mark are learned from live templates like the names of a message.
+
+**A check goes along.** "accountNumber is required" is about the field that fills an output. When another field fills it, the check asks for that one, and when the
+output is taken out, its check goes too. It stays as long as the first field is sent somewhere else.
 
 **How a field is matched,** the most certain first: the same name, the same telling value in both samples, what was learned, the same meaning
 (`msisdn`, `mobileNo` and `telephone` are one thing; French and Portuguese names too), and then what is left when everything else is taken.
@@ -235,7 +263,7 @@ zone, the name of the flow and the tenant. Only texts of the output are touched,
 
 | | |
 |---|---|
-| Address | From another template of the partner in that country, when there is one. Otherwise the same address, with the country in it changed. `comes` says which |
+| Address | From another template of the partner in that country, when there is one: its host, with this path. Otherwise the same address, with the country in it changed. What fills it stays. `comes` says which |
 | Keys in headers | From that other template too. Otherwise the keys of the first country are used, and the page says so |
 | Live there already | Only its request and response templates are replaced. Its address, keys and samples stay. `off` says that it is disabled there |
 | Every other field | As it is in the first country |
@@ -284,7 +312,8 @@ only fixed values, values that depend on conditions, the input passed on as it i
 read*: neither reading nor running shows what they map.
 
 **What is kept:** field names, formats, the flow name and tenant, how often a mapping is used, what is worth a look, and a fingerprint that shows
-whether a template changed. Not kept, and never logged in any `LOG_PAYLOADS` mode: sample values, fixed values, headers, addresses and template text.
+whether a template changed. Of an address only the names of its parameters are kept, and which of our fields fills them. Not kept, and never logged in any
+`LOG_PAYLOADS` mode: sample values, fixed values, headers, addresses and template text.
 
 **How it is used,** in this order:
 
@@ -337,6 +366,7 @@ A template can work for years and still be wrong. While the live templates are r
 | `bare` | `$body.x` without braces, when the renderer prints that as text. It is asked with one made-up value |
 | `reference` | A payment without any reference of ours, so the partner cannot tell when it is sent twice |
 | `secret` | A password or key that stands in the template |
+| `beside` | It asks for one field and sends another: `<#if (body.request.a)?has_content>` around `${body.request.b}`. Changing the source of an optional field did that before December 28. One click puts it right |
 
 `POST /biller-ai/review` lists them for all countries or one (`{"opco": "KE"}`), the most serious first. `/workbench/live` gives them for one template
 with the change that puts it right, where there is one. Only the names of fields are kept, never a value. Typing errors are not learned from.

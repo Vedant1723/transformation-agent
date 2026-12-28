@@ -36,15 +36,16 @@ def example_of(name):
     code = lambda: rnd.choice(['R', 'TX', 'P-', 'MM-', 'REF', 'T', 'A-', '']) + n(rnd.choice([1, 4, 6, 9]))
     money = lambda: rnd.choice([rnd.randrange(10, 9000) * 10, f'{rnd.randrange(10, 9000) * 10}.00', rnd.randrange(100, 90000) / 10, str(rnd.randrange(100, 90000))])
     phone = lambda: rnd.choice(['07', '2547', '+2567', '7', '2607', '09', '2439']) + n(8)
-    person = lambda: rnd.choice(['Asha', 'Jane', 'John', 'Grace', 'Paul']) + ' ' + rnd.choice(['Rao', 'Doe', 'Okello', 'Atim', 'Mwangi'])
+    names = lambda: rnd.choice(['Asha', 'Jane', 'John', 'Grace', 'Paul']) + ' ' + rnd.choice(['Rao', 'Doe', 'Okello', 'Atim', 'Mwangi'])
+    person = lambda: (lambda whole: whole.split()[0] if rnd.random() < .2 else whole.upper() if rnd.random() < .3 else whole)(names())
     pick = lambda *some: rnd.choice(some)
     return {'phone': phone, 'receiver phone': phone, 'account': lambda: pick(n(11), n(6), 'ST-' + n(4), 'POL-' + n(5), 'LN-' + n(4), n(10), 'C-1', 'KBX 123A', 'SK-' + n(5), 'INV-' + n(4)),
             'amount': money, 'amount due': money, 'fee': lambda: pick(0, 50, '25.00', 1.5), 'total with fee': money, 'balance': money, 'other amount': money, 'currency': lambda: pick('KES', 'UGX', 'TZS', 'ZMW', 'XAF', '404', '800', 'USD'),
             'reference': code, 'partner reference': code, 'earlier value': code, 'date': date, 'other date': lambda: pick('2026-01-31', '202601', '31/01/2026', '2026-02', 'JAN2026', '1990-05-12', 2026),
-            'customer name': person, 'first name': lambda: person().split()[0], 'last name': lambda: person().split()[1], 'biller': lambda: pick('KPLC', '1201', 'VOLTEX', 'WATER-01', n(5), 'City Water Company', 'Coffee House', 'Volta Power Ltd', 'Green Hill School'), 'caller': lambda: pick('AIRTEL', 'airtel', 'AIRTELMONEY', '5521', 'P-77', 'airtel_ug'),
+            'customer name': person, 'first name': lambda: names().split()[0], 'last name': lambda: names().split()[1], 'biller': lambda: pick('KPLC', '1201', 'VOLTEX', 'WATER-01', n(5), 'City Water Company', 'Coffee House', 'Volta Power Ltd', 'Green Hill School'), 'caller': lambda: pick('AIRTEL', 'airtel', 'AIRTELMONEY', '5521', 'P-77', 'airtel_ug'),
             'secret': lambda: pick('ab12cd', '********', 'secret', '9f86d081884c7d65'), 'payment method': lambda: pick('CASH', 'MOBILE_MONEY', '01', 'CARD', 'CA', '2', 'MM', 'WALLET'), 'operator': lambda: pick('AIRTEL', 'MTN', 'SAFARICOM', 'airtel_money', 'MPESA'),
             'channel': lambda: pick('USSD', 'APP', 'WEB', '1', 'MOBILE'), 'kind of transaction': lambda: pick('PAYMENT', 'C2B', 'SALE', 'REPAYMENT', '01', 'BILLPAY', 'CREDIT'), 'product': lambda: pick('COMPE36', 'DATA-1GB', 'WATER', 'P1', 'Gold', '12', 'Compact Plus', 'Daily 1 GB bundle', 'Running shoes, blue', 'Prepaid'),
-            'count': lambda: pick(1, 2, 3, 12, 30, '1', 45.2), 'country': lambda: pick('KE', 'UG', 'KEN', '254', 'TZ', 'Kenya', 404), 'language': lambda: pick('en', 'fr', 'EN', 'sw', 'pt'), 'note': lambda: pick('Fees', 'Payment for January', 'Bill payment', 'thanks'),
+            'count': lambda: pick(1, 2, 3, 12, 30, '1', 45.2), 'bank': lambda: pick('STANUGKA', '04', '040147', 'Equity Bank', '011', 'HFBU', 'KCB', 'SBICUGKX', '232'), 'country': lambda: pick('KE', 'UG', 'KEN', '254', 'TZ', 'Kenya', 404), 'language': lambda: pick('en', 'fr', 'EN', 'sw', 'pt'), 'note': lambda: pick('Fees', 'Payment for January', 'Bill payment', 'thanks'),
             'email': lambda: pick('jane@mail.example', 'a.rao@x.example'), 'place': lambda: pick('Nairobi', 'Plot 12, Main Street', 'Kampala', '-1.28', 'Nairobi West', 'Central Province', '00100', '14'), 'identity': lambda: pick(n(8), 'M', 'F', 'NATIONAL_ID', 'A' + n(7)), 'link': lambda: 'https://partner.example/callback',
             'switch': lambda: pick(True, False, 'Y', 'N', 1), 'version': lambda: pick('1.0', '2', 'v1', 'JSON', '2.0'), 'seller': lambda: pick('T-01', '0012', 'BR-3', '10.1.2.3', 'Westlands Branch', 'Main Office'), 'result code': lambda: pick('00', '0', 200, 'SUCCESS', 'OK', True, '000', 'Y'), 'result text': lambda: pick('Approved', 'Success', 'Payment posted', 'Found'),
             'error code': lambda: pick('E12', 404, 'INVALID_ACCOUNT'), 'error text': lambda: pick('Unknown customer', 'Meter is blocked', ''), 'token': lambda: pick('1234 5678 9012 3456 7890', n(20), n(16)), 'payment state': lambda: pick('POSTED', 'PENDING', 'COMPLETED', 'TS', 1),
@@ -97,7 +98,9 @@ def corpus():
     for block in re.split(r'\n(?=\[)', FIELDS.strip()):
         title, *lines = block.strip().splitlines()
         names = [name for line in lines if line.startswith('names:') for name in line[6:].split()]
-        found[title.strip('[]')] = ([line for line in lines if not line.startswith('names:') and line.strip()], names)
+        said, called = found.get(title.strip('[]'), ([], []))
+        said += [line for line in lines if not line.startswith('names:') and line.strip() and line not in said]
+        found[title.strip('[]')] = (said, called + [name for name in names if name not in called])
     return found
 
 

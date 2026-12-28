@@ -182,7 +182,7 @@ def test_the_server_to_test_with_comes_first_and_the_own_computer_never():
     ('https://p.example/api?action=validate&channel=airtel', (), 'https://p.example/api?action=validate&channel=airtel'),
     ('https://p.example/api?action=topup&msisdn=256752000111&amount=500', ('action', 'msisdn', 'amount'), 'https://p.example/api?action=topup'),
     ('https://p.example/pay?apiKey=demo-key-not-real&channel=airtel', (), 'https://p.example/pay?apiKey=&channel=airtel'),
-    ('https://p.example/pay?id={id}#top', (), 'https://p.example/pay'),
+    ('https://p.example/pay?id={id}#top', (), 'https://p.example/pay?id={id}'),
 ])
 def test_the_address_as_a_template_keeps_it(url, sent, kept):
     assert document_address.for_template(url, set(sent)) == kept

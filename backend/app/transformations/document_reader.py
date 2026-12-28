@@ -497,6 +497,19 @@ def words_of(chars, size):
     return found
 
 
+def below_name(text):
+    """Is this what a document prints below the name of a field, "string" or "mandatory"?"""
+    from app.transformations.document_sections import NEED_WORD, TYPE_WORD
+    return len(text) > 2 and bool(TYPE_WORD.fullmatch(text) or NEED_WORD.fullmatch(text))
+
+
+def labels(text):
+    """Is this line a label, "Sample Request", and no row of the table above it?"""
+    from app.transformations.document_sections import role_of
+    said = role_of(text)
+    return bool(said and said[2])
+
+
 def loose_rows(lines, at, starts, rows, last, size):
     """Adds the printed lines from `at` on to rows as long as they keep to the columns. Gives back where they end."""
     begun = len(rows)
@@ -516,8 +529,8 @@ def loose_rows(lines, at, starts, rows, last, size):
         if not row[0] and len(rows) > max(begun - 1, 0) and rows and (len(rows) > 1 or not begun):
             rows[-1] = [f'{a} {b}'.strip() for a, b in zip(rows[-1], row)]
         elif row[0] and not any(row[1:]) and len(rows) > 1 and here - (last or here) < size * 1.6 and re.fullmatch(r'[\w.\[\]-]+', row[0]):
-            rows[-1][0] += row[0]  # A long name that the column breaks.
-        elif row[0] and not any(row[1:]) and len(starts) > 2:
+            rows[-1][0] += ('\n' if below_name(row[0]) else '') + row[0]  # A long name that the column breaks, or the type below it.
+        elif row[0] and not any(row[1:]) and (len(starts) > 2 or labels(said)):
             break
         else:
             rows.append(row)
@@ -618,6 +631,16 @@ def whole_cells(page, table, links):
     return rows, kept
 
 
+def slanted(chars):
+    """The print of a page that runs across it, by its id: CONFIDENTIAL behind the text. Its letters would land in the lines, one here and one there."""
+    def across(char):
+        a, b, c, d = char.get('matrix', (1, 0, 0, 1))[:4]
+        return min(abs(a) + abs(d), abs(b) + abs(c)) > .1 * max(abs(a) + abs(d), abs(b) + abs(c))
+    # Italic letters lean, and still stand in their line.
+    found = {id(char) for char in chars if across(char) and abs(char.get('matrix', (1, 0))[1]) > .05 * abs(char.get('matrix', (1, 0))[0])}
+    return found if len(found) * 2 < len(chars) else set()
+
+
 def read_pdf(data):
     import pdfplumber
     from pdfplumber.utils.exceptions import PdfminerException
@@ -665,7 +688,7 @@ def read_pdf(data):
                 cut = f'Only the first {number - 1} of {len(document.pages)} pages were read. Upload the pages that describe the other APIs on their own.'
                 break
             width, height, whole = page.width, page.height, page
-            hidden = document_links.unseen(page.chars)
+            hidden = document_links.unseen(page.chars) | slanted(page.chars)
             if hidden:
                 page = page.filter(lambda item, hidden=hidden: id(item) not in hidden)
             # Drawings with thousands of lines are no tables, and looking for one in them takes minutes.

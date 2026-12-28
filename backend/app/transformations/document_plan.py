@@ -18,7 +18,7 @@ from app.transformations import billing_terms, document_codes, matching, purpose
 from app.transformations.document_parser import canonical
 from app.transformations.field_reader import reader
 from app.transformations.languages import english
-from app.transformations.meaning import words
+from app.transformations.meaning import SUCCESS_WORDS, words
 from app.transformations.structure import ALIASES, local_name, of_another, opposite
 from app.transformations.workbench import leaves, normalize, path_name
 
@@ -503,9 +503,17 @@ def result_code(item, success, failure, preset, document_lines, codes=()):
         condition = {**condition, 'branches': [{**branch, 'operator': 'in', 'value': every[0]}]}
         said = said or [every[1]]
     if not said:
+        # <ResponseCode>00</ResponseCode> beside <ResponseMessage>Success</ResponseMessage>: the sample explains its own code.
+        told = [(local_name(path.split('.')[-1]), str(text)) for path, text in fields_of(success['payload'], success['format']).items() if path != branch['field'] and str(text).strip().strip('.!').lower() in SUCCESS_WORDS - {'ts'}
+                 and set(words(path.split('.')[-1])) & {'message', 'description', 'text', 'status', 'result', 'note', 'reason', 'state'}]
+        said = [line for line in own for called, text in told if called.lower() in line.lower() and text in line][:1]
+    if not said:
         return None
     best = sorted(said, key=lambda line: (not re.search(re.escape(name), line, re.I), len(line)))[0]
-    return {**condition, 'evidence': quote(best)}
+    # “050 Pending, ask again later” in the list of codes: neither a success nor a failure.
+    good = {str(one) for one in (condition['branches'][0]['value'] if isinstance(condition['branches'][0]['value'], list) else [condition['branches'][0]['value']])}
+    waits = [value for value, text, _ in codes if value not in good and document_codes.fits(value, described.get(branch['field']) or {}) and len(value) == len(held) and reply_outcome.PENDING.search(text)]
+    return {**condition, 'evidence': quote(best), **({'waits': list(dict.fromkeys(waits))[:6]} if waits else {})}
 
 
 # “cust is the customer number that is printed on the card”, “rd says why”: a field that is described in a sentence and in no table.
@@ -677,7 +685,7 @@ SHAPE = {
     'request_plan': ('mappings', 'unmapped', 'optional', 'rules'),
     'response_plan': ('mappings', 'unmapped', 'conditions'),
     'rule': ('field', 'type', 'value', 'evidence'),
-    'condition': ('target', 'branches', 'else', 'evidence'),
+    'condition': ('target', 'branches', 'else', 'evidence', 'waits'),
     'branch': ('field', 'operator', 'value', 'then'),
     'skipped': ('name', 'category', 'reason', 'evidence', 'suggestion'),
     'review': ('operation', 'field', 'question', 'blocking'),
@@ -763,7 +771,8 @@ def check(plan, document_text, presets):
                     good = condition and condition['target'] in targets and branches and in_document(condition.get('evidence'), document) \
                         and all(b and b['field'] in sources and b['operator'] in OPERATORS for b in branches)
                     if good:
-                        conditions.append({**condition, 'branches': branches, 'evidence': plain(condition['evidence'])})
+                        waits = condition.pop('waits')
+                        conditions.append({**condition, 'branches': branches, 'evidence': plain(condition['evidence']), **({'waits': [str(one) for one in waits][:6]} if isinstance(waits, list) and waits else {})})
                     elif condition:
                         notes.append(f'{op["name"]}: condition on {condition.get("target")} removed, because its fields or quote do not check out.')
                 part['conditions'] = conditions

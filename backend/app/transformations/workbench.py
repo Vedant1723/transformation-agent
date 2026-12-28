@@ -39,15 +39,59 @@ def xml_root(payload):
                                                            remove_comments=True, remove_pis=True))
 
 
+class Text(str):
+    """The text of an XML element that has attributes too: <amount currency="UGX">500</amount>. `about` holds them, {'@currency': 'UGX'}."""
+    about: dict
+
+    def __new__(cls, value, about):
+        text = super().__new__(cls, value)
+        text.about = about
+        return text
+
+    def __reduce__(self):
+        return Text, (str(self), self.about)
+
+
+# What only says which field an element is: <param name="msisdn">2567…</param>. It is the same in every message, and nothing is ever filled into it.
+_NAMES_IT = {'name', 'key', 'field', 'label', 'param', 'tag'}
+
+
+def attributes(node):
+    """{'@name': value} of the attributes of an XML element that hold data. What belongs to XML and SOAP themselves is none: xsi:type, encodingStyle."""
+    said = {name: value for name, value in node.attrib.items() if not name.startswith('{') and name.lower() not in ('encodingstyle', 'schemalocation', 'mustunderstand')}
+    if len(node) == 0 and (node.text and node.text.strip() or {'value', 'val'} & {name.lower() for name in said}):
+        said = {name: value for name, value in said.items() if name.lower() not in _NAMES_IT}
+    parent = node.getparent()
+    if parent is not None and any(name.lower() == 'id' for name in said) and sum(one.tag == node.tag for one in parent) > 1:
+        said = {name: value for name, value in said.items() if name.lower() != 'id'}  # <field id="4">: which one it is.
+    return {'@' + name: value for name, value in said.items()}
+
+
+def placed_in(root, path, value):
+    """Writes a value into the element or the attribute at this path, the document element first. What is not there yet is made."""
+    node = root
+    steps = list(path[1:])
+    while steps:
+        tag = steps.pop(0)
+        at = int(steps.pop(0)) if steps and str(steps[0]).isdigit() else 0
+        if str(tag).startswith('@'):
+            node.set(tag[1:], str(value))
+            return
+        found = [child for child in node if child.tag == tag]
+        node = found[at] if at < len(found) else etree.SubElement(node, tag)
+    node.text = str(value)
+
+
 @_log_traced('app.transformations.workbench.normalize', level=10)
 def normalize(payload, fmt):
     fmt = fmt.upper()
     if fmt == 'XML':
         root = xml_root(payload)
         def convert(node):
+            about = attributes(node) if node.attrib else {}
             if not len(node):
-                return node.text or ''
-            result = {}
+                return Text(node.text or '', about) if about else node.text or ''
+            result = about
             counts = Counter(child.tag for child in node)
             for child in node:
                 value = convert(child)
@@ -91,6 +135,12 @@ def leaves(value, path=()):
     elif isinstance(value, list):
         for index, child in enumerate(value):
             yield from leaves(child, path + (index,))
+    elif isinstance(value, Text):
+        # <result code="0" text="Accepted"/> says everything in its attributes.
+        if value.strip() or len(value.about) < 2 and len(path) > 1:
+            yield path, str(value)
+        for name, said in value.about.items():
+            yield path + (name,), said
     else:
         yield path, value
 
@@ -670,6 +720,11 @@ def generate(request, learned=None, similar=(), model=None, live=(), learned_for
             marker += '_X'
         placeholders = {}
         constant = lambda value: '' if value == '' else conversions.fixed(value, 'xml')
+        def token_for(path, value):
+            token = f'{marker}_VALUE_{len(placeholders)}'
+            placeholders[token] = conditional(path, placed('xml'), constant, value) if path in mapped or path in business_rules else constant(constants.get(path, value))
+            return token
+
         def visit(node, path):
             plan = loops.get(path)
             if plan:
@@ -692,14 +747,15 @@ def generate(request, learned=None, similar=(), model=None, live=(), learned_for
                     seen[child.tag] += 1
                     visit(child, child_path)
             else:
-                token = f'{marker}_VALUE_{len(placeholders)}'
-                placeholders[token] = conditional(path, placed('xml'), constant, node.text or '') if path in mapped or path in business_rules else constant(constants.get(path, node.text or ''))
-                node.text = token
+                node.text = token_for(path, node.text or '')
+            for name, value in attributes(node).items():
+                if path + (name,) in mapped or path + (name,) in business_rules or path + (name,) in constants:
+                    node.set(name[1:], token_for(path + (name,), value))
             if plan:
                 active.pop()
         visit(root, (root.tag,))
         template = etree.tostring(root, encoding='unicode', pretty_print=True)
-        # XML attributes remain constants; disallow interpolation in them.
+        # An attribute that nothing fills stays as it is, and may not hold an expression of its own.
         if '${' in template or '#{' in template:
             raise ValueError('Template expressions are not allowed in XML sample attributes.')
         # Single-pass replacement avoids VALUE_1 corrupting VALUE_10 into "...0".

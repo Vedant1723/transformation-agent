@@ -196,6 +196,8 @@ _START = re.compile(r'\{|\[(?=\s*\{)|<(?:\?xml|[A-Za-z_])')
 _ROOT = re.compile(r'<([A-Za-z_][\w.:-]*)(?:\s(?:[^<>"\']|"[^"]*"|\'[^\']*\')*)?>')
 
 
+# An element of a page, a schema or a configuration, and no message.
+_SETTINGS = {'input', 'link', 'meta', 'img', 'endpoint', 'add', 'bean', 'property', 'include', 'import', 'element', 'attribute', 'param', 'dependency', 'plugin', 'setting', 'key', 'binding', 'connection', 'xs:element', 'xsd:element', 'xs:attribute', 'xsd:attribute', 'xs:import', 'xsd:import', 'soap:binding', 'soap:body', 'soap:address', 'wsdl:part', 'part', 'restriction', 'enumeration', 'sequence'}
 _MESSAGE = re.compile(r'(?i)(?:req|request|res|resp|response|reply|message|msg|command|transaction|payment|pay)$')
 
 
@@ -280,7 +282,8 @@ def find_payloads(text, ends=False):
         if root[0].endswith('/>'):
             # <PayRequest meterNo="7781" amount="500"/> holds all it says in its attributes.
             said = [name for name in re.findall(r'\s([A-Za-z_][\w.:-]*)\s*=', re.sub(r'"[^"]*"|\'[^\']*\'', '""', root[0])) if not name.startswith('xmlns')]
-            if len(said) > 1 and _MESSAGE.search(root[1]):
+            line = text[text.rfind('\n', 0, root.start()) + 1:text.find('\n', root.end()) if text.find('\n', root.end()) >= 0 else size].strip()
+            if len(said) > 1 and (_MESSAGE.search(root[1]) or line == root[0].strip() and root[1].lower() not in MARKUP | _SETTINGS):
                 try:
                     yield out(root.start(), 'XML', *parse_xml(root[0]), '', root.end())
                 except (etree.XMLSyntaxError, ValueError):
@@ -343,6 +346,24 @@ def looks_like_response(payload, fmt):
     return bool(names & ANSWERS) or {'status', 'message'} <= names or {'code', 'message'} <= names or {'status', 'data'} <= names
 
 
+_YES = {'ok', 'yes', 'y', 'true', 'success', 'successful', 'succeeded', 'accepted', 'approved', 'found', 'ack', 'done', 'completed', 'posted', 'oui', 'sim', 'pass', 'passed', 'accp', 'acsc'}
+_NO = {'no', 'n', 'nok', 'ko', 'false', 'fail', 'failed', 'failure', 'error', 'rejected', 'declined', 'denied', 'missing', 'not_found', 'notfound', 'nack', 'unknown', 'invalid', 'non', 'nao', 'não', 'refused', 'rjct'}
+
+
+def yes_and_no(good, bad):
+    """The field that says yes in one answer and no in the other, such as "answer": "OK" and "answer": "NO". '' without one. Both are {name: value}."""
+    word = lambda value: str(value).strip().lower().replace(' ', '_') if isinstance(value, (str, bool)) else ''
+    return next((name for name, value in good.items() if word(value) in _YES and name in bad and word(bad[name]) in _NO), '')
+
+
+def by_path(payload, fmt):
+    """{'data.status': 'OK'} of a sample, and nothing of one that has no fields by name, such as a list at the top."""
+    try:
+        return {'.'.join(map(str, path)): value for path, value in leaves(normalize(payload, fmt))}
+    except (ValueError, TypeError, RecursionError, etree.XMLSyntaxError):
+        return {}
+
+
 def looks_failed(payload, fmt):
     if fmt == 'ISO':
         return document_iso.failed(payload)
@@ -350,6 +371,8 @@ def looks_failed(payload, fmt):
         found = [(canonical(str(p[-1])), str(v).lower()) for p, v in leaves(normalize(payload, fmt)) if p]
     except (ValueError, TypeError, RecursionError, etree.XMLSyntaxError):
         return False
+    if any(name in ('success', 'issuccess', 'successful', 'issuccessful', 'ok') and v in ('0', 'false', 'no', 'n') for name, v in found):
+        return True
     values = [v for name, v in found if name in STATUS_NAMES or 'message' in name or name in ('error', 'reason', 'faultstring')]
     return any(re.search(r'\b(fail\w*|error|invalid|declined|rejected|false|not found|unknown|denied|echec|erreur|erro|falha|inexistant|introuvable)\b', v) for v in values) or any(name in ('faultcode', 'faultstring') for name, _ in found)
 
@@ -441,4 +464,4 @@ def ocr_repair(text, alone=True):
 
 def new_operation(name, page=None):
     return {'name': name, 'page': page, 'method': '', 'url': '', 'request': None, 'response': None, 'errorResponse': None,
-            'headers': [], 'tables': {'request': [], 'response': []}, 'warnings': [], 'pictures': []}
+            'headers': [], 'tables': {'request': [], 'response': []}, 'carried': [], 'warnings': [], 'pictures': []}

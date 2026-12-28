@@ -20,7 +20,7 @@ from app.transformations import billing_terms, conversions, template_reader as r
 from app.transformations import http_status
 from app.transformations.business_conditions import OPERATORS, RULE, TEST, asked_in_words, check, fields, render as render_condition, same_tests, tests, whether
 from app.transformations.meaning import words
-from app.transformations.template_outline import MARKER, Row, _apart, _bare, absent, condition, conditions, default_of, outline, scope
+from app.transformations.template_outline import MARKER, Row, _apart, _bare, absent, condition, conditions, default_of, outline, scope, when_there
 from app.transformations.template_reader import Unreadable
 from app.transformations.workbench import expression, literal, path_name, validation_blocks
 
@@ -306,6 +306,8 @@ class Editor:
             return name
         bare = lambda n: [re.sub(r'^\{[^}]*\}', '', str(p)) for p in parts_of(n)]
         wanted = bare(name)
+        if wanted[0] == reader.ROOT:
+            return next((n for n in self.given if len(parts_of(n)) == 2 and parts_of(n)[-1] == wanted[-1]), name)
         found = next((n for n in self.given if bare(n)[-len(wanted):] == wanted), None)
         if found is None and self.source_format == 'XML' and '0' in wanted:
             # In XML, the first of an element is the element itself: receipt[0] is receipt.
@@ -321,7 +323,7 @@ class Editor:
             fresh = '' if row.format is None else self.conversion(row, source)
             if not fresh:
                 # Only the name of the field changes; everything else in the expression stays.
-                template = self.swap(row, source)
+                template = self.swap_all(row, source) if self.asks(row) else self.swap(row, source)
         if template is None:
             text, _ = self.written(row, source, '' if conversion == conversions.AS_IS else conversion)
             kept = self.absent_of(row) if source[:1] not in '=@' else None
@@ -354,13 +356,40 @@ class Editor:
         typed = calls & {'c', 'round', 'floor', 'ceiling', 'int', 'long', 'abs', 'then'} or re.search(r'\?string\s*(?:\(\s*["\'][^"\']*[0#]|\(\s*["\'][^"\']*["\']\s*,|\.)', code)
         return new == 'number' and 'then' not in calls or not typed or 'number' in calls and new == 'digits'
 
+    def asks(self, row):
+        """Does a condition decide what this value is?"""
+        return row.start is not None and bool(re.search(r'<#(?:if|elseif|switch)\b', self.template[row.start:row.end]))
+
     def swap(self, row, source):
         """The template with only the field name replaced in this expression, or None when it is not written plainly."""
         _, (start, end, code, env, called) = row.marks[0]
         if not self.alike(row, source, code):
             return None
-        before = code
-        old, new = row.marks[0][0].paths[0], self.reference(source, row.start)
+        before, code = code, self.renamed(code, env, row.marks[0][0].paths[0], self.reference(source, row.start))
+        if not code:
+            return None
+        inside = self.template[start:end]
+        if called:
+            return self.put(start, end, inside.replace(before, code, 1)) if before in inside else None
+        return self.put(start, end, inside[:2] + code + '}') if inside.startswith('${') else None
+
+    def swap_all(self, row, source):
+        """The template with the field replaced everywhere in this value. What is only sent when a field is there has to ask for the new one."""
+        old, new, env = row.marks[0][0].paths[0], self.reference(source, row.start), self.scope(row.start)
+        said, out, at = self.template[row.start:row.end], '', 0
+        whatever = re.search(r'\?is_(?:number|string)\b', said)  # It writes a number and a text each in its own way.
+        for piece in reader._pieces(said):
+            if piece[0] != 'out' and not (piece[0] == 'open' and piece[1] in ('if', 'elseif', 'switch')):
+                continue
+            code = piece[-3]
+            if piece[0] == 'out' and not whatever and old in [path for path in reader._read(code, env, self.now.free).paths] and not self.alike(row, source, code):
+                return None
+            start, fresh = said.index(code, piece[-2]), self.renamed(code, env, old, new)
+            out, at = out + said[at:start] + (fresh or code), start + len(code)
+        return self.put(row.start, row.end, out + said[at:])
+
+    def renamed(self, code, env, old, new):
+        """An expression with another input field in the place of this one. None when it is not in it, or not written plainly."""
         tokens = [m for m in reader.TOKEN.finditer(code) if not m[0].isspace()]
         words, found, i = [m[0] for m in tokens], [], 0
         while i < len(words):
@@ -380,17 +409,24 @@ class Editor:
             return None
         for first, last in reversed(found):
             code = code[:first] + new + code[last:]
-        inside = self.template[start:end]
-        if called:
-            return self.put(start, end, inside.replace(before, code, 1)) if before in inside else None
-        return self.put(start, end, inside[:2] + code + '}') if inside.startswith('${') else None
+        return code
 
     def absent_of(self, row):
         """What is written when the input does not have this field: a text, or None when the template stops there or decides it in its own way."""
-        return absent(row, self.template[row.start:row.end]).get('absent') if row.how in ('direct', 'changed') and row.start is not None else None
+        if row.how not in ('direct', 'changed') or row.start is None:
+            return None
+        said = self.template[row.start:row.end]
+        if self.asks(row):
+            if when_there(said):
+                return absent(row, said)['absent']
+            # <#if x?has_content>"${x}"<#else>""</#if>, and "<#if x??>${x}</#if>"
+            return '' if re.search(r'<#else>\s*(?:""|\'\'|null)?\s*</#if>|^(?:(?!<#else).)*$', said, re.S) else None
+        return absent(row, said).get('absent')
 
     def set_absent(self, row, value):
         """What is written when the input does not have this field. None: the template stops, so nothing is sent."""
+        if row.how in ('direct', 'changed') and row.start is not None and (parts := when_there(self.template[row.start:row.end])):
+            return self.set_otherwise(row, parts, value)
         found = default_of(row.marks[0][1][2]) if row.how in ('direct', 'changed') and len(row.marks) == 1 and row.marks[0][1] and not row.marks[0][1][4] else None
         start, end = row.marks[0][1][:2] if found else (0, 0)
         if found is None or not self.template[start:end].startswith('${') or '<#if' in self.template[row.start:row.end]:
@@ -415,6 +451,23 @@ class Editor:
             text = value if re.search(r'\?(?:json_string|xml|html|xhtml)\b', after) or kind not in ('text', 'xml') else json.dumps(value, ensure_ascii=False)[1:-1] if kind == 'text' else re.sub(r'[&<>]', lambda m: {'&': '&amp;', '<': '&lt;', '>': '&gt;'}[m[0]], value) if not re.search(r'<#escape\b|output_format', self.template) else value
             code = f'{before}!{literal(text)}{after}'
         self.settle(self.put(start, end, '${' + code + '}'), moved=(row.target,))
+        self.said.append(f'Nothing is sent when {spoken(row.source)} is missing' if value is None else f'{spoken(row.target)} is ' + (value if value not in ('', 'null') else 'empty') + f' when {spoken(row.source)} is missing')
+
+    def set_otherwise(self, row, parts, value):
+        """The same for <#if x?has_content>"${x}"<#else>""</#if>, which is how a field is left empty that the partner does not require."""
+        quote, asked, there, other = parts
+        if value is None:
+            text = quote + there + quote
+        else:
+            value = str(value).lower() if isinstance(value, bool) else str(value)
+            bare = row.fmt == 'JSON' and not quote and not there.strip().startswith('"')
+            if bare:
+                value = value.strip() or 'null'
+                if not re.fullmatch(r'null|true|false|-?\d{1,18}(\.\d+)?', value.lower()):
+                    raise Cannot(f'{spoken(row.target)} has no quotes around it, so it cannot be {value}.')
+            said = value if bare else conversions.fixed(value, 'text' if row.fmt == 'JSON' else 'xml' if row.fmt == 'XML' else 'iso')
+            text = f'<#if {asked}>{quote}{there}{quote}<#else>{said}</#if>'
+        self.settle(self.put(row.start, row.end, text), moved=(row.target,))
         self.said.append(f'Nothing is sent when {spoken(row.source)} is missing' if value is None else f'{spoken(row.target)} is ' + (value if value not in ('', 'null') else 'empty') + f' when {spoken(row.source)} is missing')
 
     def set_rule(self, row, rule):
@@ -491,6 +544,11 @@ class Editor:
             elif before:
                 kept = text[before.end():start].rstrip() if '<#--' in text[before.end():start] else ''  # What somebody wrote beside the field before it stays.
                 start = before.start()
+        elif row.fmt == 'XML' and str(row.path[-1])[:1] == '@':
+            opened = re.search(r'\s+[\w.:-]+\s*=\s*(["\'])$', text[:start])
+            if not opened or text[end:end + 1] != opened[1]:
+                raise Cannot(f'{spoken(row.target)} cannot be removed on its own. Remove it in the code.')
+            start, end = opened.start(), end + 1
         elif row.fmt == 'XML':
             opened, closed = re.search(r'<[^<>/!?][^<>]*>$', text[:start]), re.match(r'</[^<>]*>[ \t]*\n?', text[end:])
             if not opened or not closed:
@@ -1071,6 +1129,32 @@ class Editor:
                 said = now if message == was else message.replace(f' when {was}', f' when {now}' if now else '') if message.endswith(f' when {was}') else message
         self.settle(self.put(start, end, f'<#if {code}><#stop {literal(said or message)}></#if>'))
         self.said.append(f'The check “{said or message}” is changed')
+
+    def pass_on(self, old, new, target):
+        """Nothing takes this input field any more. A check that only asks for it is about the one that took its place, or goes with the output that it was for. new: that field, '' for none."""
+        leaf, own, fresh = (spoken(str(parts_of(name)[-1])) if name else '' for name in (target, old, new))
+        for start, end, code, message in reversed(self.checks()):
+            env = self.scope(start)
+            paths = {path for path in reader._read(code, env, self.now.free).paths if path}
+            if {self.own_name(reader._source(path, self.direction) or '') for path in paths} != {old}:
+                continue
+            of_the_output = re.match(rf'{re.escape(leaf)}\b', message) is not None
+            required = not re.sub(r'(?:!|\(|\)|\s|\|\||\?\?|\?(?:has_content|string|trim)\b)', '', re.sub(r'[\w.\[\]"@-]+(?=\)|\?)', '', code))
+            if new and (required or of_the_output):
+                after = code
+                for path in sorted(paths, key=len, reverse=True):
+                    after = self.renamed(after, env, path, self.reference(new, start)) or after
+                if after == code:
+                    continue
+                plain = lambda text: re.sub(r'\s+', '', _bare(text))
+                there = any(plain(one) == plain(after) for at, _, one, _ in self.checks() if at != start)
+                said = re.sub(rf'(?<![\w.]){re.escape(own)}(?![\w.])', lambda _: fresh, message)
+                line = '' if there else f'<#if {after}><#stop {literal(said)}></#if>'
+                self.settle(self.put(start, end + (there and self.template[end:end + 1] == '\n'), line))
+                self.said.append(f'The check of {own} is gone, because {fresh} has one' if there else f'The check of {own} is for {fresh} now')
+            elif not new and (of_the_output or re.match(rf'{re.escape(own)} is required by the partner', message)):
+                self.settle(self.put(start, end + (self.template[end:end + 1] == '\n'), ''))
+                self.said.append(f'Its check “{message}” is gone too')
 
     def drop_check(self, change):
         start, end, _, message = self.a_check(change['drop_check'])

@@ -17,6 +17,9 @@ from app.biller_ai import countries, records, sculpt, service
 from app.core import activity
 from app.core.observability import exception_event, traced
 from app.services import country_words, live_index, presets, template_work
+from app.transformations import address_template
+from app.transformations.address_template import is_code, site
+from app.transformations.template_reader import Unreadable
 
 
 def renamed(flow, one, two):
@@ -74,12 +77,46 @@ def along(flow, opco, db):
 
 def _address(url, near, one, two):
     """(the partner's address in that country, where it comes from: sibling, changed or same)."""
+    if one != two and ('<#' in url or '${' in url):
+        try:
+            address = address_template.read(url)
+        except Unreadable:
+            return url, 'same'
+        message = address_template.message(address)
+        adapted = country_words.adapt(message, one, two)[0] if address.parts else message
+        address = address_template.with_message(address, adapted) if adapted != message else address
+        address.bits = [country_words.address(bit, one, two)[0] if isinstance(bit, str) else bit for bit in address.bits]
+        new, there = address_template.write(address), site((near or {}).get('url'))
+        if there and site(new):
+            return new.replace(site(new), there, 1), 'sibling'
+        return new, 'changed' if new != url else 'same'
     new, changed = country_words.address(url, one, two)
     if near:
-        there, here = urlsplit(str(near.get('url') or '')), urlsplit(new)
+        there, here = urlsplit(site(near.get('url'))), urlsplit(new)
         if there.scheme and there.netloc:
             return urlunsplit((there.scheme, there.netloc, *here[2:])), 'sibling'
     return new, 'changed' if changed else 'same'
+
+
+def _filled_there(there, here, one, two):
+    """(the address that is live there, with its parts filled the way they are here, what a person should look at). Its host and path are right for that country already."""
+    if not is_code(there + here):
+        return there, ''
+    try:
+        now, ours = address_template.read(there), address_template.read(_address(here, None, one, two)[0])
+    except Unreadable:
+        return there, ''
+    changing = lambda address, where: [part for part in address.parts if (part.where == 'query') == (where == 'query') and is_code(part.code)]
+    path, behind = (changing(now, 'path'), changing(ours, 'path')), ({part.raw: part for part in changing(now, 'query')}, {part.raw: part for part in changing(ours, 'query')})
+    if len(path[0]) != len(path[1]) or set(behind[0]) != set(behind[1]):
+        return there, f'Its URL there has other parts than here, so it stays as it is: {address_template.pattern(there)}'
+    pairs = [*zip(*path, strict=True), *((behind[0][name], behind[1][name]) for name in behind[0])]
+    if all(old.code == new.code for old, new in pairs):
+        return there, ''
+    now.new = [new.code for old, new in pairs if old.code != new.code]
+    for old, new in pairs:
+        old.code = new.code
+    return address_template.write(now), ''
 
 
 def _headers(headers, near, one, two):
@@ -130,7 +167,7 @@ def _sibling(lives):
             record = service.fetch('template', live.opco, {'id': live.flow, 'tenantId': live.tenant})
         except HTTPException:
             continue  # Only a help. Without any, the address of the first country is used.
-        if urlsplit(str(record.get('url') or '')).netloc:
+        if site(record.get('url')):
             return live, record
     return None, None
 
@@ -142,7 +179,7 @@ def _place(to, source, one, same, others, typed):
     live = same.get(two)
     flow = to.name.strip() or (live.flow if live else renamed(str(source.get('flowName') or ''), one, two))
     tenant = to.tenant.strip() or (live.tenant if live and flow == live.flow else two if str(source.get('tenantId') or one).upper() == one else str(source.get('tenantId')))
-    found = {'opco': two, 'name': countries.name(two), 'flow': flow, 'tenant': tenant, 'state': 'failed', 'why': '', 'url': '', 'method': '', 'headers': {}, 'comes': {}, 'changed': [], 'doubts': [], 'says': [], 'lines': {}, 'draft': None}
+    found = {'opco': two, 'name': countries.name(two), 'flow': flow, 'tenant': tenant, 'state': 'failed', 'why': '', 'url': '', 'pattern': '', 'method': '', 'headers': {}, 'comes': {}, 'changed': [], 'doubts': [], 'says': [], 'lines': {}, 'draft': None}
     try:
         texts, seen, doubts, says = _texts(source, one, two, to.texts)
         found.update(changed=[{'before': a, 'after': b, 'count': n} for (a, b), n in seen.items()], doubts=doubts, says=[{'text': said, 'instead': new} for said, new in says.items()][:6])
@@ -158,6 +195,8 @@ def _place(to, source, one, same, others, typed):
         if there is not None:
             # Its address, keys and samples are right for that country already.
             body = {**there, **{field: text for field, text in texts.items() if field not in {s for _, sample, ideal, _ in sculpt.SIDES.values() for s in (sample, ideal)} or sculpt._empty(sculpt._text(there.get(field)), 'JSON')}}
+            body['url'], other = _filled_there(str(there.get('url') or ''), str(source.get('url') or ''), one, two)
+            found['doubts'] = [*found['doubts'], *([other] if other else [])]
             broken = _works(source, {**source, **texts}, texts)
             draft = service.draft_update('template', two, params, records.hide(body))
             found['comes'] = {'url': 'live', 'headers': []}
@@ -177,7 +216,9 @@ def _place(to, source, one, same, others, typed):
             return {**found, 'why': f'It would not work there: {broken[:200]}'}
         old = there if there is not None else source
         found['lines'] = {side: lines(str(old.get(fields[0]) or ''), str(draft['body'].get(fields[0]) or '')) for side, fields in sculpt.SIDES.items() if str(old.get(fields[0]) or '') != str(draft['body'].get(fields[0]) or '')}
-        found.update(url=str(draft['body'].get('url') or ''), method=str(draft['body'].get('httpMethod') or 'POST'), headers=draft['body'].get('headers') or {})
+        if there is not None and is_code(str(there.get('url') or '')) and there.get('url') != draft['body'].get('url'):
+            found['lines']['url'] = lines(str(there.get('url') or ''), str(draft['body'].get('url') or ''))
+        found.update(url=str(draft['body'].get('url') or ''), pattern=address_template.pattern(draft['body'].get('url')), method=str(draft['body'].get('httpMethod') or 'POST'), headers=draft['body'].get('headers') or {})
         found['off'] = there is not None and str(there.get('status') or '').upper() == 'DISABLED'
         if there is not None and not draft['changes']:
             return {**found, 'state': 'same', 'why': 'It is the same there already, but disabled.' if found['off'] else 'It is the same there already.'}

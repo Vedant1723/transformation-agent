@@ -407,7 +407,7 @@ def test_from_a_paste_to_tested_templates(work):
     assert {row['target_field']: row['value'] for row in changed['rows'] if row['same'] is False} == {'header.timestamp': '20261222143000', 'payment.meterNo': 'REQ-778'}
     assert approve(part_of(changed), part_of(answered)) == {'saved': ['request', 'response']}
     again = {row['target_field']: row for row in build(text=PARTNER)['sides']['request']['rows']}
-    assert again['payment.meterNo']['source_field'] == 'txn.ref' and 'approved' in again['payment.meterNo']['reason']
+    assert again['payment.meterNo']['source_field'] == 'txn.ref' and 'saved for this message' in again['payment.meterNo']['reason']
 
 
 @java
@@ -428,3 +428,40 @@ def test_a_text_message_is_no_mistake(monkeypatch):
     monkeypatch.setattr(FreeMarkerRuntimeClient, 'execute', lambda *a, **k: {'success': True, 'output': 'Dear Jane, you paid 10'})
     shown = template_work.view(Part(template=LOAD + 'Dear ${body.request.name}, you paid ${body.request.amount}', source='{"name": "Jane", "amount": 10}'))
     assert shown['test']['status'] == 'passed' and 'plain text' in shown['unreadable'] and not shown['rows']
+
+
+def test_a_pasted_text_is_read_with_what_it_says(work):  # noqa: F811
+    build, _ = work
+    text = '''## Pay School Fees
+POST https://uat.school.example/fees
+
+| Field | Type | Mandatory | Description |
+|---|---|---|---|
+| f1 | String | Yes | Admission number of the student |
+| f2 | Number | Yes | Amount in cents |
+| f3 | String | Yes | Phone of the parent, 256XXXXXXXXX |
+
+Request:
+{"f1": "A-1", "f2": 100000, "f3": "256700000001"}
+
+Response:
+{"success": 1, "slip": "SL-1"}
+
+Failed response:
+{"success": 0, "error": "Unknown student"}'''
+    built = build(text=text)
+    rows = {row['target_field']: row for row in built['sides']['request']['rows']}
+    assert [(rows[f]['source_field'], rows[f].get('format', '')) for f in ('f1', 'f2', 'f3')] == [('orderDetails.accountNumber', ''), ('payer.txnAmount.total', 'times:100'), ('payer.account.details.msisdn', 'phone:256')]
+    answered = {row['target_field']: row for row in built['sides']['response']['rows']}
+    assert answered['status']['rule']['branches'][0]['value'] == '1' and answered['message']['rule']['branches'][0]['from'] == 'error'
+    assert json.loads(built['sides']['response']['failure_output'])['message'] == 'Unknown student'
+
+
+def test_what_is_only_in_the_samples_is_understood_too(work):  # noqa: F811
+    build, _ = work
+    reply = build(request='{"transid": "X1", "utilityref": "1", "amount": 5}', response='{"RES": 0, "SURNAME": "Atim", "OTHERNAMES": "Grace", "transid": "X1", "bookingNumber": "B1"}',
+                  failure='{"error_code": "KIT_UNKNOWN", "error_text": "We do not know this kit"}', preset='ProcessTxn')['sides']['response']
+    rows = {row['target_field']: row for row in reply['rows']}
+    # Our own number that comes back is none of the partner, and its code says more than our 400.
+    assert rows['partnerReference']['source_field'] == 'bookingNumber' and rows['message']['rule']['branches'][0]['from'] == 'error_text'
+    assert json.loads(reply['failure_output'])['code'] == 'KIT_UNKNOWN'

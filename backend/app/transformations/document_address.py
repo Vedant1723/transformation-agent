@@ -447,9 +447,9 @@ def for_template(url, sent=()):
     kept = []
     for pair in query.split('&') if mark else ():
         name, _, value = pair.partition('=')
-        if not name or not _CHOOSER.fullmatch(name) and re.sub(r'[\W_]', '', name).lower() in sent or re.search(r'[{}<>\[\]$]', value) or not value:
+        if not name or not _CHOOSER.fullmatch(name) and re.sub(r'[\W_]', '', name).lower() in sent or not value:
             continue
-        kept.append(f'{name}=' if _SECRET.search(name) else pair)
+        kept.append(f'{name}=' if _SECRET.search(name) else f'{name}={{{name}}}' if re.search(r'[{}<>\[\]$]', value) else pair)
     return place + ('?' + '&'.join(kept) if kept else '')
 
 
@@ -512,6 +512,12 @@ def complete(operations, lines, links=()):
             item['url'] = ''
     known, given = bases([*lines, *(line for line in links if _LABEL.search(line.partition('://')[0]) and not _FOR_READERS.search(line))], single), True
     whole = [item['url'] for item in operations if item.get('url') and _path(item['url']) is None]
+    if not known:
+        # "{baseurl} – Staging: https://...": the place has a name, and the document says what it is, without calling it a base address.
+        holders = {name for item in operations for found in [_HOLDER.match(item.get('url') or '')] if found for name in re.findall(r'[A-Za-z][\w .-]*', found[0])[:1]}
+        said = {defined(name, lines) for name in holders} - {''}
+        if len(said) == 1:
+            known = [{'label': environment('', url), 'url': url} for url in [_with_scheme(said.pop()).rstrip('/')]]
     if not known:
         # One API is written out, and the others are not: they are at the same place.
         hosts = {f'{split.scheme}://{split.netloc}' for split in map(urlsplit, whole) if split.netloc and not _NONE.search(split.netloc)}

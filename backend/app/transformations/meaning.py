@@ -11,17 +11,17 @@ from datetime import datetime
 # One word for each group of words that mean the same in a payment message: English, French, Portuguese, Spanish and Swahili, and what people shorten.
 _SAME = """
 phone: phone phne telephone tel mobile mob msisdn cell cellphone gsm telefone telefono telemovel simu
-number: number no num nbr nr numero nro namba nambari
-amount: amount amt montant valor monto montante importe kiasi sum somme quantia
+number: number no num nbr nmbr nr numero nro namba nambari
+amount: amount amt amnt montant valor monto montante importe kiasi sum somme quantia
 total: total totale
 currency: currency ccy curr cur devise monnaie moeda moneda sarafu
 contact: contact contacto mawasiliano
 wallet: wallet momo mpesa
-account: account acct acc acnt compte conta cuenta akaunti
+account: account acct acc acnt accnt accts compte conta cuenta akaunti
 reference: reference ref referencia kumbukumbu
-transaction: transaction txn trx trans tran tx transacao muamala
+transaction: transaction txn trx trans tran trn trxn tranx txns tx transacao muamala
 id: id ident identifier identifiant identificador
-name: name nom nome nombre jina
+name: name nme nm nom nome nombre jina
 first: first prenom
 last: last surname
 full: full complet
@@ -35,15 +35,15 @@ owner: owner proprietaire proprietario mmiliki
 parent: parent guardian tuteur mzazi
 holder: holder titulaire titular
 payer: payer payeur pagador pyr
-beneficiary: beneficiary beneficiaire beneficiario
+beneficiary: beneficiary ben benef bnf bene beneficiaire beneficiario
 date: date dt jour fecha tarehe
 time: time heure hora ts tm timestamp datetime horodatage saa
-status: status statut etat state estado hali
-code: code cod codigo cd
+status: status sts stts statut etat state estado hali
+code: code cde cod codigo cd
 message: message msg mensagem ujumbe
 description: description desc descr libelle designation descricao maelezo
 reason: reason motif raison motivo sababu
-note: note narration narrative remark comment commentaire memo observation objet remittance rmtinf ustrd
+note: note narration narrative narr nar remark comment commentaire memo observation objet remittance rmtinf ustrd
 balance: balance bal solde saldo salio
 outstanding: outstanding arrear impaye arriere unpaid debt dette divida deni owed owing restant reste devedor
 penalty: penalty penalite multa amende fine
@@ -63,7 +63,7 @@ token: token jeton
 voucher: voucher
 confirmation: confirmation confirm
 channel: channel canal chanel chan
-type: type tipo aina
+type: type typ tipo aina
 country: country pays pais opco nchi
 language: language langue lang idioma lugha
 address: address adresse addr endereco anwani
@@ -82,8 +82,8 @@ sender: sender emetteur expediteur remetente remitente
 recipient: recipient destinataire destinatario
 buyer: buyer acheteur comprador
 service: service servico huduma
-response: response resp reponse resposta jibu rsp
-request: request req requete pedido ombi
+response: response respone resp reponse resposta jibu rsp
+request: request req rq rqst requete pedido ombi
 result: result resultat resultado
 error: error err erreur erro
 success: success successful succeeded succes sucesso
@@ -112,6 +112,11 @@ tin: tin tpin nif
 month: month mois mwezi
 year: year annee mwaka
 user: user utilisateur usuario
+credit: credit cr crdt
+debit: debit dr dbt
+bank: bank bnk banque banco
+text: text txt texte texto
+reversal: reversal rvsl
 """
 SAME = {word: group for line in _SAME.strip().splitlines() for group, _, words in [line.partition(':')] for word in words.split()}
 # More words that are glued together in names such as CUSTOMERNAME and acctno, so that they can be told apart.
@@ -119,9 +124,9 @@ _ALSO = ('paid due code pin serial session trace batch terminal agent operator n
          'smartcard decoder consumer control registration employee tenant property house plot vehicle plate order cart product sku category source target sender receiver debit credit '
          'vendor utility of method mode package plan ip min max start end begin new old current previous next last created updated modified request callback notify url uri key secret hash sign signature version is has allowed'.split())
 # A whole name of two letters, in partners' shortest messages.
-TINY = {'am': ('amount',), 'ph': ('phone',), 'an': ('account', 'number'), 'ac': ('account',), 'cu': ('currency',), 'nm': ('name',), 'rf': ('reference',), 'ch': ('channel',), 'rc': ('response', 'code'), 'rctext': ('response', 'text'), 'rcdesc': ('response', 'description')}
+TINY = {'am': ('amount',), 'rd': ('response', 'description'), 'bc': ('bank', 'code'), 'ph': ('phone',), 'an': ('account', 'number'), 'ac': ('account',), 'cu': ('currency',), 'nm': ('name',), 'rf': ('reference',), 'ch': ('channel',), 'rc': ('response', 'code'), 'rctext': ('response', 'text'), 'rcdesc': ('response', 'description')}
 LITTLE = {'in', 'de', 'du', 'des', 'la', 'le', 'les', 'd', 'l', 'of', 'the', 'do', 'da', 'dos', 'das', 'ya', 'wa', 'za', 'et', 'and'}
-KNOWN = {word for word in [*SAME, *_ALSO] if len(word) > 1}
+KNOWN = {word for word in [*SAME, *_ALSO] if len(word) > 1 and word not in ('cr', 'dr', 'nm', 'rq', 'nar', 'typ', 'ben')}  # These stand alone. In the middle of a word they mean nothing.
 # With one of these beside it, client is the customer and data is a date. In English a client is a system that calls, and data is anything.
 _FRENCH = {'nom', 'numero', 'num', 'compte', 'compteur', 'prenom', 'adresse', 'telephone', 'tel', 'solde', 'libelle', 'code', 'montant', 'facture', 'refere', 'du', 'abonne'} - {'code', 'telephone'}
 _PORTUGUESE = {'pagamento', 'valor', 'moeda', 'conta', 'telefone', 'vencimento', 'transacao', 'operacao', 'emissao', 'validade', 'nascimento'}

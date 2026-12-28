@@ -99,6 +99,8 @@ def propose(target, source, target_path=(), source_path=()):
             return None
         end, given_end = _ending(a), _ending(b)
         zoned = lambda ending: ending.endswith(("'Z'", 'XXX', 'Z'))
+        if one[1] == two[1] and end != given_end and {end, given_end} == {"'Z'", ".SSS'Z'"}:
+            return f"date:{two[1]}{given_end}>{one[1]}{end}", True  # Many read a time letter by letter, and stop at milliseconds that they do not know, or miss.
         if one[1] == two[1] and (end == given_end or zoned(end) and zoned(given_end)):
             return None  # 14:30Z and 14:30+03:00 both say which time they mean.
         # The time stays as it is written. Only an offset is worked out, and then the source's own has to be read too. A number counts from one moment.
@@ -382,7 +384,7 @@ def fixed(text, kind):
     if kind in ('text', 'number', 'boolean'):
         said = json.dumps(text, ensure_ascii=False)
     elif kind == 'xml':
-        said = re.sub(r'[&<>]', lambda m: {'&': '&amp;', '<': '&lt;', '>': '&gt;'}[m[0]], str(text))
+        said = re.sub(r'[&<>"]', lambda m: {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[m[0]], str(text))  # A quote would end an attribute.
     elif kind == 'form':
         said = quote(str(text), safe='')
     else:

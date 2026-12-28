@@ -2,6 +2,7 @@
 
 The template text is the only state. Every answer has the text, the table that was read from it, and what it writes for the sample.
 """
+import copy
 import difflib
 import json
 import re
@@ -18,8 +19,9 @@ from app.knowledge.models import KnowledgeType
 from app.knowledge.postgres_repository import PostgresKnowledgeRepository
 from app.knowledge.service import KnowledgeService
 from app.schemas.transformations import TransformationChatRequest
-from app.services import live_index, live_templates, naming, presets, samples, template_questions, template_review, transformations
-from app.transformations import condition_ideas, contracts, conversions, http_status, matching, roles, template_words
+from app.services import address_work, live_index, live_templates, naming, presets, samples, template_questions, template_review, transformations
+from app.transformations import address_template, business_conditions, condition_ideas, contracts, conversions, document_parameters, http_status, matching, roles, template_words
+from app.transformations.address_template import PREFIX
 from app.transformations.meaning import kind_of, words
 from app.transformations.request_gaps import WHO_CALLS
 from app.transformations.template_corrections import correct_bare_references
@@ -72,21 +74,49 @@ def _editor(part, given=None):
 
 def run(part, opco=''):
     """What the template writes for its sample. A missing sample is made first, with values as they are in that country, and stays with the part."""
+    there = address_work.look(part)
     if not part.source.strip():
         try:
-            body, headers, properties = samples.made(part.template, part.direction, part.source_format, opco)
+            # What the address asks belongs to the sample as well.
+            body, headers, properties = samples.made(part.template + (there.message if there else ''), part.direction, part.source_format, opco)
             filled, test = run(part.model_copy(update={'source': body, 'headers': {**headers, **part.headers}, 'properties': {**properties, **part.properties}, 'made': True}))
             if test['status'] != 'failed':
                 return filled, {**test, 'note': '' if test['status'] == 'passed' else test['note']}
         except (ValueError, etree.XMLSyntaxError):
             pass  # Below it is said why.
-    side = part.direction.lower()
+    side, bare = part.direction.lower(), part.direction == 'REQUEST' and bool(part.url) and address_work.writes_nothing(part.template)
+    if bare or there:
+        return part, with_address(part, there, bare)
     source = sculpt.wrap(part.source, part.headers, part.properties, part.source_format) if side == 'request' and part.source.strip() else part.source
     found = sculpt.test_side({'side': side, 'template': part.template, 'source': source, 'expected': '', 'properties': part.properties, 'sourceFormat': part.source_format, 'targetFormat': part.target_format, 'type': sculpt.kind_of(part.source_format, part.target_format)})
     if not part.source.strip() and found['input']:
         body, headers, properties = sculpt.unwrap(found['input']) if side == 'request' else (found['input'], {}, {})
         part = part.model_copy(update={'source': body, 'headers': headers, 'properties': properties, 'made': True})
     return part, {'status': found['status'], 'error': found['error'], 'output': found['output'], 'note': '' if found['status'] == 'passed' else found['note'], 'made': bool(part.made)}
+
+
+def _tested(part, template, target_format):
+    side = part.direction.lower()
+    source = sculpt.wrap(part.source, part.headers, part.properties, part.source_format) if side == 'request' and part.source.strip() else part.source
+    return sculpt.test_side({'side': side, 'template': template, 'source': source, 'expected': '', 'properties': part.properties, 'sourceFormat': part.source_format, 'targetFormat': target_format, 'type': sculpt.kind_of(part.source_format, target_format)})
+
+
+def with_address(part, there, bare):
+    """What comes of a request whose address is a template, or that has no message at all: {'status', 'error', 'output', 'parts', 'url', 'note', 'made'}.
+
+    The parts of the address are run as a small message, by the renderer that also runs the messages. Without a message, the checks of the template run with them."""
+    jobs = {} if bare else {'message': lambda: _tested(part, part.template, part.target_format)}
+    if there:
+        jobs['parts'] = lambda: _tested(part, address_work.whole(part.template, there.message) if bare else there.message, 'JSON')
+    done = together(jobs)
+    message, parts = done.get('message') or {'status': 'passed', 'error': '', 'output': '', 'note': ''}, done.get('parts') or {'status': 'passed', 'error': '', 'output': '', 'note': ''}
+    if bare and not there and re.search(r'<#stop\b', part.template):
+        # Only checks, and an address that never changes. The renderer wants an output, so it gets an empty one.
+        message = {**_tested(part, part.template.rstrip() + '\n{}', 'JSON'), 'output': ''}
+    worst = message if message['status'] == 'failed' or parts['status'] != 'failed' and message['status'] == 'untested' else parts
+    url = address_work.called(part)[0] if worst['status'] != 'failed' and part.url else ''
+    return {'status': worst['status'], 'error': worst['error'] and ('' if worst is message or bare else 'In the URL: ') + worst['error'], 'output': message['output'], 'parts': parts['output'], 'url': url,
+            'note': '' if worst['status'] == 'passed' else worst['note'], 'made': bool(part.made)}
 
 
 def view(part, said=(), opco=''):
@@ -112,6 +142,12 @@ def view(part, said=(), opco=''):
             test.update(status='passed', error='')
     rows = _all_of(rows, written)
     story = template_questions.told(part, rows, test)
+    there = address_work.look(part, given)
+    if there:
+        # What stands in the address comes first, as it does in the call.
+        rows = there.rows() + rows
+        written |= {PREFIX + name: value for name, value in _written(test.get('parts') or '', 'JSON').items()}
+        part = part.model_copy(update={'names': there.address.names})
     bag, pool = None, None
     for row in rows:
         name = row['target_field']
@@ -145,6 +181,8 @@ def view(part, said=(), opco=''):
         if name in wanted or row['kind'] == 'field':
             row['choices'] = conversions.choices(given.get(row['source_field'], wanted.get(name)), parts_of(name), row.get('format') or '')
     sent = {row['target_field'] for row in rows}
+    if part.url and (problem_there := address_work.broken(part)):
+        test.update(status='failed', error=problem_there)
     absent = [name for name in wanted if name not in sent and '@' not in name and not re.search(r'\.[1-9]\d*(\.|$)', name)] if rows and wanted else []
     used = {}
     for row in rows:
@@ -153,7 +191,7 @@ def view(part, said=(), opco=''):
     sources = [{'name': name, 'value': _short(value), 'used': used.get(name, 0)} for name, value in given.items() if not re.search(r'\.[1-9]\d*(\.|$)', name) and name != http_status.name()]
     if part.direction == 'RESPONSE' and rows:
         sources.append({'name': http_status.name(), 'value': str(part.properties.get(http_status.key(), 200)), 'used': used.get(http_status.name(), 0), 'http': True})
-    return {**part.model_dump(exclude={'notes'}), 'template': template, 'rows': rows, 'checks': checks, 'lists': lists, 'sources': sources, 'test': test, 'wrong': story, 'unreadable': problem, 'completed': len(completed), 'said': list(said), 'ideas': condition_ideas.ideas(part.direction, rows, given, part.notes, checks) if rows else [], 'not_sent': absent,
+    return {**part.model_dump(exclude={'notes'}), 'pattern': address_template.pattern(part.url, part.names), 'template': template, 'rows': rows, 'checks': checks, 'lists': lists, 'sources': sources, 'test': test, 'wrong': story, 'unreadable': problem, 'completed': len(completed), 'said': list(said), 'ideas': condition_ideas.ideas(part.direction, rows, given, part.notes, checks) if rows else [], 'not_sent': absent,
             'to_check': sum(bool(row.get('check')) for row in rows), 'notes': {name: note for name, note in part.notes.items() if name in sent}}
 
 
@@ -255,19 +293,38 @@ def change(request, db=None):
     if asked and all(item.get('code') for item in asked):
         return _in_the_code(part, [edit for item in asked for edit in item['code']])
     given = _given(part)
-    if not given and part.template.strip():
+    if not given and (part.template.strip() or part.url):
         part, _ = run(part)  # The fields to choose from come from a sample, so make one first.
         given = _given(part)
     for i, item in enumerate(asked):
         if item.get('ask'):
             part, asked[i] = _ask(part, item)
             given = _given(part)
+    typed = next((item['address'] for item in asked if item.get('address') is not None), None)
+    if typed is not None:
+        try:
+            part = address_work.retyped(part, str(typed), given)
+        except Cannot as exc:
+            raise HTTPException(422, str(exc)) from exc
+        asked = [item for item in asked if item.get('address') is None]
+        if not asked and not request.text.strip():
+            result = view(part, ['The URL is changed'])
+            activity.step('template.changed', 'The URL is changed')
+            return result
+    there = address_work.look(part, given)
+    if there is None and any(address_work.is_part(item.get('target') or item.get('add')) for item in asked):
+        why = address_work.broken(part) if part.url else 'This template has no URL yet.'
+        if why:
+            raise HTTPException(422, why)
+        there = address_work.Look(part.url, given, part.source_format, part.names)
     try:
         editor = _editor(part, given)
     except Unreadable as exc:
-        raise HTTPException(422, f'{CODE_ONLY}: {exc}.') from exc
+        if not (there and asked and all(address_work.is_part(item.get('target') or item.get('add')) for item in asked)):
+            raise HTTPException(422, f'{CODE_ONLY}: {exc}.') from exc
+        editor = None
     if request.text.strip():
-        rows = describe(editor.now, editor.own_name)
+        rows = (there.rows() if there else []) + describe(editor.now, editor.own_name)
         targets = {row['target_field']: _named(part.target, part.target_format).get(row['target_field']) for row in rows}
         try:
             asked += template_words.understand(request.text, targets, given, rows)
@@ -275,9 +332,17 @@ def change(request, db=None):
             return {'question': {'text': exc.text, 'options': exc.options, 'sentence': exc.sentence}}
         except template_words.NotUnderstood as exc:
             raise HTTPException(422, 'I did not understand that. You can say for example: ' + '; '.join(template_words.EXAMPLES[:5]) + '.') from exc
-    found = {}
+    found, url, names, said_there = {}, part.url, part.names, []
     try:
+        mine = [item for item in asked if address_work.is_part(item.get('target') or item.get('add'))]
+        for item in mine:
+            if item.get('add') and 'source' not in item:
+                item['source'] = '='
+        if mine:
+            (url, names), said_there = address_work.apply(there, mine), there.editor.said
         for item in asked:
+            if item in mine:
+                continue
             called = '.'.join(map(str, steps(item['add']))) if item.get('add') else ''
             if called and 'source' not in item:
                 item = {**item, 'source': _filled(editor, called, found, db)}
@@ -297,12 +362,49 @@ def change(request, db=None):
     decided = {item.get('target') or item.get('add') for item in asked}
     # A check that the document asks for is still worth adding, whatever fills the field.
     notes = {**{name: note if name not in decided else _guards(note) for name, note in part.notes.items() if name not in decided or _guards(note)}, **found}
-    result = view(part.model_copy(update={'template': editor.template, 'notes': notes}), editor.said)
+    changed, more = with_its_checks(part, part.model_copy(update={'template': editor.template if editor else part.template, 'url': url, 'names': names}), {item['target'] for item in asked if item.get('target') and not item.get('rename')})
+    said = [*said_there, *(editor.said if editor else []), *more]
+    result = view(changed.model_copy(update={'notes': notes}), said)
     if result['test']['status'] == 'failed' and any({'remove', 'rename', 'add', 'each'} & set(item) for item in asked) and run(part)[1]['status'] == 'passed':
         # Another part of the template counts on it, a comma of its own for example. Nothing is changed then.
         raise HTTPException(422, f"This would break the template: {result['test']['error'].splitlines()[0].rstrip('.:')}. Change it in the code.")
-    activity.step('template.changed', '; '.join(editor.said)[:500] or 'Nothing changed')
+    activity.step('template.changed', '; '.join(said)[:500] or 'Nothing changed')
     return result
+
+
+def _all_rows(part, given):
+    """What fills every output of a request or an answer, with the parts of its address: {name: row}."""
+    there, editor = address_work.look(part, given), _editor(part, given)
+    return {row['target_field']: row for row in [*(there.rows() if there else []), *describe(editor.now, editor.own_name)]}
+
+
+def _used(rows):
+    """The input fields that these outputs need."""
+    found = set()
+    for row in rows:
+        found |= {row['source_field'], *(row.get('reads') or []), *(business_conditions.fields(row['rule']) if row.get('rule') else [])}
+    return found
+
+
+def with_its_checks(before, after, targets):
+    """(the part after these outputs were filled in another way or taken out, what is said about it).
+
+    “accountNumber is required” is about the field that fills an output. When another one does, that one has to be there, and the one before may be missing."""
+    if '<#stop' not in after.template:
+        return after, []
+    given = _given(after)
+    try:
+        old, new, editor = _all_rows(before, given), _all_rows(after, given), _editor(after, given)
+        for target in sorted(targets):
+            was, now = old.get(target), new.get(target)
+            if not was or was['kind'] != 'field' or now and now['kind'] not in ('field', 'fixed', 'empty') or now and now['source_field'] == was['source_field'] or was['source_field'] in _used(new.values()):
+                continue
+            editor.pass_on(was['source_field'], now['source_field'] if now and now['kind'] == 'field' else '', target)
+        return after.model_copy(update={'template': editor.template}), editor.said
+    except (Unreadable, Cannot, KeyError, ValueError) as exc:
+        if not isinstance(exc, (Unreadable, Cannot)):
+            exception_event('app.services.template_work.with_its_checks', exc, handled=True)
+        return after, []  # The change itself is made. Its checks stay as they were.
 
 
 def _answered(part, question):
@@ -347,8 +449,10 @@ def _ask(part, item):
     if part.source_format != 'JSON' or not bag or not re.fullmatch(r'[\w\-]{1,80}', name):
         raise HTTPException(422, 'A new field of our request needs a place and a name, such as orderDetails.packageId.')
     sample = _named(part.target, part.target_format).get(item['target'])
+    if sample is None:
+        sample = contracts.example(name) or 'DEMO'  # Nobody would see in an empty value where it goes.
     try:
-        source, *_, where = contracts.append(part.source, 'JSON', {name: '' if sample is None else sample}, bag.rpartition('.')[2])
+        source, *_, where = contracts.append(part.source, 'JSON', {name: sample}, bag.rpartition('.')[2])
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     return part.model_copy(update={'source': source}), {'target': item['target'], 'source': f'{where}.{name}'}
@@ -478,9 +582,85 @@ def _own(text, side):
     raise HTTPException(422, f'Our {side} could not be read. {why}')
 
 
-def _side(direction, ours, partner, request, user, db, own=False):
-    """Generate one side: (its Part, what else there is to say about it). own: a person entered our sample, so nothing is changed in it."""
+def _understood(direction, ours, partner, failure, preset, request, user, db, asked='', told=None):
+    """One side from samples alone, built the way an API of a document is: what each field is gets worked out by the same model. None where that cannot be done.
+    told: what the text around the samples says, as an API of a document."""
+    from app.schemas.onboarding import OnboardRequest, PartnerSide
     from app.schemas.workbench import Part
+    from app.services import onboarding
+    sample, headers, properties = ours
+    kind = _format(partner)
+    read = lambda text: json.loads(text) if kind == 'JSON' else text
+    try:
+        theirs = PartnerSide(format=kind, payload=read(partner))
+        failed = PartnerSide(format=kind, payload=read(failure)) if failure.strip() and _format(failure) == kind else None
+        if isinstance(theirs.payload, list):
+            return None
+        decided = request.mappings.get(direction.lower()) or {}
+        plan = dict((told or {}).get('plan') or {})
+        side = 'request' if direction == 'REQUEST' else 'response'
+        if told and told.get(side) and told[side]['format'] == kind and _fields_named(told[side]['payload'], kind) == _fields_named(theirs.payload, kind):
+            theirs.fields = PartnerSide(**{key: told[side][key] for key in ('format', 'payload', 'fields')}).fields
+        elif told:
+            plan = {}
+        if decided:
+            plan[f'{side}_plan'] = {**(plan.get(f'{side}_plan') or {}), 'mappings': {**((plan.get(f'{side}_plan') or {}).get('mappings') or {}), **decided}}
+        about = OnboardRequest(preset=preset['id'], use_learned=request.learn, run_tests=False, country=request.country or None, plan=plan or None,
+                               **({'request': theirs} if direction == 'REQUEST' else {'response': theirs, 'request': _sent(asked)}))
+        made = onboarding.build(direction, copy.deepcopy(sample), theirs, preset, None if failed and isinstance(failed.payload, list) else failed, about, user, db, beside=(headers, properties))
+    except (HTTPException, ValueError, TypeError, KeyError, etree.XMLSyntaxError):
+        return None  # The other way says what is wrong with the sample.
+    data, before = made['result'], _names_in(sample)
+    added = [name for name in _names_in(made['source']) if name not in before] if direction == 'REQUEST' else []
+    notes = {}
+    if direction == 'REQUEST':
+        onboarding.with_ideas(theirs.fields, data['mappings'])
+    for row in data['mappings']:
+        reason = ('Our request has nothing like it' if direction == 'REQUEST' else 'The reply has nothing like it') if row['reason'] == matching.NOTHING else SAID.get(row['reason'], row['reason'])
+        notes[row['target_field']] = {'confidence': row['confidence'], 'reason': reason, 'check': bool(row.get('check')), **({'suggestions': row['suggestions']} if row.get('suggestions') else {}), **({'ideas': row['ideas']} if row.get('ideas') else {})}
+    text = lambda value: value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
+    part = Part(direction=direction, source_format=made['source_format'], target_format=made['target_format'], template=data['template'], source=text(made['source']), headers=headers, properties=properties, target=text(made['target']), notes=notes)
+    return part, {'added': added, 'live_template': data.get('live_template'), 'learned': data.get('learned_match'), 'warnings': [w for w in data['warnings'] if 'no source mapping' not in w]}
+
+
+def _fields_named(payload, kind):
+    return {path_name(path) for path, _ in leaves(normalize(payload, kind))}
+
+
+def _told(text, everything):
+    """The API that a pasted text describes, with what it says about each field. None when it only has samples, or tells of several."""
+    from app.transformations import document_plan
+    from app.transformations.document_parser import parse_document
+    try:
+        found = parse_document('pasted.md', text.encode())
+        one, = found['operations']
+        if not any(field.get('description') for side in ('request', 'response') for field in (one[side] or {}).get('fields') or []):
+            return None
+        plan = document_plan.build(found, everything)
+        return {**one, 'plan': next(iter(plan['operations']), None)}
+    except (ValueError, TypeError, KeyError, etree.XMLSyntaxError):
+        return None
+
+
+def _sent(text):
+    """What the partner receives, so that a number of it which comes back is known. None when there is no telling."""
+    from app.schemas.onboarding import PartnerSide
+    try:
+        return PartnerSide(format=(kind := _format(text)), payload=json.loads(text) if kind == 'JSON' else text) if text.strip() else None
+    except ValueError:
+        return None
+
+
+def _names_in(sample):
+    return set() if isinstance(sample, str) else {path_name(path) for path, _ in leaves(normalize(sample, 'JSON'))}
+
+
+def _side(direction, ours, partner, request, user, db, own=False, preset=None, failure='', asked='', told=None):
+    """Generate one side: (its Part, what else there is to say about it). own: a person entered our sample, so nothing is changed in it.
+    preset: the standard API that our sample is of. failure: what the partner answers when it goes wrong. asked: the request that is answered."""
+    from app.schemas.workbench import Part
+    if preset and not own and (made := _understood(direction, ours, partner, failure, preset, request, user, db, asked, told)):
+        return made
     sent = direction == 'REQUEST'
     added, (ours, headers, properties) = [], ours
     partner_format, own_format = _format(partner), 'XML' if isinstance(ours, str) and ours.lstrip().startswith('<') else 'JSON'
@@ -521,6 +701,24 @@ def _side(direction, ours, partner, request, user, db, own=False):
     return part, {'added': added, 'live_template': data.get('live_template'), 'learned': data['learned_match'], 'warnings': [w for w in data['warnings'] if 'no source mapping' not in w]}
 
 
+def _request(direction, ours, partner, request, user, db, own=False, url='', method='', preset=None, told=None):
+    """The request side with its address. What a GET sends stands in the address, and so does what a path has a place for."""
+    kind = _format(partner)
+    try:
+        payload = json.loads(partner) if kind == 'JSON' else partner
+    except ValueError:
+        payload = partner
+    address, parameters, sent = document_parameters.of_call(method, url, payload, body=method.upper() not in document_parameters.ASKS) if url else (url, [], None)
+    if not parameters:
+        return _side(direction, ours, partner, request, user, db, own=own, preset=preset, told=told)
+    body, more = _side(direction, ours, partner, request, user, db, own=own, preset=preset, told=told) if sent is None else (None, None)
+    given = ours if body is None else (json.loads(body.source) if body.source_format == 'JSON' else body.source, body.headers, body.properties)
+    asked, about = _side(direction, given, json.dumps({one['name']: (sent or {}).get(one['name'], one['example']) for one in parameters}, ensure_ascii=False), request, user, db, own=own, preset=preset,
+                         told=told and {**told, 'request': {'format': 'JSON', 'payload': {one['name']: '' for one in parameters}, 'fields': [{**{key: value for key, value in one.items() if key != 'in'}, 'path': one['name']} for one in told.get('parameters') or []]}})
+    joined = {**about, **{key: [*about[key], *more[key]] for key in ('added', 'warnings')}} if more else about
+    return address_work.joined(asked, body, address), joined
+
+
 def opened(found, opco=''):
     """A pasted template or a whole Sculpt record, ready to work on."""
     from app.schemas.workbench import Part
@@ -539,7 +737,13 @@ def _parts(record):
         source, headers, properties = sculpt.unwrap(side['source']) if side['side'] == 'request' else (side['source'], {}, {})
         empty = sculpt._empty(source, side['sourceFormat'])
         found[side['side']] = Part(direction=side['side'].upper(), source_format=side['sourceFormat'], target_format=side['targetFormat'], template=side['template'],
-                                   source='' if empty else source, headers=headers, properties=properties, target=side['expected'])
+                                   source='' if empty else source, headers=headers, properties=properties, target=side['expected'], **({'url': str(record.get('url') or '')} if side['side'] == 'request' else {}))
+    if 'request' not in found:
+        # A GET without a request template: what it asks is in its address.
+        source, headers, properties = sculpt.unwrap(record.get('requestInput'))
+        alone = Part(template='', url=str(record.get('url') or ''), source='' if sculpt._empty(source, 'JSON') else source, headers=headers, properties=properties)
+        if address_work.look(alone):
+            found = {'request': alone, **found}
     return found
 
 
@@ -606,6 +810,8 @@ def _worth(record, sides, db):
                 fix = {'label': 'Send it as it is', 'changes': [{'target': row['target_field'], 'source': row['source_field'], 'format': conversions.AS_IS} for row in rows if row['target_field'] == one['field'] and row['kind'] == 'field']}
             elif one['kind'] == 'typo':
                 fix = {'label': f"Use {one['like']}", 'changes': [{'target': row['target_field'], 'source': one['like']} for row in rows if row['source_field'] == one['field']] if side == 'request' else [{'target': one['field'], 'rename': one['like'].split('.')[-1]}]}
+            elif one['kind'] == 'beside':
+                fix = {'label': f"Send it whenever {one['like'].split('.')[-1]} is there", 'changes': [{'target': row['target_field'], 'source': row['rule']['branches'][0]['from']} for row in rows if row['target_field'] == one['field'] and row.get('rule')]}
             elif one['kind'] == 'secret':
                 fix = {'label': f'Pass it as addProps.{leaf}', 'changes': [{'target': one['field'], 'ask': f'addProps.{leaf}'}]}
             elif one['kind'] == 'bare':
@@ -631,7 +837,11 @@ def _body(request, live=None):
                 fields.pop(ideal)
             if same and (same.source_format, same.target_format) == (part.source_format, part.target_format):
                 fields.pop(kind)
+            if not part.template.strip() and not str(live.get(template) or '').strip():
+                fields.pop(template)
         body.update(fields)
+        if side == 'request' and part.url and part.url != (live or {}).get('url'):
+            body['url'] = part.url
     return body
 
 
@@ -645,27 +855,45 @@ def draft(request, user=None, db=None):
     if request.params.get('id'):
         return draft_live(request, service.fetch('template', request.opco, request.params))
     result = service.draft_create('template', request.opco, _body(request), request.values)
-    return {**result, 'name': request.name.strip(), 'lines': _lines({}, result['body'])}
+    return {**result, 'name': request.name.strip(), 'lines': _lines({}, result['body']), 'warnings': [*_unfilled(request.parts), *(result.get('warnings') or [])]}
+
+
+def _unfilled(parts):
+    """Sculpt calls the address as it stands there, so a part that nothing fills goes out with its name instead of a value."""
+    left = [name for part in parts for name in address_work.unfilled(part)]
+    return [f"Nothing fills {' and '.join(left)} in the URL yet. The partner would get {'it' if len(left) == 1 else 'them'} like that."] if left else []
 
 
 def draft_live(request, live):
     """The same for a template that is live, against what is live now."""
-    now, same = lambda side: str(live.get(sculpt.SIDES[side][0]) or ''), lambda one, two: correct_bare_references(one)[0].split() == correct_bare_references(two)[0].split()
-    # A side that was not touched here stays as it is live, also when somebody else changed it since it was opened.
-    request = request.model_copy(update={'parts': [part.model_copy(update={'template': now(side)}) if (side := part.direction.lower()) in request.was and same(part.template, request.was[side]) else part for part in request.parts]})
+    now, same = lambda side: str(live.get(sculpt.SIDES[side][0] if side in sculpt.SIDES else side) or ''), lambda one, two: correct_bare_references(one)[0].split() == correct_bare_references(two)[0].split()
+
+    def as_opened(part):
+        """A side that was not touched here stays as it is live, also when somebody else changed it since it was opened. So does the address."""
+        side = part.direction.lower()
+        kept = {'template': now(side)} if side in request.was and same(part.template, request.was[side]) else {}
+        if side == 'request' and part.url and part.url == request.was.get('url'):
+            kept['url'] = now('url')
+        return part.model_copy(update=kept)
+    request = request.model_copy(update={'parts': [as_opened(part) for part in request.parts]})
     parts = [part if request.complete else part.model_copy(update={'template': as_live(part.template, str(live.get(sculpt.SIDES[part.direction.lower()][0]) or ''))}) for part in request.parts]
     result = service.draft_update('template', request.opco, request.params, records.hide(_body(request.model_copy(update={'parts': parts}), live)))
     other = [side for part in parts if (side := part.direction.lower()) in request.was and not same(now(side), request.was[side]) and not same(now(side), part.template)]
-    if other:
-        what = ' and the '.join(other) + (' template was' if len(other) == 1 else ' templates were')
+    moved = any(part.direction == 'REQUEST' and part.url and 'url' in request.was and now('url') not in (request.was['url'], part.url) for part in parts)
+    if other or moved:
+        what = ' and the '.join([*([' and the '.join(other) + (' template' if len(other) == 1 else ' templates')] if other else []), *(['URL'] if moved else [])]) + (' was' if len(other) + moved == 1 else ' were')
         result = {**result, 'warnings': [f'The {what} changed in Sculpt by somebody else after you opened it here. Saving replaces that change with what you have here. Look at the lines that go, or open the template again.', *result.get('warnings', [])]}
+    if any(change['path'] == 'url' for change in result['changes']):
+        result = {**result, 'warnings': [*_unfilled(parts), *result.get('warnings', [])]}
     # References without braces that are live like that. They are only completed when a person says so.
     return {**result, 'bare': sum(len(correct_bare_references(part.template)[1]) for part in parts), 'lines': _lines(live, result['body'])}
 
 
 def _lines(before, after):
-    old, new = ({side: str(record.get(fields[0]) or '') for side, fields in sculpt.SIDES.items()} for record in (before, after))
-    return {side: lines(old[side], new[side]) for side in sculpt.SIDES if old[side] != new[side]}
+    old, new = ({**{side: str(record.get(fields[0]) or '') for side, fields in sculpt.SIDES.items()}, 'url': str(record.get('url') or '')} for record in (before, after))
+    # A plain address is one value like the others of the record. One that is filled at run time is code.
+    coded = address_template.is_code(old['url'] + new['url'])
+    return {side: lines(old[side], new[side]) for side in (*sculpt.SIDES, *(('url',) if coded else ())) if old[side] != new[side]}
 
 
 def as_live(template, live):
@@ -709,7 +937,8 @@ def _or_why(job):
 def build(request, user, db):
     """From whatever a person has of a partner to tested templates for both sides, with nothing asked that can be worked out."""
     from app.services.paste import readable, recognise
-    known = {'kind': 'samples', 'request': request.request, 'response': request.response, 'failure': request.failure, 'name': '', 'url': '', 'method': '', 'headers': {}}
+    told = None
+    known = {'kind': 'samples', 'request': request.request, 'response': request.response, 'failure': request.failure, 'name': '', 'url': request.url, 'method': request.method, 'headers': {}}
     if request.text.strip():
         found = recognise(request.text)
         known = {**known, **{k: v for k, v in found.items() if v}}
@@ -717,10 +946,17 @@ def build(request, user, db):
             return opened(found, request.country)
         if found['kind'] not in ('samples', 'curl'):
             return found
-        if found.get('ours') and not request.ours:
+        told = _told(request.text, presets.all_presets(user, db)) if len(known['request']) + len(known['response']) + len(known['failure']) + 60 < len(request.text) else None
+        if found.get('ours') and not request.ours and not (told and told['request'] and not known['request']):
             request = request.model_copy(update={'ours': {'request': found['ours']}})
     known.update({side: readable(known[side]) for side in ('request', 'response', 'failure') if known[side].strip()})
-    if not known['request'] and not known['response']:
+    if told:
+        known.update({key: value for key, value in (('method', told['method']), ('url', told.get('templateUrl') or told['url'])) if value and not known[key].strip()})
+        if not known['request'] and told['method'] in document_parameters.ASKS and told.get('templateUrl'):
+            known['url'] = told['templateUrl']
+    # What a GET sends stands in its address, so there is nothing else to paste.
+    asks = known['method'].upper() in document_parameters.ASKS and bool(known['url'] and document_parameters.of_call(known['method'], known['url'])[1])
+    if not known['request'] and not known['response'] and not asks:
         raise HTTPException(422, 'I need a sample of what the partner receives or returns: JSON, XML or field=value lines.')
     own = {side: _own(text, side) for side, text in request.ours.items() if text.strip()}
     everything = presets.all_presets(user, db)
@@ -735,13 +971,19 @@ def build(request, user, db):
         chosen = chosen or (known['request'] and presets.suggest_by_fields(known['request'], _format(known['request']), everything, model)) or None
         preset = everything[chosen or _by_reply(known) or 'ProcessTxn']
     made, problems = {}, {}
+    if told:
+        # Which sample is which, the text says better than their order does.
+        shown = lambda one: '' if not one or one.get('built') or isinstance(one['payload'], list) else one['payload'] if isinstance(one['payload'], str) else json.dumps(one['payload'], ensure_ascii=False)
+        said = {'request': shown(told['request']), 'response': shown(told['response']), 'failure': shown(told['errorResponse'])}
+        known.update(said if said['response'] and (said['request'] or not known['request']) else {})
     for side, direction in (('request', 'REQUEST'), ('response', 'RESPONSE')):
         partner = known[side]
-        if not partner.strip():
+        if not partner.strip() and not (side == 'request' and asks):
             continue
         sample, headers, properties = own.get(side) or (None, {}, {})
         ours = presets.copy_of(preset, side) if sample is None else sample, headers, properties
-        made[side], problems[side] = _or_why(lambda: _side(direction, ours, partner, request, user, db, own=side in entered))
+        made[side], problems[side] = _or_why(lambda: (_request if side == 'request' else _side)(direction, ours, partner, request, user, db, own=side in entered, preset=preset if side not in entered else None, told=told,
+                                                                          **({'url': known['url'], 'method': known['method']} if side == 'request' else {'failure': known['failure'], 'asked': known['request']})))
     # Everything that has to be run is run at the same time.
     jobs = {side: lambda part=found[0], more=found[1]: _or_why(lambda: {**view(part), **more}) for side, found in made.items() if found}
     if known['failure'].strip() and made.get('response'):
@@ -810,6 +1052,15 @@ def approve(request, user, db):
 
 
 def remember(part, user, db):
+    there = address_work.look(part)
+    if there and there.address.changing:
+        # What fills the parts of the address is remembered beside the message: the next API with parts of these names is filled the same way.
+        asked = _remember(address_work.as_message(part, there), user, db)
+        return _remember(part, user, db) or asked
+    return _remember(part, user, db)
+
+
+def _remember(part, user, db):
     given = _given(part)
     try:
         editor = _editor(part, given)

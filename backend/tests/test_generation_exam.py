@@ -7,10 +7,12 @@ import re
 import pytest
 
 import generation_exam as exam
+import generation_exam_banks  # noqa: F401 - puts its cases beside the others
 from app.freemarker.explain import Story
 from app.main import CONTEXT_PATH
 from app.services.onboarding import fields_of
 from test_generation_acceptance import client  # noqa: F401 - the fixture
+from test_smart_templates import work  # noqa: F401 - the fixture
 
 API = CONTEXT_PATH + '/api/v2/transformations/'
 # The dialling code, the currency, its ISO number and the long code of each country that a contract is from.
@@ -119,3 +121,37 @@ def test_what_the_templates_of_a_contract_write(client, case):  # noqa: F811
             if not right(ours.get(field), want, is_open(rows.get(field, {})), {}, False, rows.get(field, {})):
                 wrong.append(f"response {field}: {ours.get(field)!r} instead of {want!r} for {json.dumps(reply)[:80]}: {rows.get(field, {}).get('reason')}")
     assert not wrong, '\n'.join(wrong)
+
+
+def test_the_same_contracts_as_a_pasted_text(work):  # noqa: F811
+    """A person can paste the section of an API as well. What it says about each field counts there too."""
+    build, _ = work
+    good, wrong = 0, []
+    for case in exam.CASES:
+        country = case.get('country')
+        found = build(text=case['doc'], preset=case['api'], **({'country': country} if country else {}))
+        if found['kind'] != 'built':
+            continue  # Two APIs, or long samples: it is read as a document.
+        land = country or land_of(case['doc'])
+        if 'request' not in found['sides']:
+            wrong.append(f"{case['id']}: {found['problems']}")
+            continue
+        side = found['sides']['request']
+        if '${' in (side.get('url') or ''):
+            # A GET asks in its address, and has no message to compare.
+            filled = {bare(row['target_field']).removeprefix('URL.') for row in side['rows'] if row['source_field']}
+            wrong += [] if filled >= set(case['want']) else [f"{case['id']}: only {filled} in {side['url']}"]
+            continue
+        source = json.loads(side['source'])
+        known, sample = there(exam.OURS[case['api']], land), flat(source)
+        added = {k: another(v) for k, v in sample.items() if k not in known}
+        sent = written(side['template'], exam.nested({k: known.get(k, added.get(k)) for k in sample}), 'REQUEST', side['target_format'])
+        rows = {bare(row['target_field']): row for row in side['rows']}
+        of = lambda field, among: next((k for k in among if k == field or k.split('.', 1)[-1] == field), field)
+        for field, wanted in there(case['want'], land).items():
+            row, got = rows.get(of(field, rows), {}), sent.get(of(field, sent))
+            if right(got, wanted, is_open(row), added, side['target_format'] == 'XML', row):
+                good += 1
+            else:
+                wrong.append(f"{case['id']} {field}: {got!r} instead of {wanted!r}")
+    assert not wrong and good > 300, (good, wrong)

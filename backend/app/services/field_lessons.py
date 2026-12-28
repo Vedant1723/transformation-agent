@@ -87,6 +87,8 @@ def filled_before(direction, ours, fmt, partner, user, db):
         node = ours if sent and fmt == 'JSON' and not name.startswith(('headers.', 'addProps.')) else None
         for part in around:
             node = node.get(part) if isinstance(node, dict) else None
+        if node is None and len(around) == 1 and around[0].lower() in contracts.BAGS and isinstance(ours, dict) and around[0] not in ours:
+            node = {}  # The whole bag of extra fields was added.
         if not isinstance(node, dict) or isinstance(node.get(leaf), (dict, list)):
             return False
         lacking[name] = shown.get(target) if shown.get(target) not in (None, '') else contracts.example(leaf) or 'DEMO'
