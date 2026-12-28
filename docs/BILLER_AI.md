@@ -322,7 +322,7 @@ them, in our own FreeMarker and without a call to Sculpt. So it does not matter 
 before, or a yes or no. What at least 80 % of the partners agree on is kept, as `TS`, `00` or `IN_PROGRESS` with the name of the field, and never anything longer than such a word.
 
 A document that does not explain its codes is then read with it. `reason` says from how many partners it comes, and with fewer than three the status keeps its `check`. What the document itself
-says always comes first. `learned.results` in `GET /biller-ai/learning` is the number of such codes. A template that decides only by "there is an error code" teaches nothing here.
+says always comes first. Where a template has `processingStatus`, that one counts and not `st`, which is `false` for a payment that is still going on as well. `learned.results` in `GET /biller-ai/learning` is the number of such codes. A template that decides only by "there is an error code" teaches nothing here.
 
 **Why a template is not used:** the page lists the reasons in two groups. Most have *nothing to learn from*: no request or response template,
 only fixed values, values that depend on conditions, the input passed on as it is, plain text, or disabled in Sculpt. The others *could not be

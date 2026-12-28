@@ -8,6 +8,8 @@ import pytest
 from lxml import etree
 from test_generation_acceptance import client
 
+PLAIN_ANSWERS = True  # See conftest.py.
+
 pytestmark = pytest.mark.skipif(os.getenv('RUN_JAVA_ACCEPTANCE') != '1', reason='Requires external Java test renderer')
 
 

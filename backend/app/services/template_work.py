@@ -19,7 +19,7 @@ from app.knowledge.models import KnowledgeType
 from app.knowledge.postgres_repository import PostgresKnowledgeRepository
 from app.knowledge.service import KnowledgeService
 from app.schemas.transformations import TransformationChatRequest
-from app.services import address_work, live_index, live_templates, naming, presets, samples, template_questions, template_review, transformations
+from app.services import address_work, answer_form, live_index, live_templates, naming, presets, samples, template_questions, template_review, transformations
 from app.transformations import address_template, business_conditions, condition_ideas, contracts, conversions, document_parameters, http_status, matching, roles, template_words
 from app.transformations.address_template import PREFIX
 from app.transformations.meaning import kind_of, words
@@ -582,7 +582,7 @@ def _own(text, side):
     raise HTTPException(422, f'Our {side} could not be read. {why}')
 
 
-def _understood(direction, ours, partner, failure, preset, request, user, db, asked='', told=None):
+def _understood(direction, ours, partner, failure, preset, request, user, db, asked='', told=None, entered=False):
     """One side from samples alone, built the way an API of a document is: what each field is gets worked out by the same model. None where that cannot be done.
     told: what the text around the samples says, as an API of a document."""
     from app.schemas.onboarding import OnboardRequest, PartnerSide
@@ -607,7 +607,7 @@ def _understood(direction, ours, partner, failure, preset, request, user, db, as
             plan[f'{side}_plan'] = {**(plan.get(f'{side}_plan') or {}), 'mappings': {**((plan.get(f'{side}_plan') or {}).get('mappings') or {}), **decided}}
         about = OnboardRequest(preset=preset['id'], use_learned=request.learn, run_tests=False, country=request.country or None, plan=plan or None,
                                **({'request': theirs} if direction == 'REQUEST' else {'response': theirs, 'request': _sent(asked)}))
-        made = onboarding.build(direction, copy.deepcopy(sample), theirs, preset, None if failed and isinstance(failed.payload, list) else failed, about, user, db, beside=(headers, properties))
+        made = onboarding.build(direction, copy.deepcopy(sample), theirs, preset, None if failed and isinstance(failed.payload, list) else failed, about, user, db, beside=(headers, properties), entered=entered)
     except (HTTPException, ValueError, TypeError, KeyError, etree.XMLSyntaxError):
         return None  # The other way says what is wrong with the sample.
     data, before = made['result'], _names_in(sample)
@@ -661,6 +661,11 @@ def _side(direction, ours, partner, request, user, db, own=False, preset=None, f
     from app.schemas.workbench import Part
     if preset and not own and (made := _understood(direction, ours, partner, failure, preset, request, user, db, asked, told)):
         return made
+    if own and direction == 'RESPONSE' and (form := answer_form.of(ours[0])):
+        # A person entered our answer in the form of the organisation, so st, msgid and the others are known. Its fields stay the ones that were entered.
+        standard = {'id': 'LookupDetails' if form == answer_form.LOOKUP else request.preset or 'ProcessTxn', 'name': '', 'custom': True, 'response': ours[0], 'status': answer_form.STATUS}
+        if made := _understood(direction, ours, partner, failure, standard, request, user, db, asked, told, entered=True):
+            return made
     sent = direction == 'REQUEST'
     added, (ours, headers, properties) = [], ours
     partner_format, own_format = _format(partner), 'XML' if isinstance(ours, str) and ours.lstrip().startswith('<') else 'JSON'
@@ -1003,14 +1008,14 @@ def build(request, user, db):
 
 def meant(known, everything, user, db):
     """Which of our APIs this call of a partner is, found the way it is for an API in a document: by what is said of it, its name, address and fields."""
-    from app.services import document_choices
+    from app.services import answer_form, document_choices
     from app.transformations import document_plan
     record = lambda text: {'format': (kind := _format(text)), 'payload': json.loads(text) if kind == 'JSON' else normalize(text, 'ISO') if kind == 'ISO' else text, 'page': None, 'fields': []} if text.strip() else None
     said = '\n'.join(filter(None, [known.get('title') or known['name'], f"{known['method']} {known['url']}".strip(), known['request'], known['response']]))
     try:
         item = {'name': known.get('title') or known['name'] or 'Operation 1', 'method': known['method'], 'url': known['url'], 'text': [said], 'headers': [], 'warnings': [], 'pictures': [],
                 'request': record(known['request']), 'response': record(known['response']), 'errorResponse': record(known['failure'])}
-        plan = document_plan.build({'operations': [item], 'text': said}, everything, document_choices.learned([item], user, db))
+        plan = document_plan.build({'operations': [item], 'text': said}, {key: answer_form.plain(one) for key, one in everything.items()}, document_choices.learned([item], user, db))
     except (ValueError, TypeError, KeyError, etree.XMLSyntaxError):
         return None  # What is wrong with the sample is said where it is built.
     found = [*plan['operations'], *plan['skipped']][0]
@@ -1025,7 +1030,7 @@ def _failed(side, failure, test):
     except (Unreadable, etree.XMLSyntaxError):
         return
     for row in side['rows']:
-        if row.get('rule') and row.get('check') and said.get(row['target_field']) == str(row['rule']['else']):
+        if row.get('rule') and row.get('check') and str(said.get(row['target_field'])).lower() in (str(row['rule']['else']).lower(), 'rejected'):
             row.update(check=False, reason='Checked with the failed sample')
             side['notes'].get(row['target_field'], {}).update(check=False, reason='Checked with the failed sample')
     side['to_check'] = sum(bool(row.get('check')) for row in side['rows'])

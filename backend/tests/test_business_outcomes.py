@@ -15,6 +15,8 @@ from app.transformations.structure import plural_wrapper
 from test_generation_acceptance import client  # noqa: F401 - the fixture
 from test_generation_exam import written
 
+PLAIN_ANSWERS = True  # See conftest.py.
+
 API = CONTEXT_PATH + '/api/v2/transformations/'
 
 FUND = """# Harvest Fund API

@@ -11,6 +11,8 @@ from app.transformations.template_outline import moment_of
 from tests.partner_payloads import A, B, D, H, LOOK, N, P, PAY, R, REPLY, T, X
 from tests.test_smart_templates import part_of, work  # noqa: F401
 
+PLAIN_ANSWERS = True  # See conftest.py.
+
 SAME = {R: {R, 'txn.externalId'}, B: {B, '=', 'payee.payAddress', 'payee.name'}, 'c': {'=', 'payer.countryCode', 'payee.countryCode', 'txn.countryCode'}, 'customerReferenceNo': {'customerReferenceNo', 'customerParameters.user_id', 'customerParameters.accountNumber'},
         'tenantId': {'tenantId', '='}, '@now': {'@now'}, '?id': {'?', '@now'}, '?=': {'?', '='}, '?A': {'?', A}, '?P': {'?', P}, '?R': {'?', R, N}, '?X': {'?', X}, D: {D, '@now'}}
 

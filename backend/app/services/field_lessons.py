@@ -105,6 +105,12 @@ def filled_before(direction, ours, fmt, partner, user, db):
     conditions = [rule for rule in value.get('conditions') or [] if rule['target'] in wanted and all(there(name) for name in business_conditions.fields(rule))]
     if not mappings and not conditions:
         return None
+    if not sent:
+        # A template says true and 200 as texts. In our answer they are a yes and a number.
+        kinds = {path_name(path): value for path, value in leaves(normalize(ours, fmt)) if path}
+        typed = lambda target, value: value.lower() == 'true' if isinstance(kinds.get(target), bool) and str(value).lower() in ('true', 'false') and isinstance(value, str) else \
+            (float(value) if '.' in value else int(value)) if type(kinds.get(target)) in (int, float) and isinstance(value, str) and re.fullmatch(r'-?\d+(?:\.\d+)?', value) else value
+        conditions = [{**rule, 'branches': [{**branch, **({'then': typed(rule['target'], branch['then'])} if 'then' in branch else {})} for branch in rule['branches']], 'else': typed(rule['target'], rule.get('else'))} for rule in conditions]
     kept = value.get('formats') or {}
     moved = {name for name, source in mappings.items() if conversions.misplaced(kept.get(name), name, source)}
     return {'mappings': mappings, 'conditions': conditions, 'formats': {name: name not in moved and kept.get(name) or conversions.AS_IS for name, source in mappings.items() if source[0] not in '=@'}, 'lacking': lacking,

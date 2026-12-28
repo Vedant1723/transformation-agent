@@ -7,6 +7,8 @@ from partner_contracts import PARTNERS, write
 from test_generation_acceptance import client  # noqa: F401
 from test_onboarding import post
 
+PLAIN_ANSWERS = True  # See conftest.py.
+
 
 def built(client, partner, name, form='docx', **changes):  # noqa: F811
     import base64

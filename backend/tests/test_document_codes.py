@@ -7,6 +7,8 @@ from app.transformations import document_codes as codes, reply_outcome
 from test_generation_acceptance import client  # noqa: F401
 from test_onboarding import post
 
+PLAIN_ANSWERS = True  # See conftest.py.
+
 
 @pytest.mark.parametrize('text, good', [
     ('200 means success', ['200']), ('0 = success, 1 = failed', ['0']), ('1 for success, 0 for failure', ['1']), ('00 (success)', ['00']), ('Success = 0, Failed = 1', ['0']), ('S1000 on success', ['S1000']),

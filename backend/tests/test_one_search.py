@@ -14,6 +14,8 @@ from app.services import live_templates, template_work
 from tests.test_biller_ai import org  # noqa: F401
 from tests.test_template_learning import java
 
+PLAIN_ANSWERS = True  # See conftest.py.
+
 WORK = '/transformation-agent/api/v2/workbench/'
 
 

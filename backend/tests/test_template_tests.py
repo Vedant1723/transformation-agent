@@ -60,7 +60,7 @@ def test_what_was_built_stands_every_input_that_is_worth_trying(work):
     assert sent['Without ref'][1] == 'Nothing is sent without it' and sent['Without customerName'] == (True, 'Works, and nom is empty')
     assert {'The sample', 'total is 1234567', 'Quotes, & and < in customerName', 'Without accountNumber'} <= set(sent)
     # A refusal of the partner is no success.
-    assert answered['codeRetour is 99'] == (True, 'Works') and answered['Without numeroRecu'][1] == 'Works, and partnerReference is empty'
+    assert answered['codeRetour is 99'] == (True, 'Works') and answered['Without numeroRecu'][1] == 'Works, and txnRes.partnerResponse.numeroRecu and txnRes.authCode are empty'
 
 
 @java

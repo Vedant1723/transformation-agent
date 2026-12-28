@@ -21,7 +21,7 @@ CODE = re.compile(r'-?\d{1,5}|[A-Za-z]{1,5}[-_.]?\d{1,5}|[A-Za-z][A-Za-z_-]{0,29
 MOST_FIELDS, MOST_VALUES, MOST_RUNS = 5, 12, 30
 NONE_OF_THEM = 'ZZ9'
 # Words that our own status, code and message have.
-OURS = {'ts': 'done', 'tf': 'refused', 'tip': 'waits', 'ta': 'waits', '200': 'done', '202': 'waits', '400': 'refused', '500': 'refused', '00': 'done', '000': 'done', 'true': 'done', 'false': 'refused', '0': 'done', '1': 'refused'}
+OURS = {'ts': 'done', 'tf': 'refused', 'tip': 'waits', 'ta': 'waits', '200': 'done', '202': 'waits', '400': 'refused', '500': 'refused', '00': 'done', '000': 'done', 'true': 'done', 'false': 'refused', '0': 'done', '1': 'refused', 'processed': 'done', 'rejected': 'refused', 'queued': 'waits'}
 
 
 def word(value):
@@ -140,7 +140,9 @@ def read(template, source_format, target_format, sample=''):
                 known = {value: kind for value, kind in kinds.items() if kind and value != NONE_OF_THEM}
                 if known and (target not in found or len(known) > len(found[target]['values'])):
                     found[target] = {'field': name, 'values': known, 'other': kinds.get(NONE_OF_THEM, '')}
-    return found
+    # “st” is false for a payment that is still going on as well. Where another field of ours knows three ways, such as processingStatus, that one says what a value means.
+    ways = lambda one: len({*one['values'].values(), one['other']} - {''})
+    return {target: one for target, one in found.items() if not any(other['field'] == one['field'] and ways(other) > ways(one) for other in found.values())}
 
 
 # ------------------------------------------------------------------ all of them together

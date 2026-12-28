@@ -9,7 +9,7 @@ from app.core import activity
 from app.core.observability import exception_event, traced
 from app.schemas.onboarding import FieldRule, OnboardRequest, PartnerSide
 from app.schemas.transformations import TransformationChatRequest, TransformationTestRequest
-from app.services import address_work, document_choices, own_format, presets, transformations, uploads
+from app.services import address_work, answer_form, document_choices, own_format, presets, transformations, uploads
 from app.transformations import billing_terms, business_conditions, condition_ideas, document_codes, document_formats, document_plan, iso20022, matching, outcome_rules, places, reply_outcome, request_gaps, roles, structure, understanding, value_meanings
 from app.transformations.address_template import PREFIX
 from app.transformations.document_parser import STATUS_NAMES, canonical, parse_document
@@ -106,10 +106,12 @@ def outcome_of(item, preset, mine, user, db):
 @traced('app.services.onboarding.read_document', level=10)
 def read_document(request, user, db):
     result = parsed(request, user, db)
-    available, learned = presets.all_presets(user, db), document_choices.learned(result['operations'], user, db)
+    everything, learned = presets.all_presets(user, db), document_choices.learned(result['operations'], user, db)
+    available = {key: answer_form.plain(one) for key, one in everything.items()}
     db.rollback()
     plan = document_plan.build(result, available, learned)
     planned = {op['name']: op for op in plan['operations']}
+    answer_form.name_questions(plan, everything)
     decided = {item['id']: outcome_of(item, available.get((planned.get(item['name']) or {}).get('preset')), planned.get(item['name']), user, db) for item in result['operations']}
     attach_plan(result, plan)
     for item in result['operations']:
@@ -150,7 +152,7 @@ def attach_plan(result, plan):
 def plan_document(request, user, db):
     """The plan alone, in the prompt's format. With `plan`, a plan written elsewhere is put through the prompt's final check."""
     result = parsed(request, user, db)
-    available = presets.all_presets(user, db)
+    available = {key: answer_form.plain(one) for key, one in presets.all_presets(user, db).items()}
     if request.plan is not None:
         plan, notes = document_plan.check(request.plan, result['text'], available)
     else:
@@ -441,9 +443,10 @@ def quoted(side, rows):
     return rules, [{'field': f, 'type': 'required', 'on_failure': 'fallback', 'fallback_value': ''} for f in side.get('optional') or [] if f not in needed and f in filling]
 
 
-def build(direction, ours, partner, preset, failure, request, user, db, beside=({}, {}), decide=False):
+def build(direction, ours, partner, preset, failure, request, user, db, beside=({}, {}), decide=False, entered=False):
     """One side. What the document plan is sure of stays as it is; what the document leaves open is matched like any other sample, and
     marked to be looked at where that is not certain. beside: headers and additional properties that come with our request.
+    entered: a person wrote our sample, so nothing is added to it.
     decide: only say what decides, as (conditions, {our field: mapping row}, reasons, the fields to look at), and write no template."""
     from app.services import field_lessons, live_templates, template_work
     sent, added, lists = direction == 'REQUEST', [], []
@@ -460,7 +463,8 @@ def build(direction, ours, partner, preset, failure, request, user, db, beside=(
         ours, added = template_work.with_bag(ours, partner.payload, partner.format, db)
         ours, lists = request_gaps.with_lists(ours, partner.payload, partner.format, senses)
     # What this person decided for the very same message comes before everything that a document says.
-    last = field_lessons.filled_before(direction, ours, fmt, partner, user, db) if request.use_learned else None
+    formed = direction == 'RESPONSE' and fmt == 'JSON' and answer_form.of(ours)
+    last = field_lessons.filled_before(direction, ours, fmt, partner, user, db) if request.use_learned and not formed else None
     keep = {*last['mappings'], *(rule['target'] for rule in last['conditions'])} if last else set()
     if last and last['lacking'] and sent:
         ours = json.loads(json.dumps(ours))
@@ -470,6 +474,14 @@ def build(direction, ours, partner, preset, failure, request, user, db, beside=(
         partner = partner.model_copy(update={'payload': with_values(partner.payload, partner.format, {understanding.path_of(name): value for name, value in last['lacking'].items()})})
     source, target = ((fmt, ours), (partner.format, partner.payload)) if sent else ((partner.format, partner.payload), (fmt, ours))
     side = (request.plan or {}).get('request_plan' if sent else 'response_plan') or {}
+    # Our answer has a form of its own. What the partner says is worked out with plain names, and put into that form at the end.
+    whole_form, answer, standard_api = None if sent or fmt != 'JSON' else answer_form.of(ours), ours, preset
+    direct = {}
+    if whole_form:
+        side, direct = answer_form.plain_plan(side, answer)
+        preset = answer_form.plain({**preset, 'response': answer})
+        ours = preset['response']
+        source, target = source, (fmt, ours)
     said, conditions = dict(side.get('mappings') or {}), [{k: c[k] for k in ('target', 'branches', 'else')} for c in side.get('conditions') or []]
     if sent and fmt == 'JSON':
         # Where the document says that a field is something else than its name suggests, the document is followed.
@@ -699,6 +711,35 @@ def build(direction, ours, partner, preset, failure, request, user, db, beside=(
         changes['validations'] = blank_when_missing([row for name, row in rows.items() if name not in ruled] + [row for row in first['mappings'] if row['target_field'] in ruled], inside_lists)
     if decide:
         return changes['conditions'], rows, reasons, unsure
+    if whole_form:
+        more = answer_form.with_failed(partner, failure) if whole_form == answer_form.PAYMENT and not entered else {}
+        if more:
+            partner = partner.model_copy(update={'payload': with_values(partner.payload, partner.format, more)})
+            payload = partner.payload
+        if request.use_learned and not entered:
+            from app.services.field_learning import current_model
+            answer_form.by_live_names(rows, answer, {name: value for name, value in good.items() if name not in ruled}, current_model(user.id, db), ruled)
+        filled = answer_form.fill(answer, standard_api, partner, rows, changes['conditions'], reasons, unsure, good, {**bad, **wrong}, known, grow=not entered, direct=direct)
+        ours, preset = filled['ours'], standard_api
+        rows, reasons, unsure, ruled = filled['rows'], filled['reasons'], filled['unsure'], {rule['target'] for rule in filled['conditions']}
+        notes += filled['notes']
+        changes['conditions'] = filled['conditions']
+        changes['formats'] = {filled['names'][name]: form for name, form in changes['formats'].items() if name in filled['names']}
+        last = field_lessons.filled_before(direction, ours, fmt, partner, user, db) if request.use_learned else None
+        if last:
+            # What this person decided for the very same answer comes last here, because only now its form is known.
+            keep = {*last['mappings'], *(rule['target'] for rule in last['conditions'])}
+            changes['conditions'] = [rule for rule in changes['conditions'] if rule['target'] not in keep] + last['conditions']
+            ruled = {rule['target'] for rule in changes['conditions']}
+            for name, source_ in last['mappings'].items():
+                rows[name].update(source_field=source_, confidence=1.0, check=False)
+            changes['formats'].update(last['formats'])
+            if last['lacking']:
+                payload = with_values(payload, partner.format, {understanding.path_of(name): value for name, value in last['lacking'].items()})
+        checked = {rule['field'] for rule in changes['validations']}
+        changes['validations'] = changes['validations'] + [rule for rule in blank_when_missing([row for name, row in rows.items() if name not in ruled and not re.search(r'\.\d+(\.|$)', row['source_field'])]) if rule['field'] not in checked]
+        changes['validations'] = list({(rule['field'], rule['type']): rule for rule in changes['validations']}.values())
+        context = context.model_copy(update={'target': context.target.model_copy(update={'payload': ours})})
     unsure -= keep
     reasons.update({name: field_lessons.BEFORE for name in keep})
     if request.use_learned:

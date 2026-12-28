@@ -13,6 +13,8 @@ from app.services import field_lessons, live_templates
 from app.transformations import field_reader
 from test_generation_acceptance import client  # noqa: F401 - the fixture
 
+PLAIN_ANSWERS = True  # See conftest.py.
+
 API = CONTEXT_PATH + '/api/v2/'
 
 MARKET = '''# Soko Market Dues API

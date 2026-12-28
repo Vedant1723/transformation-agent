@@ -4,6 +4,8 @@ import pytest
 from app.transformations.document_parser import parse_document
 from app.transformations.document_plan import classify, understand
 
+PLAIN_ANSWERS = True  # See conftest.py.
+
 L, P, C, O, U = 'LOOKUP', 'PROCESS_TRANSACTION', 'CREATE_ACCOUNT', 'OTHER', 'UNCERTAIN'
 SENTENCES = [
     (L, 'This endpoint returns the details of an invoice so that the customer can check them before paying.'),

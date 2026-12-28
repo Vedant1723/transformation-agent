@@ -108,6 +108,13 @@ def meanings(operations, general):
             if isinstance(value, (dict, list)) or _PLAIN.search(leaf) or not value_meanings.kind_of(shown) or re.search(r'\.[1-9]\d*(?:\.|$)', name):
                 continue
             found = value_meanings.of_field(name, shown, row.get('description') or '', own, shared)
+            # “Any other code is an error”, said in its description, in a line that names it, or right behind one.
+            near = [f'{line} {own[at + 1] if at + 1 < len(own) else ""}' for at, line in enumerate(own) if line.lstrip()[:1] not in '{[<' and value_meanings._mentions(line, value_meanings._names(name))]
+            if any(value_meanings.others_refused(text) for text in (row.get('description') or '', *near)):
+                if not row:
+                    row = {'name': leaf, 'path': name}
+                    record.setdefault('fields', []).append(row)
+                row['others'] = 'refused'
             allowed = [str(one) for one in row.get('enum') or []]
             if len(allowed) > 1 and len(found) < len(allowed):
                 told = {one.get('value'): one['means'] for one in found}

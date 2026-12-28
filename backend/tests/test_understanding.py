@@ -12,6 +12,8 @@ from app.transformations.meaning import kind_of
 from test_generation_acceptance import client  # noqa: F401 - the fixture
 from test_generation_exam import flat, written
 
+PLAIN_ANSWERS = True  # See conftest.py.
+
 API = CONTEXT_PATH + '/api/v2/transformations/'
 
 

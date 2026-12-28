@@ -14,6 +14,8 @@ from app.services.onboarding import fields_of
 from test_generation_acceptance import client  # noqa: F401 - the fixture
 from test_smart_templates import work  # noqa: F401 - the fixture
 
+PLAIN_ANSWERS = True  # See conftest.py.
+
 API = CONTEXT_PATH + '/api/v2/transformations/'
 # The dialling code, the currency, its ISO number and the long code of each country that a contract is from.
 LAND = {'KE': (254, 'KES', '404', 'KEN'), 'UG': (256, 'UGX', '800', 'UGA'), 'ZM': (260, 'ZMW', '967', 'ZMB'), 'CD': (243, 'CDF', '976', 'COD'), 'MZ': (258, 'MZN', '943', 'MOZ'), 'TZ': (255, 'TZS', '834', 'TZA'),

@@ -7,6 +7,8 @@ from app.services.presets import built_in
 from app.transformations.document_partner import name_of
 from test_smart_templates import java, work  # noqa: F401 - the fixture
 
+PLAIN_ANSWERS = True  # See conftest.py.
+
 LOAD = '<#assign body = JsonUtils.getJsonAsMap(input)>\n'
 
 

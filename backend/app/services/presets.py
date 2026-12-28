@@ -21,12 +21,12 @@ BUILT_IN = {
 }
 
 
-# Example formats with realistic values. Replace them with the organisation's real contracts in the UI.
+# Example formats with realistic values. Replace them with the organisation's real contracts in the UI. additionalInfo and partnerResponse are maps: answer_form fills them with all that a partner sends.
 FORMATS = {
     # The organisation's lookup contract, with made-up values.
     'LookupDetails': ({'channel': 'leap', 'msisdn': '0788000000', 'tenantId': 'RW', 'customerReferenceNo': '0788000000',
                        'customerParameters': {'user_id': '0788000000'}},
-                      {'status': 'SUCCESS', 'code': '200', 'message': 'Success', 'customer': {'name': 'Demo Customer', 'accountNumber': '1234567890'}, 'amountDue': 100.5}),
+                      {'st': True, 'msgid': '200', 'msg': 'Success', 'additionalInfo': {'customerReferenceNo': '1234567890', 'fullName': 'Demo Customer'}}),
     # The organisation's process-transaction contract, with made-up values. The PIN block is a placeholder.
     'ProcessTxn': ({'meta': {'channel': 'selfcare', 'keyId': '45'},
                     'payer': {'account': {'addrType': 'MOBILE', 'details': {'msisdn': '0788000000'}}, 'countryCode': 'KE',
@@ -37,9 +37,9 @@ FORMATS = {
                     'txn': {'ref': '00000000-0000-0000-0000-000000000001', 'countryCode': 'KE', 'externalId': 'EXT-0001',
                             'note': 'Bill payment', 'td': 'PUSH', 'ts': '2026-01-01T00:00:00.000Z', 'txnType': 'TXN_MERCHPAY'},
                     'orderDetails': {}},
-                   {'status': 'SUCCESS', 'code': '200', 'message': 'Success', 'partnerReference': 'REF0001', 'token': ''}),
+                   {'st': True, 'msgid': '200', 'msg': 'Success', 'txnRes': {'partnerResponse': {'reference': 'REF0001'}, 'authCode': 'REF0001', 'processingStatus': 'PROCESSED'}}),
     'TxnStatus': ({'transactionId': 'TXN1000000001', 'billerCode': 'DEMO_BILLER'},
-                  {'status': 'SUCCESS', 'code': '200', 'message': 'Success', 'transactionStatus': 'COMPLETED', 'partnerReference': 'REF0001'}),
+                  {'st': True, 'msgid': '200', 'msg': 'Success', 'txnRes': {'partnerResponse': {'reference': 'REF0001'}, 'authCode': 'REF0001', 'processingStatus': 'PROCESSED'}}),
     'CreateAccount': (preset_payload('CreateAccount'), {'status': 'SUCCESS', 'code': '200', 'message': 'Success', 'accountNumber': '1234567890'}),
     'AccountStatus': (preset_payload('AccountStatus'), {'status': 'SUCCESS', 'code': '200', 'message': 'Success', 'accountStatus': 'ACTIVE'}),
 }
@@ -48,7 +48,7 @@ FORMATS = {
 def built_in():
     return {key: {'id': key, 'name': name, 'keywords': words, 'custom': False,
                   'request': copy.deepcopy(FORMATS[key][0]), 'response': copy.deepcopy(FORMATS[key][1]),
-                  'status': {'field': 'status', 'success': 'SUCCESS', 'failure': 'FAILED', 'pending': 'PENDING'}} for key, (name, words) in BUILT_IN.items()}
+                  'status': {'field': 'st', 'success': True, 'failure': False} if 'st' in FORMATS[key][1] else {'field': 'status', 'success': 'SUCCESS', 'failure': 'FAILED', 'pending': 'PENDING'}} for key, (name, words) in BUILT_IN.items()}
 
 
 def rows(user, db):

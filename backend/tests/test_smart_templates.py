@@ -18,6 +18,8 @@ from app.transformations.template_outline import describe, outline
 from app.transformations.template_words import NotUnderstood, Question, understand
 from app.transformations.workbench import generate
 
+PLAIN_ANSWERS = True  # See conftest.py.
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'local-app'))
 
 java = pytest.mark.skipif(os.getenv('RUN_JAVA_ACCEPTANCE') != '1', reason='needs the Java FreeMarker renderer')

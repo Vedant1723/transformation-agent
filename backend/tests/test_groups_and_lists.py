@@ -12,6 +12,8 @@ from app.transformations.template_outline import describe, outline
 from app.transformations.workbench import leaves, path_name
 from test_smart_templates import java, render, work  # noqa: F401
 
+PLAIN_ANSWERS = True  # See conftest.py.
+
 LOAD = '<#assign body = JsonUtils.getJsonAsMap(input)>\n'
 SAMPLE = '{\n  "id": "${body.request.id}",\n  "payment": {\n    "amount": "${body.request.amount?c}"\n  },\n  "extra": {},\n  "tags": [],\n  "note": ""\n}'
 OURS = {'id': 'T1', 'amount': 5, 'payer': {'name': 'Asha'}, 'lines': [{'sku': 'A1', 'count': 5, 'taxes': [{'rate': 18}, {'rate': 2}]}, {'sku': 'B2', 'count': 1, 'taxes': []}], 'labels': ['x', 'y']}

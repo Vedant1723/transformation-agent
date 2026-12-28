@@ -123,14 +123,20 @@ def _by_http(rows, given):
     changes, failed = [], {'field': status, 'operator': 'gte', 'value': 400}
     for row in rows:
         words, rule = set(matching.words(matching.leaf(tuple(row['target_field'].split('.'))))), row.get('rule')
-        if '.0' in row['target_field'] or not words & {'status', 'success', 'code', 'result', 'message', 'description'}:
+        if row['target_field'].endswith('processingStatus') and rule and rule['else'] == 'QUEUED' and len(rule['branches']) < 10:
+            # After an error of their server nobody knows what became of the payment. A 400 is explained by the answer itself.
+            changes.append({'target': row['target_field'], 'rule': {'branches': [{**failed, 'value': 500, 'then': 'QUEUED'}, *rule['branches']], 'else': 'QUEUED'}})
+            continue
+        if row['target_field'] in ('st', 'msgid', 'msg'):
+            words |= {'status'}
+        if '.0' in row['target_field'] or '.partnerResponse.' in row['target_field'] or row['target_field'].endswith('processingStatus') or not words & {'status', 'success', 'code', 'result', 'message', 'description'}:
             continue
         if rule and not rule.get('else_from') and len(rule['branches']) < 10:
             changes.append({'target': row['target_field'], 'rule': {'branches': [{**failed, 'then': rule['else']}, *rule['branches']], 'else': rule['else']}})
         elif row['kind'] == 'fixed' and matching.says_outcome(tuple(row['target_field'].split('.')), row['source_field'][1:]) and words & {'status', 'success', 'code', 'result'}:
             good = row['source_field'][1:]
             changes.append({'target': row['target_field'], 'rule': {'branches': [{**failed, 'then': str(matching.failure_of(good))}], 'else': good}})
-    if not any(set(matching.words(one['target'].split('.')[-1])) & {'status', 'success', 'code', 'result'} for one in changes):
+    if not any(one['target'] == 'st' or set(matching.words(one['target'].split('.')[-1])) & {'status', 'success', 'code', 'result'} for one in changes):
         return []
     return [{'title': 'Fail when the partner answers with an HTTP error', 'why': HTTP, 'changes': changes}]
 

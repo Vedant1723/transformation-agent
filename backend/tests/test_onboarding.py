@@ -13,6 +13,8 @@ from app.transformations.runtime_client import FreeMarkerRuntimeClient
 from app.transformations.workbench import generate
 from test_generation_acceptance import client
 
+PLAIN_ANSWERS = True  # See conftest.py.
+
 API = CONTEXT_PATH + '/api/v2/transformations/'
 DOCUMENTS = Path(__file__).resolve().parents[2] / 'sample-data' / 'partner-documents'
 

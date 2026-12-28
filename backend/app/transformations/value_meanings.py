@@ -146,6 +146,21 @@ def values_in(text, shown=''):
     return found
 
 
+_OTHERS = re.compile(r"(?i)\b(?:(?:any|every|all|an?)\s+(?:other|others)|anything else|everything else|any (?:code|value|number|status) other than|other (?:codes?|values?|numbers?|statuses)|otherwise|toute? autres?|(?:les |une? )?autres?(?= (?:valeurs?|codes?))|les autres|qualquer outro|outros?|others)\b(?P<said>[^.;\n]{0,120})")
+
+
+def others_refused(text):
+    """Does this text say that every value it does not name is a failure? “code 0 means success. Any other code is an error”."""
+    for m in _OTHERS.finditer(str(text or '')):
+        said = re.sub(r'(?i)^\W*(?:codes?|values?|valeurs?|valor(?:es)?|numbers?|ones?|statuse?s?|results?|than [\w"“”]+)?\W*(?:=|:|is\b|are\b|means?\b|indicates?\b|see (?:the )?(?:table|list) (?:of|for)\b|en cas d\W?\s?|est\b|signifie\w*|é\b|significa\b)?\s*', '', m['said']).strip()
+        if not said:
+            continue
+        kind, sure = outcome_reader.meaning(said)
+        if kind == 'refused' and sure >= MAYBE or re.match(r'(?i)(?:an?\s+)?(?:error|failure|failed|erreur|échec|erro|falha)\w*\b', said):
+            return True
+    return False
+
+
 def holds(one, value):
     """Is this value one of those?"""
     text = str(value).lower() if isinstance(value, bool) else str(value if value is not None else '')
@@ -245,7 +260,7 @@ def _tables(lines, kind, shown):
             value, said = (bare['value'], bare['said']) if bare else ('', '')
         family = _families(value, kind) if value else []
         what = family[0][2] if family and family[0][1] - family[0][0] >= len(value) - 1 else {'value': value} if value and fits(value) else None
-        if what:
+        if what and not re.search(r'[{\[]\s*$|^[{\[]', said):  # A line of a sample or a schema.
             run.append({**what, 'means': _clean(said)[:160]})
             at.append(line)
             continue

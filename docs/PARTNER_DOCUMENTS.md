@@ -92,7 +92,7 @@ the address as a template in `result.url`. See [The URL](BILLER_AI.md#the-url).
 
 ## Standard APIs
 
-The built-in formats are made-up examples. Save the real ones once, in the UI or with:
+The answers of a lookup, a payment and its status have the organisation's own form; see [Our answer](#our-answer). The other built-in formats are made-up examples. Save the real ones once, in the UI or with:
 
 ```json
 {"id": "ProcessTxn", "name": "Process transaction", "keywords": "payment|pay bill|vend",
@@ -215,6 +215,34 @@ cents is marked `check` where the currency has none in practice, such as UGX and
 `"preset": "Own"` with `plan.about.name` builds both templates for an API such as "Register merchant" or "Reverse payment". Its format is a proposal (`own_format.py`), and the first
 warning says so: our request has a `transactionId` and the fields that the partner needs, our response has `status`, `code` and `message` and then the partner's own fields. The page
 offers it as *Generate its templates*. It never happens by itself, because somebody has to agree to a new format.
+
+### Our answer
+
+`answer_form.py` puts what a partner's answer says into this form, whatever the partner calls his fields:
+
+```json
+{"st": true, "msgid": "200", "msg": "JANE DOE", "additionalInfo": {"customerReferenceNo": "100200300", "fullName": "JANE DOE", "BRANCH": "Kampala"}}
+{"st": true, "msgid": "200", "msg": "Payment received", "txnRes": {"partnerResponse": {"STATUS": "200", "TXNID": "T1", "MESSAGE": "Payment received"}, "authCode": "T1", "processingStatus": "PROCESSED"}}
+```
+
+| Field | What it gets |
+|---|---|
+| `st`, `msgid` | `true` and `200` for a success, `false` and `400` for everything else, also for a payment that is still going on |
+| `msg` | The text of the partner. A lookup without one gets the name of the customer |
+| `additionalInfo` | A map: `customerReferenceNo` and `fullName`, then all other details under the names of the partner. The result code and its text are not repeated |
+| `txnRes.partnerResponse` | A map with all that the partner sends, also what only his failed answer has |
+| `txnRes.authCode` | The partner's own number for the payment |
+| `txnRes.processingStatus` | `PROCESSED`, `REJECTED` or `QUEUED` |
+
+- **The values of a map are texts,** also numbers and yes or no. A missing one is `""`. Lists stay lists. Two fields with one name get the name around them as well: `payer_id` and `payee_id`. Keys and passwords are left out.
+- **`processingStatus` is careful.** `PROCESSED` is only written for a success, and `REJECTED` only for a value that the document, its failed example or the live templates show as a refusal, or for every other value when the
+  document says "any other code is an error". Everything else is `QUEUED`: a code that nobody mentions, no code at all, and a time-out or a system error, because then nobody knows what became of the money. When the
+  *question* about a payment fails (not found, wrong credentials), that says nothing about the payment either.
+- **When no refusal is known,** the row has `check`, and `reason` says so.
+- A key that somebody adds to `additionalInfo` of the standard API, such as `amountDue`, is filled by what it means instead of by the partner's name.
+
+A plan (`/documents`, `/plan`) uses plain names for these: `status`, `code`, `message`, `partnerReference`, `transactionStatus`, `customer.name`, `customer.accountNumber`. The rest of this page does so too.
+A standard API that was saved here in another form keeps that form.
 
 ### Did it work?
 
