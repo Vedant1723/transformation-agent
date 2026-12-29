@@ -104,6 +104,9 @@ def _sentence_end(text):
     return m.start() if m else len(text)
 
 
+_WHILE = re.compile(r'(?i)\b(?:while|when|whenever|if|unless|until|once)\s+(?:the\s+)?[\w.]+\s+(?:is|are|equals|==?)\s*["“\'`]?$')
+
+
 def values_in(text, shown=''):
     """[{value | from, to | starts, means}] for the values that a text explains or lists. shown: the value of the example."""
     text, kind = str(text or ''), kind_of(shown)
@@ -123,7 +126,8 @@ def values_in(text, shown=''):
         said = said[:_sentence_end(said)] if i + 1 == len(kept) or not re.match(r'\s*[:=–—-]', said) else said
         after.append(_clean(re.split(r'\n\s*\n', said)[0]))
         ahead = text[kept[i - 1][1] if i else 0:start]
-        before.append(_clean(re.split(r'[.!?\n](?=\s|$)', ahead)[-1]))
+        # “completedAt is null while status is PENDING” is about completedAt.
+        before.append('' if _WHILE.search(ahead) else _clean(re.split(r'[.!?\n](?=\s|$)', ahead)[-1]))
     # “Success = 0, failure = 1”: there the words stand before their value.
     # Before a value, and right before it a sign: “posted = 1, refused = 2”. That has to be so for most of them.
     signed = sum(bool(one) and bool(re.search(r'(?:=|:|\()\s*["“\'`]?$', text[:kept[i][0]])) for i, one in enumerate(before))
@@ -139,6 +143,8 @@ def values_in(text, shown=''):
     if len(said) > 1 and not turned and said[-1] and all(re.match(r'[a-zà-ÿ]', one) for one in said if one):
         # “…, 90 = returned to sender The support desk answers within a day”: the next sentence of the page is not about the last value.
         said[-1] = re.split(r'(?<=[a-zà-ÿ)]) (?=[A-ZÀ-Þ][a-zà-ÿ]*(?: [\w-]+){4,})| (?=[-•▪*] [\w.]+ ?[(:=])', said[-1])[0]
+    # “status is one of PENDING, SUCCESS or FAILED” names them, and says nothing about the first.
+    said = ['' if re.fullmatch(r'(?i)(?:[\w.]+ )?(?:(?:is|are|was|be|must be|can be|either|always|exactly|only|one of|any of|among|parmi|soit)\s*)+', one) else one for one in said]
     for (_, _, what), words in zip(kept, said):
         key = str(sorted(what.items()))
         if key not in place:

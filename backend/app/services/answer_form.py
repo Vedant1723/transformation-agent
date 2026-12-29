@@ -133,7 +133,8 @@ def details(payload, fmt, leave_out=(), taken=()):
     found, sources = {}, {}
     rows = [(path, value) for path, value in leaves(normalize(payload, fmt)) if path]
     secret = lambda path: matching.SECRETS.search(str(path[-1])) and 'token' not in str(path[-1]).lower()
-    rows = [(path, value) for path, value in rows if path_name(path) not in leave_out and not isinstance(value, (dict, list)) and not secret(path)
+    # What the first item of a list fills elsewhere stays in the list: the others have one as well.
+    rows = [(path, value) for path, value in rows if (path_name(path) not in leave_out or any(isinstance(part, int) for part in path)) and not isinstance(value, (dict, list)) and not secret(path)
             and not any(isinstance(part, int) and part for part in path)]  # The first item shows how all of them look.
     whole = []
     for path, value in rows:
@@ -387,7 +388,8 @@ def fill(answer, preset, partner, plain_rows, conditions, reasons, unsure, good,
     if grow:
         decides = {test['field'] for rule in made if rule['target'] == 'st' for branch in rule['branches'] for test in business_conditions.tests(branch) if test['operator'] not in ('ne', 'exists')}
         used = {one['source_field'] for name, one in rows.items() if name.startswith('additionalInfo.')}
-        text = {field for rule in made if rule['target'] == 'msg' for field in business_conditions.fields(rule)} - used | {rows['msg']['source_field']}
+        # Only what msg shows is not repeated in the map, and not what it looks at.
+        text = {name for rule in made if rule['target'] == 'msg' for name in [*(branch.get('from') for branch in rule['branches']), rule.get('else_from')] if name} - used | {rows['msg']['source_field']}
         root = MAP[form].split('.')
         node = _at(ours, MAP[form])
         kept = dict(node) if form == LOOKUP else {}

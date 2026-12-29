@@ -45,7 +45,7 @@ DUE = re.compile(r'(?i)\b(?:amount|total|balance|sum|fees?)\b(?![^.;,]{0,25}\b(?
                  r'\b(?:due|payable|outstanding|unpaid) (?:amount|balance|total|sum|fees?)\b')
 
 # The value of a request that the partner gave us before: "Returned by the lookup", "Our reference of the quotation". In its document "our" is the partner.
-_BEFORE = re.compile(r'(?i)\b(?:returned|received|obtained|given|provided|sent back)\b[^.]{0,40}\b(?:from|by|in|with|during|after)\b|\b(?:generated|issued|assigned) by (?!you\b|your\b|the (?:client|caller|merchant|sender|partner|third)\b)|\b\w+-generated\b|'
+_BEFORE = re.compile(r'(?i)\b(?:returned|received|obtained|given|provided|sent back)\b[^.]{0,40}\b(?:from|by|in|with|during|after)\b|\b(?:generated|issued|assigned) by (?!you\b|your\b|(?:the )?(?:client|caller|merchant|sender|partner|third|psp|payment service provider|vendor|bank|mno|telco|(?:mobile )?operator|wallet|agent|payer)\b)|\b\w+-generated\b|'
                      r'\bour (?:\w+ ){0,3}(?:reference|id|number|code)\b|\bfrom the (?:previous|earlier|look-?up|validation|enquiry|inquiry|quot\w+|preview|check|first)\b')
 _OURS = re.compile(r'(?i)\b(?:your|yours|by you|unique|client|caller|merchant|third party)\b')
 

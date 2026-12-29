@@ -169,12 +169,13 @@ def _of_every_call(name, row, rule, text, number=False):
     return True
 
 
-def fill(rows, ours, fields, values, preset, said=(), made=(), asked=None, reads=None, meaning=None):
+def fill(rows, ours, fields, values, preset, said=(), made=(), asked=None, reads=None, meaning=None, looked_up=()):
     """(our request, the paths that were added to it). rows are changed in place.
 
     rows: {partner field: mapping row} of the first matching; fields: the partner's field table; values: its sample; said: what the plan is sure of;
     made: the fields whose value in the sample is nobody's, such as 0 for "a number"; asked: {partner field: what it is} for what nothing of ours can be, by its description;
-    reads: {partner field: what it is} where the description leaves no doubt; meaning: fills rows that are still open by what they mean, before anything is added to our request."""
+    reads: {partner field: what it is} where the description leaves no doubt; meaning: fills rows that are still open by what they mean, before anything is added to our request.
+    looked_up: names that another API of the document gives, such as projectId: what stands there is nothing of ours."""
     asked, reads = asked or {}, reads or {}
     ours, added = copy.deepcopy(ours), []
     described, rules = {f.path: f.description or '' for f in fields if f.path}, {f.path: f for f in fields if f.path}
@@ -193,10 +194,15 @@ def fill(rows, ours, fields, values, preset, said=(), made=(), asked=None, reads
 
     if KEY.get(preset) != 'reference':
         for name, row in rows.items():
-            if name not in said and row.get('source_field') and part_of(row['source_field'])[0] == 'reference' and billing_terms.from_before(described.get(name)):
+            if name not in said and (part_of(row['source_field'])[0] if row.get('source_field') else part_of(name)[0]) == 'reference' and billing_terms.from_before(described.get(name)):
                 row.update(source_field='', check=True)  # The partner gave us this one in an earlier answer.
                 row.pop('fixed', None)
                 before.add(name)
+    for name, row in rows.items():
+        if _leaf(name) in looked_up and name not in said and (not row.get('source_field') or row.get('check') and part_of(row['source_field'])[0] in ('reference', 'account', 'biller code', '')):
+            row.update(source_field='', check=True)
+            row.pop('fixed', None)
+            before.add(name)
     telling = lambda name: canonical(described.get(name) or '') not in ('', canonical(_leaf(name)))  # "Meter number" for meterNumber says nothing more.
     for name, row in rows.items():
         if name in said or name in before or name in asked or not telling(name) or isinstance(values.get(name), bool) or in_list(name) or row.get('rule') or not (open_one(row) or row.get('fixed') or row.get('check')) or matching.SECRETS.search(name.split('.')[-1]):
@@ -256,7 +262,8 @@ def fill(rows, ours, fields, values, preset, said=(), made=(), asked=None, reads
                 break
             if where:
                 added.append(where)
-                give(name, where, f'The document says: “{described[name].strip().rstrip(".")[:120]}”. So {where} was added to our request' if name in before or billing_terms.from_before(described.get(name)) else
+                give(name, where, f'Another API of this document gives {_leaf(name)}, and nothing that we send is it. So {where} was added to our request' if _leaf(name) in looked_up else
+                     f'The document says: “{described[name].strip().rstrip(".")[:120]}”. So {where} was added to our request' if name in before or billing_terms.from_before(described.get(name)) else
                      f'{where} was added to our request: the partner needs it, and nothing that we send is like it', True)
                 break
     for name, row in rows.items():

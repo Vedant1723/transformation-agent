@@ -40,6 +40,7 @@ GONE = 'The server was restarted while it read this document. Upload it again.'
 UNKNOWN = 'This document is no longer here. Upload it again.'
 
 places = threading.BoundedSemaphore(MOST)
+running = {}             # {(user, upload): Job} that this instance is reading, also when the database could not take a note of it.
 
 
 def _now():
@@ -107,6 +108,7 @@ def _work(job, read, user, bind):
     finally:
         places.release()
         job.note(always=True)
+        running.pop((job.user_id, job.job), None)
         job.ready.set()
         if job.asked:
             activity.step('document.background', f'Read a document of {job.pages} pages in the background: {job.state}', logging.INFO if job.state == 'done' else logging.WARNING)
@@ -118,17 +120,23 @@ def start(name, read, user, db):
     key = name or uuid.uuid4().hex
     if name:
         # The answer to the same question got lost on the way: that document is being read already.
+        mine = running.get((user.id, key))
+        if mine is not None:
+            mine.asked = True
+            mine.note(always=True)
+            return {'success': True, 'data': mine.told()}
         found = _row(key, user, db)
         if found is not None and found.value['state'] not in ('done', 'failed') and (_now() - found.updated_at).total_seconds() < SILENT:
             return {'success': True, 'data': {part: found.value[part] for part in ('job', 'state', 'page', 'pages')}}
     if not places.acquire(blocking=False):
         raise HTTPException(429, BUSY)
-    job = Job(key, user.id, db.get_bind())
+    job = running[(user.id, key)] = Job(key, user.id, db.get_bind())
     try:
         db.execute(delete(Item).where(Item.knowledge_type == KIND, Item.key == key, Item.user_id == user.id), execution_options={'synchronize_session': False})
         db.commit()  # Nobody needs this connection while the document is read.
         threading.Thread(target=contextvars.copy_context().run, args=(_work, job, read, user, job.bind), daemon=True, name=f'document-{key[:8]}').start()
     except BaseException:
+        running.pop((user.id, key), None)
         places.release()
         raise
     if job.ready.wait(AT_ONCE):

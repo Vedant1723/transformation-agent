@@ -205,6 +205,11 @@ rows of the types `DOCUMENT_FIELDS` and `FIELD_LESSON` in `knowledge_items`, wit
   document's example stays, marked `check`; without one the field is left open. A payment method whose allowed values include mobile money gets that value.
 - **A fixed value** is used when the description gives one: `Always "02"`, `Fixed value: AIRTEL`.
 
+An ID that another API of the document gives, such as `projectId` of a list of projects, is a thing of the partner. It is never filled with our reference, but added to our request.
+The same goes for "the value that you received back from section 5.3".
+
+"All four request fields are required", and a list below "Required fields", make these fields required like a column of the table does. "Except" and "optional" are followed.
+
 ### How a value is written
 
 Two samples show it, and the description of the field says it: the pattern of a date (`yyyyMMddHHmmss`, epoch milliseconds), a phone number with or without the country code
@@ -436,6 +441,9 @@ filled and none of 19 traps. When a real field is matched wrongly, add it there 
 - Statements that contradict each other are all given with their pages, and none is chosen.
 - What matters and is missing or contradictory becomes a question in `questions` of the document: `{topic, question, operations}`.
 - Quotes are word for word, without passwords, tokens, keys, PINs, phone numbers, e-mail addresses and long numbers of customers.
+- What is said about the callback is not said about the calls that we make. Text for the screen of a customer ("Please try again shortly") is no rule about retries, and a
+  unit that is denied ("not in cents") is not the unit.
+- An example that shows it needs no question: `1500.00` shows decimals, `256772000000` shows the country code.
 
 ## Large documents
 

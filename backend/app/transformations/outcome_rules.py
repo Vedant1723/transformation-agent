@@ -65,6 +65,11 @@ def sensed(name, values, shown, makes=False, taught=None):
     told = {kind for kind in kinds if kind and kind != 'other'}
     # The example of a document is nearly always one that worked. When its words are unknown and the others are failures, it is the good one.
     mine = [i for i, one in enumerate(values) if shown not in ('', None) and values_.holds(one, shown)]
+    # A first answer of PENDING is no such word: nothing has been paid yet.
+    word = str(shown).strip().lower()
+    if mine and kinds[mine[0]] == '' and word in KNOWN['waits'] | KNOWN['refused']:
+        kinds[mine[0]], sure[mine[0]] = 'waits' if word in KNOWN['waits'] else 'refused', .9
+        told.add(kinds[mine[0]])
     if told & {'refused', 'waits'} and mine and kinds[mine[0]] == '':
         kinds[mine[0]], sure[mine[0]] = 'done', .7
         told.add('done')

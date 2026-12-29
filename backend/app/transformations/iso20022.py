@@ -100,10 +100,10 @@ def said(name, value):
     return known, False
 
 
-def fill(rows, values, described, holders, said_by_plan=()):
+def fill(rows, values, described, holders, said_by_plan=(), asks=False):
     """Fills the fields of a request that the standard explains, and that nothing else has filled for certain. Changes rows in place and gives the names that are settled.
 
-    rows: {partner field: mapping row}; values: {partner field: value of the sample}; described: the fields that the document explains; holders: {what it is: [our fields]}."""
+    rows: {partner field: mapping row}; values: {partner field: value of the sample}; described: the fields that the document explains; holders: {what it is: [our fields]}. asks: it asks about a payment that was made."""
     settled = set()
     if not is_one(rows):
         return settled
@@ -127,6 +127,8 @@ def fill(rows, values, described, holders, said_by_plan=()):
             give(name, '=1', 'The number of payments in the message. We send one')
         elif leaf in ('InstrId', 'EndToEndId', 'TxId', 'PmtInfId') and ours('reference') and (not row.get('source_field') or row.get('check')):
             give(name, ours('reference'), f'{leaf} is a number of the sender for this payment in ISO 20022')
+        elif asks and leaf in ('OrgnlEndToEndId', 'OrgnlTxId', 'OrgnlInstrId') and ours('reference') and (not row.get('source_field') or row.get('check')):
+            give(name, ours('reference'), f'{leaf} is the number of the payment that is asked about in ISO 20022', leaf != 'OrgnlEndToEndId')
         elif leaf == '@Ccy' and ours('currency') and (not row.get('source_field') or row.get('check')):
             give(name, ours('currency'), 'The currency of the amount')
         elif 'FinInstnId' in around or leaf in _WE | _SWITCH:
@@ -142,3 +144,13 @@ def fill(rows, values, described, holders, said_by_plan=()):
         elif 'DbtrAcct' in around and leaf == 'Id' and ours('phone') and rows[name].get('source_field') != ours('phone'):
             give(name, ours('phone'), 'DbtrAcct is the account that is debited in ISO 20022. With us that is the wallet of the customer, so it gets his number. Check how the partner wants it', True)
     return settled
+
+
+def own_number(rows, values, keep=()):
+    """A question about a payment has a number of its own. With the one of the payment in it, asking again would look like the same message."""
+    asks = {row.get('source_field') for name, row in rows.items() if (parts(name) or [''])[-1].startswith('Orgnl')} - {'', None}
+    for name, row in rows.items():
+        if is_one(rows) and name not in keep and 'MsgId' in parts(name)[-2:] and row.get('source_field') in asks and row['source_field'][0] not in '=@' and values.get(name) not in ('', None):
+            row.update(source_field='@now:epoch milliseconds', reason='MsgId is the number of this message, and not the one of the payment. So every question gets a new one', confidence=.8, check=True)
+            for key in ('suggestions', 'fixed'):
+                row.pop(key, None)

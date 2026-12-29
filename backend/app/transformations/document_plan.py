@@ -770,7 +770,38 @@ def build(document, presets, learned=None):
                             else f'Where does {name} come from? The partner response has no field that clearly matches it.')
                 review(item['name'], name, question, name == status)
         plan['operations'].append(entry)
-    return check(plan, text, presets)[0]
+    return with_things_of_the_partner(check(plan, text, presets)[0], document['operations'])
+
+
+# What the number of a payment, a message or a customer is called. Any other “…Id” that an enquiry gives is a thing of the partner.
+_NUMBERS = {'id', 'code', 'number', 'no', 'ref', 'reference', 'uuid', 'key', 'num', 'nr'}
+_OF_A_CALL = {'request', 'transaction', 'txn', 'trans', 'trx', 'transfer', 'payment', 'pay', 'message', 'msg', 'external', 'client', 'trace', 'correlation', 'session', 'operation', 'partner', 'merchant', 'order',
+              'customer', 'account', 'subscriber', 'member', 'user', 'meter', 'bill', 'invoice', 'service', 'channel', 'original', 'unique', 'receipt', 'conversation'}
+
+
+def _a_thing(name):
+    mine = set(words(str(name)))
+    return bool(mine & _NUMBERS) and bool(rest := mine - _NUMBERS) and not rest & _OF_A_CALL
+
+
+def with_things_of_the_partner(plan, operations):
+    """“projectId” of a payment is the one that the list of projects gives. It is no number that we make, whatever else is left for it."""
+    names = lambda item, sides: {str(path[-1]) for side in sides for path, _ in _leaves_of(item.get(side)) if path}
+    asks = {one['name'] for one in plan['operations'] if one['preset'] in ('LookupDetails', None) and one['category'] != 'AUTHORIZATION'}
+    things = {canonical(name) for item in operations if item['name'] in asks | {one['name'] for one in plan['skipped']} for name in names(item, ('request', 'response')) if _a_thing(name)}
+    for entry in plan['operations']:
+        if entry['preset'] in ('ProcessTxn', 'CreateAccount'):
+            item = next((one for one in operations if one['name'] == entry['name']), {})
+            if mine := sorted(name for name in names(item, ('request',)) if canonical(name) in things):
+                entry['looked_up'] = mine
+    return plan
+
+
+def _leaves_of(record):
+    try:
+        return [(tuple(part for part in path if not isinstance(part, int)), value) for path, value in leaves(normalize(record['payload'], record['format']))] if record else []
+    except (KeyError, ValueError, TypeError, etree.XMLSyntaxError):
+        return []
 
 
 # ---------------------------------------------------------------- the final check

@@ -74,3 +74,44 @@ def fields(lines, names, plain):
                 rows.append({'name': name, 'description': found[0][:300], 'evidence': sentence.strip()[:300]})
                 break
     return rows
+
+
+_ALL_NEEDED = re.compile(r'(?i)(?<!not )\b(?:all|both|each|every)\b (?:(?:of )?the |of these |these )?(?:(?:two|three|four|five|six|seven|eight|nine|ten|\d+|above|following|listed|body|input|request|json|xml)\s+)*(?:fields?|parameters?|attributes?|elements?|tags?)'
+                         r'(?: (?:above|below|listed|(?:in|of) the (?:request|body|message|payload|table)(?: body)?))? (?:is|are) (?:all )?(?:required|mandatory|compulsory)\b(?P<but>[^.;\n]*)'
+                         r'|\btous les champs (?:de la requête )?sont (?:obligatoires|requis)\b(?P<sauf>[^.;\n]*)|\btodos os campos (?:do pedido )?são obrigatórios\b(?P<exceto>[^.;\n]*)')
+_NEEDED_LIST = re.compile(r'(?i)\s*(?:\d+(?:\.\d+)*\.?\s+)?(?:required|mandatory|compulsory) (?:(?:request|body|input|json|xml) )?(?:fields|parameters|attributes|elements)\s*:?\s*$')
+_NEXT_PART = re.compile(r'\s*\d+(?:\.\d+)+\.?\s+\S')
+_NOT_ALL = re.compile(r'(?i)\b(?:except|unless|other than|apart from|but|excluding|sauf|exceto)\b')
+
+
+def needed(lines, names):
+    """{field of the request: (is it required, the words that say so)}: “All four request fields are required”, and a list below “Required fields”."""
+    found, listed = {}, False
+    for line in (one for text in lines for one in str(text).splitlines()):
+        if line.lstrip()[:1] in ('{', '[', '<'):
+            continue
+        said = _ALL_NEEDED.search(line)
+        if said:
+            but = next((one for one in said.groupdict().values() if one), '')
+            spared = {name for name in names if _NOT_ALL.search(but) and re.search(rf'(?<![\w.]){re.escape(name)}(?![\w])', but)}
+            if _NOT_ALL.search(but) and not spared:
+                continue  # “unless stated otherwise”: the rows of the fields say which.
+            for name in names:
+                found.setdefault(name, (name not in spared, re.sub(r'\s+', ' ', said[0]).strip()))
+        if _NEEDED_LIST.match(line):
+            listed = True
+        elif listed and (_NEXT_PART.match(line) or re.match(r'(?i)\s*(?:optional|response)\b[^.]{0,40}$', line)):
+            listed = False
+        elif listed and (point := _POINT.match(line)) and point['name'] in names:
+            found.setdefault(point['name'], (True, line.strip()[:300]))
+    return found
+
+
+def with_need(fields, lines, names):
+    """The rows of the fields of a request with what sentences say about all of them. What a row says itself stays."""
+    said, there = needed(lines, names), {canonical(field['name'].split('.')[-1]) for field in fields}
+    for field in fields:
+        word = said.get(field['name'].split('.')[-1])
+        if word and field.get('required') is None and not re.search(r'(?i)\boptional\b|\bonly (?:if|when|for)\b|\bif (?:any|available|present|known)\b', field.get('description') or ''):
+            field.update(required=word[0], required_evidence=word[1][:300])
+    return fields + [{'name': name, 'description': '', 'evidence': word[1][:300], 'required': word[0]} for name, word in said.items() if canonical(name) not in there]

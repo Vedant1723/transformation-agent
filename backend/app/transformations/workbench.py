@@ -800,7 +800,7 @@ def generate(request, learned=None, similar=(), model=None, live=(), learned_for
         if request.direction.upper() == 'REQUEST':
             # The document itself has no place for headers and properties, so the request is wrapped.
             preamble += setup(True)
-    return {'template': preamble + (guards + '\n' if guards else '') + template, 'mappings': rows,
+    return {'template': conversions.in_world_time(preamble + (guards + '\n' if guards else '') + template), 'mappings': rows,
             'validations': rules, 'conditions': conditions, 'filters': request.filters, 'formats': {row['target_field']: row['format'] for row in rows if row.get('format')}, 'source_fields': [n for n,pair in sources.items() if not any(isinstance(p,int) and p>0 for p in pair[0])], 'target_fields': list(targets),
             'source_format': request.source.format, 'target_format': request.target.format,
             'direction': request.direction, 'warnings': warnings,

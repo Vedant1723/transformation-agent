@@ -560,6 +560,11 @@ def request(rows, senses, ours, values, preset, about='', country='', lengths=No
             give(f'={example}', True, f'{sense.quote()}. It tells the partner how the payment went. {example} is right when this is only sent for payments that worked')
             continue
         changing = part in CHANGES and sense.chance >= READ or part_of.get(source) in CHANGES or roles.role(path_of(name), example)[0] in ('amount', 'account', 'phone', 'reference', 'date', 'currency')
+        if part_of.get(source) == 'reference' and preset != 'TxnStatus' and sense.told and billing_terms.from_before(sense.text):
+            row.update(source_field='', check=True)  # “The value you got back from section 5.3” is the partner's own number, and never ours.
+            for key in ('suggestions', 'fixed'):
+                row.pop(key, None)
+            continue
         if example != '' and not flag and str(example) in sense.codes and part != 'kind of account' and not matching.SECRETS.search(leaf) and (not changing or 'type' in words(leaf)) and (
                 len(sense.codes) == 1 or _topic_of(sense.codes, topic) == str(example)):
             give(f'={example}')  # “0200 for a vend request”, “U50000 to vend a token”
@@ -1342,7 +1347,7 @@ def _message(name, value, row, filled, source, good, bad, senses, status_rule, p
         # rspTx: “Extended”. Nothing else in the answer is a text about what happened.
         maybe = [one for one, sense in senses.items() if one in good and one not in about_it and sense.part == 'result text' and sense.chance >= .35 and isinstance(good[one], str) and re.search(r'[^\W\d]{3}', good[one]) and not _in_list(one)
                  and not (status_rule and any(b.get('field') == one for b in status_rule['branches']))]
-        if not maybe and status_rule:
+        if not maybe and status_rule and status_rule['branches'][0].get('operator') not in ('ne', 'exists'):
             # {"code": 100, "explanation": "Thank you"}: words beside the field that decides, which is in no other way a field of its own.
             field = status_rule['branches'][0]['field']
             beside_it = [one for one, shown in good.items() if one != field and one.rpartition('.')[0] == field.rpartition('.')[0] and isinstance(shown, str) and re.search(r'[^\W\d]{3}', shown) and not re.search(r'\d', shown) and not _in_list(one) and one in senses

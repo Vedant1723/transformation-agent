@@ -156,7 +156,7 @@ def attach_plan(result, plan):
         mine = planned.pop(item['name'], None)
         item['plan'] = {'category': mine['category'], 'evidence': mine['evidence'], 'basis': mine['basis'], 'authentication': mine['authentication'],
                         'encryption': mine['encryption'], 'request_plan': mine['request_plan'], 'response_plan': mine['response_plan'],
-                        'about': {'name': item['name'], 'country': country, 'partner': result.get('partner') or ''}} if mine else None
+                        'about': {'name': item['name'], 'country': country, 'partner': result.get('partner') or '', **({'looked_up': mine['looked_up']} if mine.get('looked_up') else {})}} if mine else None
         item['skipped'] = None if mine else skipped.pop(item['name'], None)
         item['review'] = [r for r in plan['review'] if r['operation'] == item['name']]
         item['preset'] = mine['preset'] if mine else None
@@ -307,8 +307,8 @@ CHECKS = {'required': '{} is required by the partner', 'length': '{} must be {} 
 
 def _why_stopped(rule):
     """What a check says when it stops: the sentence of the document. A line of its field table is no sentence."""
-    if ' | ' not in rule['evidence']:
-        return f"{rule['field']}: {rule['evidence']}"[:200]
+    if ' | ' not in rule['evidence'] and rule['type'] != 'required':
+        return f"{rule['field']}: {re.sub(r'^[^A-Za-z0-9_]+', '', rule['evidence'])}"[:200]
     value = rule.get('value')
     said = ', '.join(map(str, value)) if isinstance(value, list) else str(value).replace(',', ', ')
     return CHECKS.get(rule['type'], '{} is not what the partner takes').format(label(rule['field']), said)[:200]
@@ -464,6 +464,8 @@ def quoted(side, rows):
         return bool(still) and (rule['type'] == 'required' or not all(name in converted for name in still))
     rules = [{'field': r['field'], 'type': r['type'], **({'value': r['value']} if r['value'] is not None else {}),
               'message': _why_stopped(r), 'on_failure': 'stop'} for r in side.get('rules') or [] if holds(r) and not ('length' in r['type'] and _is_phone(r['field']))]
+    # One field of ours that fills two of the partner's is asked for once.
+    rules = [rule for i, rule in enumerate(rules) if rule['type'] != 'required' or not any(one['field'] == rule['field'] and one['type'] == 'required' for one in rules[:i])]
     needed = {r['field'] for r in rules}
     return rules, [{'field': f, 'type': 'required', 'on_failure': 'fallback', 'fallback_value': ''} for f in side.get('optional') or [] if f not in needed and f in filling]
 
@@ -531,14 +533,17 @@ def build(direction, ours, partner, preset, failure, request, user, db, beside=(
             formats, turned, settled, asked = understanding.request(rows, senses, ours, values, preset['id'], topic, country, limits, keep, request.country or '')
             for one in turned:
                 reasons[one['target']] = rows[one['target']]['reason']
-            settled |= iso20022.fill(rows, values, {name for name, sense in senses.items() if sense.told}, understanding.holders(ours), {*said, *keep, *(one['target'] for one in turned)})
+            settled |= iso20022.fill(rows, values, {name for name, sense in senses.items() if sense.told}, understanding.holders(ours), {*said, *keep, *(one['target'] for one in turned)}, preset['id'] == 'TxnStatus')
             decided = {one['target'] for one in turned}
             ruled |= decided
             changes['conditions'] = [c for c in first['conditions'] if c['target'] not in decided] + turned
             payload, more = request_gaps.fill(rows, payload, partner.fields, values, preset['id'], {*said, *settled, *ruled}, made, asked, {name: understanding.ALIKE.get(sense.part, sense.part) for name, sense in senses.items() if sense.told and sense.chance >= (.5 if sense.part == 'something else' else understanding.READ)},
-                meaning=lambda open_ones: semantic.fill({name: row for name, row in open_ones.items() if name not in settled and name not in ruled}, values, fields_of(context.source.payload, fmt), described, space, 'target'))
+                meaning=lambda open_ones: semantic.fill({name: row for name, row in open_ones.items() if name not in settled and name not in ruled}, values, fields_of(context.source.payload, fmt), described, space, 'target'),
+                looked_up=tuple(((request.plan or {}).get('about') or {}).get('looked_up') or ()))
             added += more
             understanding.constants(rows, senses, values, {*said, *settled, *ruled})
+            if preset['id'] == 'TxnStatus':
+                iso20022.own_number(rows, values, keep)
             unknown = made | {name for name, value in values.items() if value in ('', None)}
             more, written, look = document_formats.conversions_for({name: row for name, row in rows.items() if name not in formats and name not in ruled and name not in keep}, {f.path: f.description or '' for f in partner.fields if f.path}, unknown, fields_of(payload, fmt))
             for name, why in written.items():
@@ -717,7 +722,7 @@ def build(direction, ours, partner, preset, failure, request, user, db, beside=(
             unsure.discard(name) if certain else unsure.add(name)
         needed = {one for rule in [*(rule for rule, _, _ in more.values()), *changes['conditions']] for one in business_conditions.fields(rule)} | {row['source_field'] for name, row in rows.items() if name not in ruled and row['source_field'] in missing}
         paths = {**{name: tuple(name.split('.')) for name in missing}, **{path_name(path): path for one in (failure, partner) if one for path, _ in leaves(normalize(one.payload, one.format))}}
-        lacking = {paths[name]: '' for name in needed if name in paths and name not in fields_of(partner.payload, partner.format)}
+        lacking = {paths[name]: '' for name in paths if name in needed and name not in fields_of(partner.payload, partner.format)}
         if lacking:
             # The template looks for what only a failed answer has, so the sample has to know it.
             partner = partner.model_copy(update={'payload': with_values(partner.payload, partner.format, lacking)})

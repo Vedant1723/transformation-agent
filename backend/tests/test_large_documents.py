@@ -251,6 +251,19 @@ def test_asking_twice_reads_it_once(client, monkeypatch):
     assert answers == [upload, upload]
     go.set()
     finished(client, upload)
+    assert len(seen) == 1 and not readings.running
+
+
+def test_asking_twice_reads_it_once_when_the_database_is_busy(client, monkeypatch):
+    monkeypatch.setattr(readings, 'AT_ONCE', 0)
+    go, seen, note = threading.Event(), [], readings.Job.note
+    monkeypatch.setattr(readings.Job, 'note', lambda *a, **k: None)
+    monkeypatch.setattr(onboarding, 'parse_document', lambda name, data: (seen.append(name), go.wait(20))[1] and {'operations': [], 'warnings': [], 'text': '', 'partner': ''})
+    upload = send(client, cut(b'x' * 100))
+    assert [read(client, 'one.pdf', upload=upload, parts=3, background=True).json()['data']['job'] for _ in range(2)] == [upload, upload]
+    monkeypatch.setattr(readings.Job, 'note', note)
+    go.set()
+    finished(client, upload)
     assert len(seen) == 1
 
 

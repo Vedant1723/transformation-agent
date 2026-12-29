@@ -330,6 +330,8 @@ class Editor:
             template = self.put(row.start, row.end, text)
             if conversions.needs_locale(conversion or '') or "string(\"0." in text or 'MMM' in text:
                 template = template if 'locale' in template else '<#setting locale="en_US">\n' + template
+            if source.startswith('@now'):
+                template = conversions.in_world_time(template)
         self.settle(template, moved=(row.target,))
         after = next((r for r in self.now.rows if r.target == row.target), None)
         if after is None:

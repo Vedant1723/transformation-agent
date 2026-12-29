@@ -210,6 +210,12 @@ def finish(operations, blocks=()):
         for side, other in (('request', 'response'), ('response', 'request')):
             if tables[side] and not tables[other] and known[other] and not fits(tables[side], side) and fits(tables[side], other) * 2 > len(tables[side]):
                 tables[side], tables[other] = [], tables[side]
+            elif tables[side] and not tables[other] and known[other] and all('.' in f['name'] for f in tables[side]):
+                # Whole paths leave no doubt, wherever the table is printed: PmtStsReq/GrpHdr/MsgId is in the request.
+                whole = {one: ['.' + '.'.join(canonical(str(part)) for part in path if not isinstance(part, int)) for path, _ in safe_leaves(item[one])] for one in (side, other)}
+                placed = lambda one: sum(any(path.endswith('.' + '.'.join(map(canonical, f['name'].split('.')))) for path in whole[one]) for f in tables[side])
+                if not placed(side) and placed(other) * 2 > len(tables[side]):
+                    tables[side], tables[other] = [], tables[side]
         for side in ('request', 'response', 'errorResponse'):
             if item[side] and item[side]['format'] == 'JSON':
                 message = kinds.numbered(item, item[side]['payload'])
@@ -243,6 +249,8 @@ def finish(operations, blocks=()):
             item[side].pop('dotted', None)
             said = {canonical(f['name'].split('.')[-1]) for f in fields}
             fields = fields + document_prose.fields(item.get('text') or [], [path_name(path).split('.')[-1] for path, _ in safe_leaves(item[side]) if canonical(path_name(path).split('.')[-1]) not in said], plain_name)
+            if side == 'request':
+                fields = document_prose.with_need(fields, item.get('text') or [], list(dict.fromkeys(path_name(path).split('.')[-1] for path, value in safe_leaves(item[side]) if not isinstance(value, (dict, list)))))
             fields, missing = attach(fields, item[side]['payload'], item[side]['format'])
             item[side]['fields'] = fields
             if missing:

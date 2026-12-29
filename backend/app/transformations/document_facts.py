@@ -36,7 +36,7 @@ class Passage:
 
 _SAMPLE = re.compile(r'\s*(?:[{}<\[\]]|"[^"]*"\s*[:,\]}]|\'|curl\b|-[HdX]\s|//|https?://\S+\s*$|[\w-]+:\s*\S+$(?<!\.))')
 _PIECE = re.compile(r'</\w|/>|="[^"]*"\s*/?>|"\s*:\s*["{\[\d]')  # Of a sample that was printed over several lines.
-_SENTENCE = re.compile(r'(?<=[.!?;])\s+(?=[A-ZÀ-Þ0-9“"])')
+_SENTENCE = re.compile(r'(?<=[.!?;])(?<!\b[eE]\.g\.)(?<!\b[iI]\.e\.)(?<!\b[nN]o\.)(?<!\b[eE]x\.)(?<!\b[cC]f\.)(?<!\b[vV]s\.)(?<!\bincl\.)(?<!\bapprox\.)(?<!\bmax\.)(?<!\bmin\.)\s+(?=[A-ZÀ-Þ0-9“"])')
 _ELSEWHERE = re.compile(r'(?i)\b(?:settlement|reconciliation|sftp|ftp|file (?:transfer|layout|format)|change (?:management|log|control|request)|revision|document (?:control|history)|version history|glossary|abbreviations?|table of contents|contents|sommaire|glossaire)\b')
 _LESS = re.compile(r'(?i)\b(?:contacts?|support|escalation|service levels?|sla|go-?live|certification)\b')  # Hours of a help desk stand here too.
 
@@ -128,13 +128,18 @@ class Topic:
 _UNIT_OF = {'minor': r'cents?|minor (?:currency )?units?|smallest (?:currency )?unit|centimes?|kobo|pesewas?|ngwee|thebe|tambala|multipli\w+ by 100|x ?100\b',
             'decimals': r'(?:two|2) (?:decimals?|decimal places|digits after)|major units?|deux d[ée]cimales|2 d[ée]cimales|\b0\.00\b|\d\.00\b',
             'whole': r'(?:no|without|zero) (?:decimals?|cents|decimal places|fractions?)|whole (?:shillings?|units?|francs?|numbers?|amounts?|kwacha|kobo)|plain number|sans d[ée]cimales?|nombre entier'}
+# “In minor-unit-free form”, “2000 is MWK 2,000, not 2,000 tambala”: these name cents to say that there are none.
+_NO_CENTS = re.compile(r'(?i)\b(?:minor|sub)[- ]?units?[- ]free\b|\bfree of (?:minor|sub)[- ]?units?\b')
+_NOT_CENTS = re.compile(r'(?i)\b(?:not|never|and not|rather than|instead of) (?:in |as |an? )?(?:[A-Z]{3} )?(?:[\d., ]+)?(?:cents?|minor units?|centimes?|kobo|pesewas?|ngwee|thebe|tambala)\b')
 _AMOUNT = re.compile(r'(?i)\b(?:amounts?|montants?|sums?|prices?|values?|fees?|totals?|money|balance|solde|\w*(?:amount|amt|montant)\w*)\b')
 
 
 def _amount_unit(text):
     if not _AMOUNT.search(text):
         return None
-    found = {name for name, pattern in _UNIT_OF.items() if re.search(rf'(?i)(?:\b|(?<=\W))(?:{pattern})', text)}
+    free = bool(_NO_CENTS.search(text))
+    text = _NOT_CENTS.sub(' ', _NO_CENTS.sub(' ', text))
+    found = {name for name, pattern in _UNIT_OF.items() if re.search(rf'(?i)(?:\b|(?<=\W))(?:{pattern})', text)} | ({'whole'} if free else set())
     return frozenset({'whole'} if {'whole', 'minor'} <= found and re.search(r'(?i)(?:no|without) cents', text) else found) or None
 
 
@@ -209,7 +214,12 @@ def _has(pattern, beside=None):
 _SECONDS = re.compile(r'(?i)(\d{1,4})\s*(?:-\s*)?(seconds?|secs?|s\b|secondes?|minutes?|mins?\b|ms\b|milliseconds?)')
 
 
+_NO_USE = re.compile(r'(?i)\b(?:not|never|cannot|won.t|no)\b[^.]{0,30}\b(?:on|by|with|after) (?:a )?retry\w*')  # “This will not resolve on retry” is about one error.
+_SCREEN = re.compile(r'“[^”]*”|"[^"]*"')  # What a customer reads: “Please try again shortly.”
+
+
 def _timeout(text):
+    text = _SCREEN.sub(' ', _NO_USE.sub(' ', text))
     waits, again = re.search(r"(?i)\btime[- ]?outs?\b|\btimes? out\b|\btimed out\b|\bno (?:answer|response|reply)\b|\bwait\w* (?:up to |at least |for |no longer than )?\d+|\b(?:answer|respon|repl|request|call)\w*\b[^.]{0,40}\bwithin \d+ ?(?:s|sec\w*|min\w*)\b|d[ée]lai (?:d.attente|maximum|d.expiration)|expire apr[èe]s|sans r[ée]ponse", text), \
         re.search(r"(?i)\bretr(?:y|ies|ied|ying)\b|\btry again\b|\bsend (?:it |the (?:same )?(?:request|message) )?again\b|\bresen[dt]\w*|\brepeat (?:the )?(?:request|call|message)|r[ée]essa\w+|nouvelle tentative|renvoy\w+|\bquery (?:the )?(?:\w+ )?(?:after|every)", text)
     if not waits and not again:
@@ -250,6 +260,7 @@ TOPICS = [
     Topic('reversal', 'reversal reverse refund cancel payment transaction money back rollback annulation remboursement', _has(_REVERSAL), 'Can a payment be reversed, and how is that asked for?'),
 ]
 
+HOLDS_OF = {topic.name: topic.holds for topic in TOPICS}
 _known = [Counter(_in_text(topic.about)) for topic in TOPICS]
 _rare = {word: math.log((1 + len(TOPICS)) / (1 + sum(word in one for one in _known))) + .3 for one in _known for word in one}
 
@@ -288,6 +299,12 @@ def safe(text):
     return text
 
 
+_CALLBACK = re.compile(r'(?i)\b(?:call-?backs?|web-?hooks?|notifications?|ipn)\b')
+# What makes one statement about waiting and sending again worth more than another.
+_HOW = re.compile(r'(?i)\bback-?off\b|\bsafe to retry\b|\bdo not (?:retry|resend)|\bmust not (?:retry|resend)|\b(?:up to|at most|maximum of|max\.?) \w+ (?:times|retries|attempts)|\b\d+ ?(?:s|sec\w*|min\w*)\b')
+_ONE_ERROR = re.compile(r'(?i)\b40[0-9]\b|\b42[0-9]\b|\btokens?\b|\bcredentials?\b')
+
+
 @dataclass
 class _Found:
     passage: Passage
@@ -308,7 +325,8 @@ def search(topic, name, found, vectors):
         if says:
             # A value in a list, “POSTED, PENDING or REVERSED”, says that there is such a thing, and little else.
             only_named = topic.name == 'reversal' and not re.search(r'(?-i:[a-z])', _REVERSAL.search(one.text)[0])
-            out.append(_Found(one, says, min(.95, .6 + .3 * min(near / .6, 1) + (.05 if one.of else 0) - (.2 if only_named else 0) - (.15 if _LESS.search(one.heading) and not one.of else 0))))
+            how = (.1 if _HOW.search(one.text) else 0) - (.15 if _ONE_ERROR.search(one.text) else 0) if topic.name == 'timeout_retry' else 0
+            out.append(_Found(one, says, min(.95, how + .6 + .3 * min(near / .6, 1) + (.05 if one.of else 0) - (.2 if only_named else 0) - (.15 if _LESS.search(one.heading) and not one.of else 0))))
     # What stands at the API itself comes before what is said for all of them.
     return sorted(out, key=lambda hit: (not hit.passage.of, -round(hit.sure, 2), hit.passage.page or 0))
 
@@ -348,10 +366,36 @@ def _needs(item, preset=None):
         whole = [str(value) for path, value in fields if roles.role(path, value)[0] == 'amount']
         wanted |= {'amount_unit'} if not any(re.fullmatch(r'\d+\.\d\d', value) for value in whole) else set()  # 1500.00 shows it.
         wanted |= {'currency'} if 'currency' not in part else set()
-    wanted |= {'msisdn_format'} if 'phone' in part else set()
+    # 256772000000 and +256… show the country code. A shorter one leaves open whether the partner takes the long form as well.
+    shown = [str(value) for path, value in fields if path and roles.role(path, value)[0] == 'phone']
+    wanted |= {'msisdn_format'} if 'phone' in part and not all(re.fullmatch(r'\+?[1-9]\d{10,13}', value) for value in shown) else set()
     wanted |= {'date_format'} if dates and all(value in ('', None) for value in dates) else set()
     wanted |= {'duplicate_handling', 'pending_status', 'timeout_retry', 'reversal'} if pays else set()
+    if _CALLBACK.search(item.get('name') or ''):
+        wanted -= {'pending_status', 'reversal'}  # It says how a payment ended.
     return wanted
+
+
+_PROVES = re.compile(r'(?i)(?:pass(?:word|wd|code)?|pwd|api_?key|secret(?:_?key)?|signature|hash|checksum|token|motdepasse)$')
+_OF_THE_CUSTOMER = re.compile(r'(?i)\bcustomer|\bsubscriber|\bclient(?!_| id| secret)|\bpayer|\bnew\b|\breturn|\bresponse\b|\bone[- ]time\b')
+
+
+def _signs_in(found):
+    """The row of the password or the signature that every request carries: “PASSWORD | request | Required | Integration password”."""
+    row = next((one for one in found if one.field and _PROVES.search(one.field.split('.')[-1]) and ' | ' in one.text and not _OF_THE_CUSTOMER.search(one.text)), None)
+    return _Found(row, frozenset({'in the request'}), .75) if row else None
+
+
+def _in_its_fields(item, found):
+    """“status is one of PENDING, SUCCESS or FAILED” can stand at another API, and explain the answer of this one as well."""
+    record = item.get('response') or {}
+    for row in record.get('fields') or []:
+        said = row.get('evidence') or ''
+        if said and _PENDING.search(said) and roles.words(row['name']) and set(roles.words(row['name'])) & {'status', 'state', 'result', 'statut', 'etat', 'estado', 'phase', 'stage'}:
+            key = _key(said)[:60]
+            there = next((one for one in found if key and key in ''.join(one.lines) or key and _key(one.text).startswith(key)), None)
+            return _Found(Passage(quote(said), there.heading if there else '', there.page if there else record.get('page') or item.get('page')), frozenset({'said'}), .8)
+    return None
 
 
 def read(result, planned=None):
@@ -363,6 +407,11 @@ def read(result, planned=None):
     if not found:
         found = of_contract(operations)
     placed(found, operations)
+    # What is said about the callback is not said about the calls that we make.
+    calls_back = frozenset(item['name'] for item in operations if _CALLBACK.search(item['name']))
+    for one in found:
+        if calls_back and not one.of and not _ELSEWHERE.search(one.heading) and _CALLBACK.search(one.text) and not _CALLBACK.search(' '.join(item['name'] for item in operations if item['name'] not in calls_back)):
+            one.of = calls_back
     vectors = [_vector(set(_in_text(one.text))) for one in found]
     general = [at for at, one in enumerate(found) if not one.of]
     own = {}
@@ -375,7 +424,13 @@ def read(result, planned=None):
         here, item['facts'] = ([found[at] for at in mine], [vectors[at] for at in mine]), []
         wanted = _needs(item, (planned or {}).get(item['name'])) if not planned or item['name'] in planned else set()
         for topic in TOPICS:
-            entry = answer(topic, [*search(topic, item['name'], *here), *for_all[topic.name]])
+            # What only reads cannot be done twice.
+            hits = [*search(topic, item['name'], *here), *(for_all[topic.name] if topic.name != 'duplicate_handling' or item.get('method') != 'GET' else [])]
+            if not hits and topic.name == 'pending_status' and (one := _in_its_fields(item, found)):
+                hits = [one]
+            if not hits and topic.name == 'authentication' and not item.get('headers') and (one := _signs_in(here[0])):
+                hits = [one]
+            entry = answer(topic, hits)
             if entry['status'] == NOT_FOUND and topic.name == 'authentication' and item.get('headers') and any(re.search(r'(?i)auth|token|key|sign', h['name']) for h in item['headers']):
                 entry = {**entry, 'status': STATED, 'page': item.get('page'), 'quote': safe(', '.join(h['name'] for h in item['headers'] if re.search(r'(?i)auth|token|key|sign', h['name']))), 'confidence': .7}  # Its table of headers says so.
             item['facts'].append(entry)

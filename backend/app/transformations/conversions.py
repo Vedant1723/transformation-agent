@@ -295,6 +295,15 @@ def needs_locale(conversion):
     return conversion.startswith(('decimals', 'minor')) or 'MMM' in conversion
 
 
+_WORLD_TIME = re.compile(r'\.now(?:\?datetime)?\?string\s*\(?\s*"[^"\n]*\'Z\'"')
+UTC = '<#setting time_zone="UTC">\n'
+
+
+def in_world_time(template):
+    """The template with the setting that a fresh time ending in Z needs: Z says UTC, and .now is written with the clock of the server."""
+    return UTC + template if _WORLD_TIME.search(template) and not re.search(r'<#setting\s+time_zone', template) else template
+
+
 def example(pattern, value=None):
     """22/12/2026 for dd/MM/yyyy. value: a date to show it with, so that it does not look like another day than the one beside it."""
     if pattern.startswith('epoch'):
