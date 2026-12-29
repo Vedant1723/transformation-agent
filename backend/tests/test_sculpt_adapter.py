@@ -74,3 +74,33 @@ def test_sculpt_paths_have_defaults_so_the_backend_always_starts():
     from app.core.runtime_settings import RuntimeSettings
     settings = RuntimeSettings.from_environment({'JAVA_RUNTIME_PROTOCOL': 'sculpt', 'JAVA_RUNTIME_URL': 'https://sculpt.example'})
     assert (settings.request_path, settings.response_path) == ('/sculpt/template/validate/v3', '/sculpt/template/validate/v2')
+
+
+def answering(monkeypatch, status, **answer):
+    monkeypatch.setattr('app.core.connections.send', lambda method, url, **kwargs: httpx.Response(status, request=httpx.Request('POST', url), **answer))
+
+
+@pytest.mark.parametrize('status', [400, 422, 500])
+def test_a_template_that_sculpt_refuses_with_an_error_status_is_a_wrong_template(client, monkeypatch, status):
+    answering(monkeypatch, status, json={'st': False, 'devErrorMessage': 'Syntax error in template "t" in line 3, column 5'})
+    assert client.execute('template', {}) == {'success': False, 'output': '', 'error': 'Syntax error in template "t" in line 3, column 5'}
+
+
+@pytest.mark.parametrize('status,answer', [(401, {'json': {'st': False, 'devErrorMessage': 'no token'}}), (404, {'text': '<html/>'}), (500, {'json': {'message': 'broken'}}), (400, {'json': ['x']}), (502, {'json': {'st': False, 'devErrorMessage': 'x'}})])
+def test_an_answer_that_is_not_about_the_template_is_no_wrong_template(client, monkeypatch, status, answer):
+    answering(monkeypatch, status, **answer)
+    with pytest.raises(httpx.HTTPStatusError):
+        client.execute('template', {})
+
+
+@pytest.mark.parametrize('status,answer,words', [
+    (401, {'text': ''}, 'it answered 401 for a response. The token is missing, wrong or expired. Check JAVA_RUNTIME_BEARER_TOKEN.'),
+    (404, {'text': ''}, 'it answered 404 for a response. Nothing is at its address. Check JAVA_RUNTIME_RESPONSE_PATH.'),
+    (500, {'text': 'secret 123'}, 'it answered 500 for a response.'),
+    (200, {'json': {'ok': 1}}, 'what it answered for a response is not in the form that is expected. Check JAVA_RUNTIME_RESPONSE_PATH.')])
+def test_it_says_why_a_response_could_not_be_tested(monkeypatch, status, answer, words):
+    from app.biller_ai import sculpt
+    monkeypatch.setenv('JAVA_RUNTIME_PROTOCOL', 'sculpt')
+    answering(monkeypatch, status, **answer)
+    done = sculpt.render('{"a": 1}', 'RESPONSE', '{"b": 1}', {}, {}, 'JSON', 'JSON')
+    assert done['status'] == 'untested' and done['note'] == 'The template could not be tested, because the renderer is not available: ' + words

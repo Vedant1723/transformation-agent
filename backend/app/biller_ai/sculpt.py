@@ -10,7 +10,7 @@ from app.transformations.address_template import pattern
 from app.transformations.json_validation import strict_json
 from app.transformations.payload_generator import generate_payload
 from app.transformations import http_status, template_tools
-from app.transformations.runtime_client import FreeMarkerRuntimeClient
+from app.transformations.runtime_client import FreeMarkerRuntimeClient, why_unavailable
 from app.transformations.workbench import leaves, normalize, path_name, xml_root
 
 # Field names of one side of a Sculpt template: template, sample input, expected output, transformation type.
@@ -157,7 +157,7 @@ def render(template, direction, sample, headers, properties, source_format, targ
         rendered = FreeMarkerRuntimeClient().execute(template, payload, direction, additionalProperties=properties, headers=headers,
                                                      source_format=source_format, target_format=target_format)
     except (httpx.HTTPError, ValueError) as exc:
-        return {**result, 'status': 'untested', 'note': f'The template could not be tested, because the renderer is not available ({type(exc).__name__}).'}
+        return {**result, 'status': 'untested', 'note': f'The template could not be tested, because {why_unavailable(exc, direction)}.'}
     if not rendered.get('success'):
         return {**result, 'error': str(rendered.get('validation_message') or rendered.get('error') or 'The renderer rejected the template.')}
     result['output'] = output = rendered.get('output', '')

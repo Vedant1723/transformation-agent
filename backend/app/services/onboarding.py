@@ -927,6 +927,10 @@ def addressed(request, ours, preset, body, user, db):
 
 @traced('app.services.onboarding.onboard', level=10)
 def onboard(request: OnboardRequest, user, db):
+    # Only what a refused call returns is known. It has the fields of an answer, and none of its values means that something worked.
+    refused = request.response is None and request.errorResponse is not None
+    if refused:
+        request = request.model_copy(update={'response': request.errorResponse.model_copy(update={'built': True}), 'errorResponse': None})
     if request.preset == own_format.ID:
         # None of the standard APIs does this. A format is proposed for it, and filled like any other.
         side = lambda one: one and one.model_dump()
@@ -968,6 +972,8 @@ def onboard(request: OnboardRequest, user, db):
             rows, status = results[side]['result']['mappings'], (preset.get('status') or {}).get('field')
             settled = results[side].pop('settled', False)  # The document says which answers are good ones.
             still += [r['target_field'].removeprefix(PREFIX) for r in rows if (not r['source_field'] and not r.get('rule') and (r.get('check') or not r.get('fixed')) if side == 'request' else r['target_field'] == status and r.get('check') and not settled)]
+            if refused and side == 'response':
+                results[side]['result']['warnings'].insert(0, 'The document shows only what a refused call returns. The template is made from that, so ask the partner for a successful response too.')
             if other:
                 results[side]['result']['warnings'].append('The failed example is written in another form than the good one, so the template was not tried with it.')
         except HTTPException as exc:

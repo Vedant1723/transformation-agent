@@ -32,6 +32,36 @@ def stop_message(template, error):
     return None
 
 
+def refusal(response):
+    """Sculpt's own answer about the template, when it came with an error status: {'st': False, ...}. None when the answer is not about the template.
+
+    A gateway, a missing token or a wrong address says nothing about the template, whatever the answer looks like."""
+    if response.status_code < 400 or response.status_code in (401, 403, 404, 405, 408, 413, 429, 502, 503, 504):
+        return None
+    try:
+        said = response.json()
+    except ValueError:
+        return None
+    return said if isinstance(said, dict) and said.get('st') is False and (said.get('validationError') or said.get('devErrorMessage')) else None
+
+
+def why_unavailable(exc, direction):
+    """Why a template could not be tried, in words that say what to look at. Never holds an address, a token or an answer."""
+    which = 'JAVA_RUNTIME_REQUEST_PATH' if direction == 'REQUEST' else 'JAVA_RUNTIME_RESPONSE_PATH'
+    if isinstance(exc, httpx.TimeoutException):
+        return f'the renderer is not available: it did not answer in time ({type(exc).__name__})'
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        if 'incompatible' in str(exc):
+            return f'the renderer is not available: what it answered for a {direction.lower()} is not in the form that is expected. Check {which}'
+        return f'the renderer is not available: it answered {code} for a {direction.lower()}' + {
+            401: '. The token is missing, wrong or expired. Check JAVA_RUNTIME_BEARER_TOKEN', 403: '. The token may not use this API',
+            404: f'. Nothing is at its address. Check {which}', 413: '. The sample is too large for it'}.get(code, '')
+    if isinstance(exc, httpx.RequestError):
+        return f'the renderer is not available: it could not be reached ({type(exc).__name__}). Check JAVA_RUNTIME_URL and the network'
+    return f'the renderer is not available ({type(exc).__name__})'
+
+
 class FreeMarkerRuntimeClient:
 
     @_log_traced('app.transformations.runtime_client.FreeMarkerRuntimeClient.__init__', level=10)
@@ -93,7 +123,8 @@ class FreeMarkerRuntimeClient:
                     idealObject='',
                     input={'additionalProperties': additionalProperties or {}})
         response, started = self._send(path, body, direction)
-        response.raise_for_status()
+        if self.settings.protocol != 'sculpt' or refusal(response) is None:
+            response.raise_for_status()
 
         try:
             result = response.json()

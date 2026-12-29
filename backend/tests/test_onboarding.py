@@ -262,3 +262,23 @@ def test_a_list_alone_is_explained(client):
 def test_an_amount_with_commas_becomes_a_number():
     from app.transformations.conversions import propose, write
     assert propose(120.5, '37,600.00', ('amountDue',), ('balance',)) == ('plain', True) and write('plain', 'body.balance') == 'body.balance?replace(",", "")'
+
+
+REFUSED = {'format': 'JSON', 'payload': {'statusCode': '17', 'statusDescription': 'Insufficient balance'}}
+
+
+@pytest.mark.parametrize('preset', ['ProcessTxn', 'LookupDetails', 'Own'])
+def test_a_document_with_only_a_failed_reply_still_gets_a_response_template(client, monkeypatch, preset):
+    monkeypatch.setattr(FreeMarkerRuntimeClient, 'execute', lambda *a, **k: {'success': True, 'output': '{}'})
+    data = post(client, 'onboard', {'preset': preset, 'errorResponse': REFUSED})
+    made = data['response']['result']
+    assert data['problems'] == {} and 'body.statusDescription' in made['template']
+    # The code of a refusal is never taken for the one of a success.
+    assert '"17"' not in made['template'] and 'only what a refused call returns' in ' '.join(made['warnings'])
+
+
+def test_a_failed_reply_uses_the_success_code_that_the_document_names(client, monkeypatch):
+    monkeypatch.setattr(FreeMarkerRuntimeClient, 'execute', lambda *a, **k: {'success': True, 'output': '{}'})
+    fields = [{'name': 'statusCode', 'path': 'statusCode', 'description': '00 means success, any other value is a failure'}]
+    template = post(client, 'onboard', {'preset': 'ProcessTxn', 'errorResponse': {**REFUSED, 'fields': fields}})['response']['result']['template']
+    assert 'body.statusCode?string == "00"' in template and '"17"' not in template
