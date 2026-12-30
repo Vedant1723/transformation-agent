@@ -33,10 +33,12 @@ Besides `record` and `report`, the answer has `apis`: every API with its templat
 
 `#/onboard` is made for this. It has four steps, and each one opens when the one before is done:
 
-1. **Contract**: upload it, and choose the country. The name and the domain can be changed.
-2. **APIs**: every API under its name on the platform. Its request, its response and the other fields of its flow template open where every flow template is changed. *Verify* tests both sides. Fields that are a guess are shown first, and have to be said to be right. A template that is changed later has to be verified again.
-3. **Details**: what is missing, what has to be confirmed, the fields of the biller with the words of the contract, the forms, the route and the account.
+1. **Contract**: upload it. The country comes from the contract, with what says so. It is only asked for when several fit or none is named. The name and the domain can be changed.
+2. **APIs**: every API under its name on the platform. *Request* and *Response* open in a window with the fields, the FreeMarker editor (checked while someone types, and *Format*) and what it writes. *JSON* opens the whole configuration in a window with *Save* and *Cancel*. *Verify* tests both sides. Fields that are a guess are shown first, and have to be said to be right. A template that is changed later has to be verified again.
+3. **Details**: one card for each topic. Every value says where it comes from: the contract, worked out, the usual one, or a person. What is missing or has to be confirmed stands at its field.
 4. **Onboarding JSON**: the whole record, to change, copy or download. Nothing is sent to the systems of the organisation.
+
+*Format* changes only the white space between the parts of a message. When that is not certain, the template stays as it is, and the page says so.
 
 What someone did is kept in the browser with the document. Everything else is worked out from it again.
 
@@ -59,7 +61,17 @@ What someone did is kept in the browser with the document. Everything else is wo
 
 **APIs.** What an API does decides its name: a lookup is `LookupDetails`, then `LookupDetails1`, a payment `ProcessTxn`, a status check `TxnStatus`. When the money is pulled they are `ProcessTxnPull` and `TxnStatusPull`. Any other one gets a name that a live biller uses when the words fit (`apiNames` in the rules), and it has to be confirmed. When no name fits, it is left out and asked for. An API that only gives a token is in no flow. One that the partner calls is no API of ours.
 
-**Flow.** The lookups in the order in which one needs the answer of another, then the payment. `fetchRequirement` is what the contract says. Otherwise it is MANDATORY with a lookup, and UNSUPPORTED without one.
+**Country.** The answer to an upload has `country: {code, evidence, candidates}`. The code is only there when what the contract says points to one country: a row such as “Country: Kenya”, the currency, the countries it names, the dialling code of its phone numbers. When they do not agree, or fit several countries such as XAF does, `candidates` has each one with its reason, and a person chooses.
+
+**Flow.** The lookups in the order in which one needs the answer of another, then the payment. `fetchRequirement` follows from what the calls need, in this order:
+
+1. A later call needs a value from the answer of the lookup: `MANDATORY`, even when the contract states something else. Both are shown then, to be confirmed.
+2. The value that the contract states.
+3. Its words about the lookup, such as “optional” or “must be called before the payment”.
+4. The payment goes on with what the customer gave in the lookup, or starts with its amount: `MANDATORY`.
+5. Nothing uses the lookup: `OPTIONAL`, to be confirmed. Without a lookup it is `UNSUPPORTED`.
+
+A person can choose another one. Without `MANDATORY` the form of the payment shows the fields that it otherwise takes over from the lookup, so that it can be paid without one.
 
 **Address.** The pass-through is always called with POST. The method of the partner is in the template. When the address has parts that change, or with GET, `transformURL` is true and the template has the path. Otherwise the template has the domain, and the pass-through the path.
 

@@ -11,7 +11,7 @@ from urllib.parse import parse_qsl
 from lxml import etree
 
 from app.core.observability import traced
-from app.transformations import document_standard, document_address, document_braces, document_codes, document_curl, document_iso, document_kind, document_links, document_names, document_parameters, document_partner, document_prose, document_shared, document_specs as specs
+from app.transformations import document_standard, document_address, document_braces, document_codes, document_country, document_curl, document_iso, document_kind, document_links, document_names, document_parameters, document_partner, document_prose, document_shared, document_specs as specs
 from app.transformations.document_payloads import (STATUS_NAMES, balanced, canonical, find_payloads, looks_failed, looks_like_response,  # noqa: F401 - the module's public names
                                                    new_operation, ocr_repair, parse_json)
 from app.transformations.document_reader import read
@@ -634,5 +634,7 @@ def parse_document(filename, data):
     if settings:
         document['settings'] = settings
         document['partner'] = next((settings[name] for name in ('Partner name', 'Biller Name') if isinstance(settings.get(name), str)), document['partner'])
+    document['country'] = document_country.read([line for part in found for line in part.get('lines') or part.get('text') or []] + [content for _, _, content in documents if isinstance(content, str)], settings,
+                                               [item[side] for item in operations for side in ('request', 'response')])
     document.passages = [one for part in found for one in part.get('passages') or []]
     return document

@@ -18,7 +18,7 @@ from app.core.observability import traced
 from app.freemarker.explain import Story
 from app.schemas.onboarding import OnboardRequest
 from app.services import onboarding, own_format, template_work
-from app.transformations import matching
+from app.transformations import document_sequence, matching
 from app.transformations.meaning import words
 
 PRESETS = ('LookupDetails', 'ProcessTxn', 'TxnStatus', 'CreateAccount', 'AccountStatus')
@@ -713,6 +713,64 @@ def _change(record, changes, report):
             at[key] = copy.deepcopy(one['value'])
 
 
+def _requirement(apis, lookups, named, stated, chosen, settings, report):
+    """Has the customer to go through the lookup? It is mandatory when a later call cannot be made without its answer. Otherwise the contract decides, and then what the calls share.
+
+    stated: the value that the contract, or with chosen a person, gives."""
+    def is_now(value, how):
+        report.contract[:] = [one for one in report.contract if one['field'] != 'fetchRequirement']
+        report.derived.append({'field': 'fetchRequirement', 'value': value, 'how': how})
+        return value
+
+    if not lookups:
+        return stated or is_now('UNSUPPORTED', 'The contract has no API that looks something up.')
+    needs, shares, repeated = {}, {}, []
+    for api in apis:
+        for field in ((api.get('formMapping') or {}).get('form') or {}).get('fields') or []:
+            if not field.get('requirePrevResData') or str(field.get('prevFlowName')) not in lookups:
+                continue
+            again = field.get('prevResKeyHierarchy') == REPEATED
+            # What the customer gave there already is known without its answer, and an amount that only starts with it can be typed.
+            typed = again or field.get('prevResKeyType') != 'Array' and field['parentHierarchy'] == AMOUNT
+            repeated += [field] if again and api['name'].startswith(PAY) else []
+            if not typed and field.get('mandatory'):
+                needs.setdefault((api['name'], field['prevFlowName']), []).append(field['name'])
+            elif api['name'].startswith(PAY):
+                shares.setdefault((api['name'], field['prevFlowName']), []).append(field['name'])
+    needed = ' '.join(f'{api} cannot be called without {_listed(names)} from the answer of {lookup}.' for (api, lookup), names in needs.items())
+    looks = [operation for name, operation in named if name.startswith(LOOKUP)]
+    words_of = next((one['plan']['sequence'] for one in looks if (one.get('plan') or {}).get('sequence')), None) or document_sequence.said(
+        [(one.get('standard') or {}).get('purpose') for one in looks] + [f'{key}: {value}' for key, value in settings.items() if isinstance(value, str) and re.search(r'(?i)look ?up|enquir|inquir|validat|\bflow\b', key)])
+    if chosen:
+        value = stated
+        if needed and value != 'MANDATORY':
+            report.check('fetchRequirement', f'You chose {value}. {needed} Can the payment be made without the lookup?', value)
+    elif needed:
+        if stated not in (None, 'MANDATORY'):
+            report.check('fetchRequirement', f'The contract says {stated}. {needed} So MANDATORY is used. Is that right?', 'MANDATORY')
+        value = is_now('MANDATORY', needed) if stated != 'MANDATORY' else stated
+    elif stated:
+        value = stated
+    elif words_of:
+        value = is_now(words_of['value'], f'The contract says: “{words_of["quote"]}”')
+    elif shares:
+        value = is_now('MANDATORY', ' '.join(f'{api} goes on with {_listed(names)} from {lookup}.' for (api, lookup), names in shares.items()) + ' The contract does not say that the lookup can be left out.')
+    else:
+        how = f'No later call uses anything from {_listed(lookups)}, and the contract does not say that it has to come first.'
+        report.check('fetchRequirement', f'{how} Can the customer pay without it?', 'OPTIONAL')
+        value = is_now('OPTIONAL', how)
+    if value != 'MANDATORY':
+        # Whoever pays without the lookup has not given it yet, so the payment asks for it. After a lookup it stands there already.
+        for field in repeated:
+            label = f'Enter {_spoken(field["parentHierarchy"])}'
+            field.update({'label': label, 'hint': label, 'showExpression': 'true', 'visible': True, 'editable': True, 'skipValidation': False})
+    return value
+
+
+def _listed(names):
+    return names[0] if len(names) == 1 else f'{", ".join(names[:-1])} and {names[-1]}'
+
+
 def build(document, opco, user, db, answers=None, environment='UAT', templates=None, changes=None):
     """{'record': the complete onboarding record, 'report': what is missing, what has to be looked at and where the rest comes from, 'templates': the ones of BACKBONE}.
 
@@ -765,9 +823,7 @@ def build(document, opco, user, db, answers=None, environment='UAT', templates=N
             report.ask(f'api:{PAY}', 'The contract has no API that pays, so the flow does not end.')
         if len(lookups) > 1:
             report.check('flowSeq', 'There is more than one lookup. Does every payment go through all of them, or does the customer choose a way (customFlowSeq)?', made['flowSeq'])
-    if not made.get('fetchRequirement'):
-        made['fetchRequirement'] = 'MANDATORY' if lookups else 'UNSUPPORTED'
-        report.derived.append({'field': 'fetchRequirement', 'value': made['fetchRequirement'], 'how': rules()['biller']['fetchRequirement']['how']})
+    made['fetchRequirement'] = _requirement(apis, lookups, named, made.get('fetchRequirement'), 'fetchRequirement' in answers, settings, report)
     if made.get('customFlowSeqFlag') and not made.get('customFlowSeq'):
         report.ask('customFlowSeq', 'customFlowSeqFlag is true, so the steps of each choice are needed.')
     domains = list(dict.fromkeys(one['domain'] for one in passthroughs if one['domain']))

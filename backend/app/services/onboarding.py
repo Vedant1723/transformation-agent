@@ -10,7 +10,7 @@ from app.core.observability import exception_event, traced
 from app.schemas.onboarding import FieldRule, OnboardRequest, PartnerSide
 from app.schemas.transformations import TransformationChatRequest, TransformationTestRequest
 from app.services import address_work, answer_form, document_choices, own_format, presets, readings, transformations, uploads
-from app.transformations import billing_terms, business_conditions, condition_ideas, document_codes, document_formats, document_plan, iso20022, matching, outcome_rules, places, reply_outcome, request_gaps, roles, semantic, structure, understanding, value_meanings
+from app.transformations import billing_terms, business_conditions, condition_ideas, document_codes, document_formats, document_plan, document_sequence, iso20022, matching, outcome_rules, places, reply_outcome, request_gaps, roles, semantic, structure, understanding, value_meanings
 from app.transformations.address_template import PREFIX
 from app.transformations.document_parser import STATUS_NAMES, canonical, parse_document
 from app.transformations.payload_generator import generate_payload
@@ -157,6 +157,8 @@ def attach_plan(result, plan):
         item['plan'] = {'category': mine['category'], 'evidence': mine['evidence'], 'basis': mine['basis'], 'authentication': mine['authentication'],
                         'encryption': mine['encryption'], 'request_plan': mine['request_plan'], 'response_plan': mine['response_plan'],
                         'about': {'name': item['name'], 'country': country, 'partner': result.get('partner') or '', **{key: mine[key] for key in ('looked_up', 'given') if mine.get(key)}}} if mine else None
+        if mine and (sequence := document_sequence.said(item.get('text') or [])):
+            item['plan']['sequence'] = sequence
         item['skipped'] = None if mine else skipped.pop(item['name'], None)
         item['review'] = [r for r in plan['review'] if r['operation'] == item['name']]
         item['preset'] = mine['preset'] if mine else None

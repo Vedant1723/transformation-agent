@@ -198,3 +198,11 @@ def test_the_start_page_answers_questions_about_freemarker_only():
     assert template_questions.about_freemarker('how do I format a date?')['code']
     for text in ('fetch biller demo-power from Kenya', 'what is the current template of demo-power in Kenya', 'which templates use orderDetails', 'list templates'):
         assert template_questions.about_freemarker(text) is None
+
+
+@pytest.mark.parametrize('end, line, text', [('<#if x>', 5, '<#if> in line 5 is not closed.'), ('<#if x>\n</#list>', 6, '<#if> in line 5 is still open.'), ('</#if>', 5, 'closes nothing'), ('<#assign y = >', 5, 'expression is missing')])
+def test_a_mistake_is_in_the_line_that_the_person_sees(end, line, text):
+    # For a request, lines are put in front of the template before it runs. Nobody sees these.
+    from app.freemarker.explain import Story
+    found = Story(f'<#assign body = JsonUtils.getJsonAsMap(input)>\n{{\n  "a": 1\n}}\n{end}', '{"x": true}', 'REQUEST', 'JSON', 'JSON').problems()[0]
+    assert found['line'] == line and text in found['text']

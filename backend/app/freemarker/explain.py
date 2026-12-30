@@ -49,6 +49,8 @@ class Story:
         try:
             self.tree = tree or parse.read(whole)
         except Mistake as mistake:
+            starts = [0, *(found.end() for found in re.finditer('\n', whole))]
+            mistake.message, mistake.hint = (re.sub(r'\bin line (\d+)\b', lambda m: f'in line {self.line(starts[min(int(m[1]), len(starts)) - 1])}', text or '') for text in (mistake.message, mistake.hint))
             mistake.at = self.place(mistake.at)
             self.mistake, self.tree = mistake, None
             return
@@ -604,7 +606,7 @@ class Story:
     def problems(self):
         """[{'text', 'line', 'fixes': [{'edits': [{'start', 'end', 'before', 'after'}], 'text'}]}]: what stops it now, and what would stop or spoil it with another input."""
         if self.mistake:
-            return [{'text': self.mistake.message + (' ' + self.mistake.hint if self.mistake.hint else ''), 'line': self.line(self.mistake.at) if self.mistake.at >= 0 else None, 'serious': True}]
+            return [{'text': self.mistake.message + (' ' + self.mistake.hint if self.mistake.hint else ''), 'line': self.template.count('\n', 0, self.mistake.at) + 1 if self.mistake.at >= 0 else None, 'serious': True}]
         found = []
         if self.result.failure:
             failure = self.result.failure

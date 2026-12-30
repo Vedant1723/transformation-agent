@@ -277,7 +277,7 @@
   },
   "fetchRequirement": {
    "kind": "derived",
-   "how": "MANDATORY when the flow has a lookup, UNSUPPORTED without one.",
+   "how": "MANDATORY when a later call needs something from the lookup. OPTIONAL when the contract says so, or when nothing uses it. UNSUPPORTED without a lookup.",
    "said": [
     "Fetch Requirement"
    ],

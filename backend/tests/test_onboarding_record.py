@@ -397,6 +397,74 @@ def test_an_ordinary_contract_gives_a_record_too(client):  # noqa: F811
     assert '1234' not in json.dumps(whole)
 
 
+def requirement(client, text, **more):  # noqa: F811
+    done = record(client, read(client, text=text), **more)
+    return done['record']['fetchRequirement'], about(done, 'derived').get('fetchRequirement', {}).get('how', ''), about(done, 'confirm').get('fetchRequirement', {}).get('why', ''), done
+
+
+def test_the_lookup_is_mandatory_when_the_payment_needs_its_answer(client):  # noqa: F811
+    plain = CONTRACT % ('banking', 'None', 'None')
+    value, how, asked, _ = requirement(client, plain)
+    assert (value, asked) == ('MANDATORY', '') and how == 'ProcessTxnPull cannot be called without bankCode from the answer of LookupDetails.'
+    # The contract says something that cannot work. Both are shown.
+    value, how, asked, done = requirement(client, plain.replace('| Integration Type |', '| Fetch Requirement | UNSUPPORTED | Lookup |\n| Integration Type |'))
+    assert value == 'MANDATORY' and 'The contract says UNSUPPORTED' in asked and 'bankCode' in asked and 'fetchRequirement' not in about(done, 'fromContract')
+    # A person decides in the end, and hears what it means.
+    value, how, asked, _ = requirement(client, plain, answers={'fetchRequirement': 'OPTIONAL'})
+    assert (value, how) == ('OPTIONAL', '') and 'You chose OPTIONAL' in asked
+
+
+def test_the_words_of_the_contract_make_the_lookup_optional(client):  # noqa: F811
+    value, how, asked, _ = requirement(client, BILL)
+    assert (value, asked) == ('MANDATORY', '') and 'ProcessTxn goes on with' in how
+    value, how, asked, done = requirement(client, BILL.replace('Gets the bill of a customer.', 'Gets the bill of a customer. This call is optional.'))
+    assert (value, asked) == ('OPTIONAL', '') and 'This call is optional' in how
+    # Without the lookup nobody gave the meter yet, so the payment asks for it.
+    meter = next(field for path, field in fields(done, 'ProcessTxn').items() if path != 'payer.txnAmount.total')
+    assert (meter['visible'], meter['showExpression'], meter['editable']) == (True, 'true', True)
+
+
+@pytest.mark.parametrize('text, value', [
+    ('The lookup must be called before the payment.', 'MANDATORY'), ('This step is not mandatory.', 'OPTIONAL'), ('The validation call can be skipped.', 'OPTIONAL'),
+    ('meterNumber is mandatory in this call.', None), ('The field account is optional in the API.', None), ('The customer is optional.', None), ('The call is optional. The call is mandatory for banks.', None),
+])
+def test_only_words_about_the_call_say_whether_it_can_be_left_out(text, value):
+    from app.transformations import document_sequence
+    assert (document_sequence.said([text]) or {}).get('value') == value
+
+
+def test_a_lookup_that_nothing_uses_is_optional_and_somebody_confirms_it(client):  # noqa: F811
+    document = read(client, text=BILL.replace('/bills/{meterNumber}', '/tariffs').replace('"customerName": "JANE DOE", "amountDue": 1500', '"tariffs": [{"season": "DRY", "colour": "red"}]').replace('Get bill', 'Get tariffs').replace('Gets the bill of a customer', 'Lists the tariffs'))
+    done = record(client, document, answers={f'api:{document["operations"][0]["id"]}': 'LookupDetails'})
+    asked = about(done, 'confirm')['fetchRequirement']['why']
+    assert done['record']['fetchRequirement'] == 'OPTIONAL' and 'No later call uses anything' in asked and 'Can the customer pay without it?' in asked
+
+
+@pytest.mark.parametrize('extra, code, possible', [
+    ('Country: Kenya', 'KE', []),
+    ('Amounts are in UGX.', 'UG', []),
+    ('This service is offered in Zambia.', 'ZM', []),
+    ('The payer has the phone number +255712345678.', 'TZ', []),
+    ('Country: Rwanda. The company has its seat in Nairobi, Kenya.', 'RW', []),
+    ('| Country | Currency |\n|---|---|\n| Malawi | MWK |', 'MW', []),
+    ('Amounts are in XAF.', None, ['Chad', 'Congo Brazzaville', 'Gabon']),
+    ('Amounts are in XAF. The service runs in Gabon.', 'GA', []),
+    ('Supported currencies: KES, UGX.', None, ['Kenya', 'Uganda']),
+    ('Country: Kenya. Amounts are in NGN.', None, ['Kenya', 'Nigeria']),
+    ('The office is in Niger State, Nigeria.', 'NG', []),
+    ('Le service est offert en Congo.', None, ['Congo Brazzaville', 'DR Congo']),
+    ('Country: Ghana', None, []),
+    ('The word ne in a sentence, and the codes KE and NG alone.', None, []),
+    ('', None, []),
+])
+def test_the_country_comes_from_the_contract_or_from_a_person(client, extra, code, possible):  # noqa: F811
+    from app.biller_ai import countries
+    found = read(client, text=BILL.replace('## Get bill', f'{extra}\n\n## Get bill', 1))['country']
+    assert (found['code'], sorted(countries.name(one['code']) for one in found['candidates'])) == (code, possible), found
+    assert not code or found['evidence']
+    assert '712345678' not in json.dumps(found)
+
+
 def test_nothing_of_one_biller_is_in_the_rules():
     text = json.dumps(onboarding.rules()).lower()
     assert '://' not in text and not any(word in text for word in ('-----begin', '@', '.com'))
