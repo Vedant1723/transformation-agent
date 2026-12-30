@@ -156,7 +156,7 @@ def attach_plan(result, plan):
         mine = planned.pop(item['name'], None)
         item['plan'] = {'category': mine['category'], 'evidence': mine['evidence'], 'basis': mine['basis'], 'authentication': mine['authentication'],
                         'encryption': mine['encryption'], 'request_plan': mine['request_plan'], 'response_plan': mine['response_plan'],
-                        'about': {'name': item['name'], 'country': country, 'partner': result.get('partner') or '', **({'looked_up': mine['looked_up']} if mine.get('looked_up') else {})}} if mine else None
+                        'about': {'name': item['name'], 'country': country, 'partner': result.get('partner') or '', **{key: mine[key] for key in ('looked_up', 'given') if mine.get(key)}}} if mine else None
         item['skipped'] = None if mine else skipped.pop(item['name'], None)
         item['review'] = [r for r in plan['review'] if r['operation'] == item['name']]
         item['preset'] = mine['preset'] if mine else None
@@ -329,6 +329,7 @@ def senses_of_values(partner, good, bad, made, senses, preset, taught):
         if not values or preset['id'] in reply_outcome.ABOUT_THINGS - {'CreateAccount'} and (senses.get(name) and senses[name].part == 'account state' or reply_outcome.is_state(name)):
             continue  # The state of a bill or an account is what was asked for, and says nothing about the call.
         sense = outcome_rules.sensed(name, values, shown, preset['id'] == 'CreateAccount', taught)
+        sense = sense or (outcome_rules.taken_on(name, values, shown) if preset['id'] == 'ProcessTxn' else None)
         if sense:
             found[name] = sense
     if not found and taught:
@@ -539,7 +540,8 @@ def build(direction, ours, partner, preset, failure, request, user, db, beside=(
             changes['conditions'] = [c for c in first['conditions'] if c['target'] not in decided] + turned
             payload, more = request_gaps.fill(rows, payload, partner.fields, values, preset['id'], {*said, *settled, *ruled}, made, asked, {name: understanding.ALIKE.get(sense.part, sense.part) for name, sense in senses.items() if sense.told and sense.chance >= (.5 if sense.part == 'something else' else understanding.READ)},
                 meaning=lambda open_ones: semantic.fill({name: row for name, row in open_ones.items() if name not in settled and name not in ruled}, values, fields_of(context.source.payload, fmt), described, space, 'target'),
-                looked_up=tuple(((request.plan or {}).get('about') or {}).get('looked_up') or ()))
+                looked_up=tuple(((request.plan or {}).get('about') or {}).get('looked_up') or ()),
+                given=tuple(((request.plan or {}).get('about') or {}).get('given') or ()))
             added += more
             understanding.constants(rows, senses, values, {*said, *settled, *ruled})
             if preset['id'] == 'TxnStatus':
@@ -602,6 +604,13 @@ def build(direction, ours, partner, preset, failure, request, user, db, beside=(
             mine, plan = decided[0]['branches'][0], documented['branches'][0]
             as_list = lambda one: {str(v) for v in one['value']} if isinstance(one.get('value'), list) else {str(one.get('value'))}
             decided = None if mine['field'] == plan['field'] and as_list(mine) <= as_list(plan) else decided
+        only = next(iter(partner.payload)) if isinstance(partner.payload, dict) and len(partner.payload) == 1 and partner.format == 'JSON' else ''
+        inside = next((name for name, value in whole.items() if name.startswith(f'{only}.0.') and value not in ('', None)), '') if only and isinstance(partner.payload[only], list) else ''
+        if status and not decided and not documented and failure is None and preset['id'] == 'LookupDetails' and inside:
+            # A list and nothing else. Something in it is all that it can say, and an error of the partner has none.
+            good = {**good, inside: whole[inside]}
+            unsure.add(status)
+            decided = {'target': status, 'branches': [{'field': inside, 'operator': 'exists', 'then': preset['status']['success']}], 'else': preset['status']['failure']}, f'The answer is only the list {only}. With something in it, it worked'
         if decided:
             condition, note, documented = decided[0], '', {**decided[0], 'evidence': ''}
         else:
@@ -636,6 +645,8 @@ def build(direction, ours, partner, preset, failure, request, user, db, beside=(
             payload = partner.payload
         changes['conditions'] = [c for c in conditions if c['target'] not in outcome or c['target'] in keep]
         for name, (kind, value, certain) in outcome.items():
+            if name == status and sense and sense.accepted:
+                unsure.add(name)  # What we say about a payment that was only taken on is not in the contract.
             row = rows.get(name)
             if kind == 'rule' and name in said and name not in keep and name != status and said[name] in known.states | set(known.listed) and any(b['field'] == said[name] for b in value['branches']) and len(value['branches']) > 1:
                 del said[name]  # Our field has words of its own for how a payment stands, and the codes of the partner are others.

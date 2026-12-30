@@ -242,6 +242,9 @@ def processing(rule, good, bad, known, others=(), reference='', pays=True):
         refused = [branch for branch in refused if branch['field'] != name] + [{'field': name, 'operator': 'exists', 'then': REFUSED}]
     if unsure and any(branch['operator'] not in ('eq', 'in') for branch in refused):
         waits = [*waits, _eq(name, [value for value in unsure if re.fullmatch(r'[\w.-]+', value)] or [unsure[0]], OPEN)]
+    if sense and sense.accepted:
+        # The contract says that this answer only takes the payment on. Whether it was paid, the status of the transaction says.
+        wins = [{**branch, 'then': OPEN} for branch in wins]
     broad = any(branch['operator'] not in ('eq', 'in') for branch in refused)  # A range of failures can have a value in it that is still going on.
     found, seen = [], set()
     before = [branch for branch in waits if branch['field'] != name]  # Another field says that it is still going on, whatever this one says.
@@ -251,6 +254,7 @@ def processing(rule, good, bad, known, others=(), reference='', pays=True):
             seen.add(key)
             found.append(branch)
     note = f'After {", ".join(dict.fromkeys(unsure))[:80]} nobody knows what became of the payment, so it stays {OPEN}' if unsure else ''
+    note = f'This answer only says that the payment was taken on, so it is never {DONE} here' if sense and sense.accepted else note
     return {'target': PROCESSING, 'branches': found[:10], 'else': OPEN}, (note, False) if refused else (f'The document does not say which answers are a refusal, so everything but a success stays {OPEN}', True)
 
 

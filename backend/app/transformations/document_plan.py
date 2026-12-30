@@ -784,6 +784,9 @@ def _a_thing(name):
     return bool(mine & _NUMBERS) and bool(rest := mine - _NUMBERS) and not rest & _OF_A_CALL
 
 
+_EARLIER = re.compile(r'^(?:original|orig|previous|prev|initial)_?(?=[A-Z_a-z])')
+
+
 def with_things_of_the_partner(plan, operations):
     """“projectId” of a payment is the one that the list of projects gives. It is no number that we make, whatever else is left for it."""
     names = lambda item, sides: {str(path[-1]) for side in sides for path, _ in _leaves_of(item.get(side)) if path}
@@ -794,6 +797,13 @@ def with_things_of_the_partner(plan, operations):
             item = next((one for one in operations if one['name'] == entry['name']), {})
             if mine := sorted(name for name in names(item, ('request',)) if canonical(name) in things):
                 entry['looked_up'] = mine
+    # “referenceCode” that the payment was answered with is the partner's own number: later calls send it back, sometimes as originalReferenceCode.
+    paid = [item for item in operations if any(one['name'] == item['name'] and one['preset'] == 'ProcessTxn' for one in plan['operations'])]
+    theirs = {canonical(name) for item in paid for name in names(item, ('response',)) if set(words(name)) & _NUMBERS and not set(words(name)) & {'response', 'result', 'status', 'error', 'return'}} - {canonical(name) for item in paid for name in names(item, ('request',))}
+    for entry in plan['operations']:
+        item = next((one for one in operations if one['name'] == entry['name']), {})
+        if entry['preset'] != 'ProcessTxn' and (mine := sorted(name for name in names(item, ('request',)) if canonical(_EARLIER.sub('', name)) in theirs)):
+            entry['given'] = mine
     return plan
 
 

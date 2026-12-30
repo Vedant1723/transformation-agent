@@ -240,6 +240,9 @@ NOT_ITS_JOB = re.compile(
 STATEMENT = 2000  # Characters of a sentence that are read to find what an operation does.
 
 
+_ASKED_WHOM = re.compile(r"\b(poll(?:s|ing)?|ask(?:s|ing)?|quer(?:y|ies|ying)) ((?:[\w'-]+ ){1,4}?)for (?=(?:the |a |an |its )?[a-z])")
+
+
 def _without_when(text):
     """Without "when the customer pays" and "after a timeout", but with "checks if the customer paid"."""
     def keep(match):
@@ -253,6 +256,8 @@ def says(sentence):
     # What is written like_this is the name of a field or a code, and says nothing about the API.
     text = re.sub(r'\b\w+_\w*\b|\b[a-z]+[A-Z]\w*\b', ' it ', english(sentence[:STATEMENT])).lower().replace('’', "'")
     text = re.sub(r'\bcarr(?:y|ies|ying) out\b', 'performs', re.sub(r"\bused of\b", 'used to', text))
+    # “Poll the bank for the final state of the transaction”: who is asked says nothing about what is asked for.
+    text = _ASKED_WHOM.sub(lambda m: m[0] if set(re.findall(r'[a-z]+', m[2])) & (TXN | ACCOUNT | PARTY | BILL | STATUS) - {'bank', 'banks'} else m[1] + ' ', text)
     # A payment is validated before it is made, and enquired about later.
     text = _DOES.sub(lambda m: f"validates {'potential ' * (m[2] == 'validation' and m[1].split()[-1] in TXN)}{m[1]}", text)
     # “The transaction enquiry API is used to check …”, “used by the provider to post …”: what follows is what it does.

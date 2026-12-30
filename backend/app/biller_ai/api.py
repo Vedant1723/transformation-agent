@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.biller_ai import ask as agent
-from app.biller_ai import config, countries, finder, knowledge, learning, room, sculpt, service
+from app.biller_ai import config, countries, finder, knowledge, learning, onboarding, room, sculpt, service
 from app.core import person
 from app.core.auth import get_current_user
 from app.database.session import get_db
@@ -144,6 +144,50 @@ def new(request: NewRequest, user: UserModel = Depends(get_current_user)):
     """A complete new record to fill in, starting from a few values."""
     body = {**service.blank(request.kind, request.opco, request.values), **request.values}
     return {'success': True, 'data': service.draft_create(request.kind, request.opco, body, request.values)}
+
+
+class ContractApi(BaseModel):
+    """An API of a contract, as reading it gives it. What is not named here is not used."""
+    name: str = Field(min_length=1, max_length=200)
+    method: str | None = Field(default=None, max_length=10)
+    url: str | None = Field(default=None, max_length=8000)
+    templateUrl: str | None = Field(default=None, max_length=8000)
+    preset: str | None = Field(default=None, max_length=60)
+    parameters: list[dict[str, Any]] | None = Field(default=None, max_length=200)
+    headers: list[dict[str, Any]] | None = Field(default=None, max_length=200)
+    request: dict[str, Any] | None = None
+    response: dict[str, Any] | None = None
+    errorResponse: dict[str, Any] | None = None
+    plan: dict[str, Any] | None = None
+    skipped: dict[str, Any] | None = None
+    standard: dict[str, Any] | None = None
+
+
+class Contract(BaseModel):
+    partner: str | None = Field(default=None, max_length=300)
+    settings: dict[str, str | dict[str, str]] | None = Field(default=None, max_length=1000)
+    operations: list[ContractApi] = Field(max_length=200)
+    questions: list[dict[str, Any]] | None = Field(default=None, max_length=1000)
+
+
+class OnboardingRequest(BaseModel):
+    opco: str = Field(max_length=2)
+    document: Contract = Field(description='What POST /transformations/documents gave for the contract: partner, settings, operations.')
+    answers: dict[str, Any] = Field(default_factory=dict, max_length=120, description='What a person says: a field of the biller, or api:<name in the contract> with the name that the platform uses, null to leave it out.')
+    environment: Literal['UAT', 'PROD'] = 'UAT'
+    _opco = field_validator('opco')(known)
+
+
+@router.post('/onboarding')
+def biller_onboarding(request: OnboardingRequest, user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The complete onboarding record of a biller from its contract, with what is missing. Nothing is saved."""
+    return {'success': True, 'data': onboarding.build(request.document.model_dump(), request.opco, user, db, request.answers, request.environment)}
+
+
+@router.get('/onboarding/rules')
+def onboarding_rules(user: UserModel = Depends(get_current_user)):
+    """What every value of an onboarding record is and where it comes from."""
+    return {'success': True, 'data': onboarding.rules()}
 
 
 @router.post('/draft')

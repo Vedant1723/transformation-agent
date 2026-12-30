@@ -1,0 +1,1388 @@
+{
+ "version": 1,
+ "about": "How a biller is onboarded: what every value of the record is, and where it comes from. default: the same for every biller unless the contract says otherwise (said). contract: the contract has to say it, or a person. derived: worked out from the contract. system: the platform fills it in. Nothing in here belongs to one partner.",
+ "biller": {
+  "createdDate": {
+   "kind": "system"
+  },
+  "lastModifiedBy": {
+   "kind": "system"
+  },
+  "lastModifiedDate": {
+   "kind": "system"
+  },
+  "tenantId": {
+   "kind": "derived",
+   "how": "The country it is onboarded in."
+  },
+  "name": {
+   "kind": "contract",
+   "said": [
+    "Biller Name",
+    "Partner name",
+    "Partner",
+    "Biller"
+   ],
+   "required": true
+  },
+  "code": {
+   "kind": "derived",
+   "how": "The code of the contract. Without one it is made from the name.",
+   "said": [
+    "Biller Code",
+    "Partner identifier"
+   ]
+  },
+  "senderName": {
+   "kind": "default",
+   "value": "Airtel",
+   "note": "The other live biller has none."
+  },
+  "sortOrder": {
+   "kind": "default",
+   "value": 0
+  },
+  "alertMessage": {
+   "kind": "default",
+   "value": null
+  },
+  "circuitState": {
+   "kind": "default",
+   "value": "CLOSED",
+   "said": [
+    "Circuit State"
+   ],
+   "allowed": [
+    "CLOSED",
+    "OPEN",
+    "HALF_OPEN"
+   ]
+  },
+  "channels": {
+   "kind": "contract",
+   "said": [
+    "Channels",
+    "Channel",
+    "Supported Channels"
+   ],
+   "required": true,
+   "read": "channels"
+  },
+  "status": {
+   "kind": "default",
+   "value": "DISABLED",
+   "note": "A new biller starts switched off, whatever the contract says."
+  },
+  "retryAllowed": {
+   "kind": "default",
+   "value": true,
+   "said": [
+    "Retry Allowed"
+   ],
+   "read": "yesno"
+  },
+  "reversalAllowed": {
+   "kind": "default",
+   "value": false,
+   "said": [
+    "Reversal Allowed"
+   ],
+   "read": "yesno"
+  },
+  "callbackConfigDetails": {
+   "kind": "default",
+   "value": null
+  },
+  "retryConfigDetails": {
+   "kind": "default",
+   "value": {
+    "maxRetries": 5,
+    "delayInRetryInMs": 10000,
+    "initialInterval": 0,
+    "executionPolicy": "EXPONENTIAL",
+    "multiplier": 2,
+    "maxInterval": 1000000
+   }
+  },
+  "txnDirection": {
+   "kind": "default",
+   "value": [
+    "PUSH"
+   ],
+   "said": [
+    "Transaction Direction",
+    "Direction"
+   ],
+   "read": "direction",
+   "note": "PULL only when the contract says so. The payment is ProcessTxnPull then, and its status TxnStatusPull."
+  },
+  "categoryCode": {
+   "kind": "contract",
+   "said": [
+    "Category Code",
+    "Category"
+   ],
+   "required": true,
+   "read": "code",
+   "note": "It has to be a category code that exists in the country."
+  },
+  "routeId": {
+   "kind": "derived",
+   "how": "The code of the biller."
+  },
+  "integrationType": {
+   "kind": "default",
+   "value": "ARCHWAY",
+   "said": [
+    "Integration Type"
+   ],
+   "read": "upper",
+   "allowed": [
+    "ARCHWAY",
+    "BACKBONE"
+   ],
+   "note": "BACKBONE only when the contract says so."
+  },
+  "provisioningMode": {
+   "kind": "contract",
+   "said": [
+    "Provisioning Mode"
+   ],
+   "required": true,
+   "read": "upper",
+   "allowed": [
+    "SYNC",
+    "ASYNC"
+   ]
+  },
+  "flows": {
+   "kind": "derived",
+   "how": "The names of the API mappings."
+  },
+  "dynamicAPIMenu": {
+   "kind": "default",
+   "value": null
+  },
+  "msisdn": {
+   "kind": "contract",
+   "said": [
+    "MSISDN",
+    "Biller MSISDN",
+    "Settlement MSISDN"
+   ],
+   "required": true,
+   "read": "digits"
+  },
+  "nickName": {
+   "kind": "contract",
+   "said": [
+    "Nick Name",
+    "NickName",
+    "Nickname",
+    "Biller Nick Name"
+   ],
+   "required": true
+  },
+  "parentFlag": {
+   "kind": "default",
+   "value": false,
+   "said": [
+    "Parent Flag"
+   ],
+   "read": "yesno",
+   "note": "True only when the contract describes a parent biller."
+  },
+  "merchantType": {
+   "kind": "default",
+   "value": "ONLINE",
+   "said": [
+    "Merchant Type"
+   ],
+   "read": "upper"
+  },
+  "icon": {
+   "kind": "default",
+   "value": [
+    {}
+   ],
+   "note": "No logo. Upload the one of this biller."
+  },
+  "paymentConfirmationRequired": {
+   "kind": "default",
+   "value": false
+  },
+  "paymentConfirmationConfigDetails": {
+   "kind": "default",
+   "value": null
+  },
+  "savePartnerResponseData": {
+   "kind": "default",
+   "value": false
+  },
+  "templateForPartnerResponse": {
+   "kind": "default",
+   "value": null
+  },
+  "switchSubIdHierarchy": {
+   "kind": "default",
+   "value": null
+  },
+  "initiateTransactionReversal": {
+   "kind": "default",
+   "value": false
+  },
+  "processTxnEnquiryApiMappings": {
+   "kind": "default",
+   "value": {},
+   "note": "Only for a payment API with a name of its own: which API asks for its status."
+  },
+  "enableIsoRetry": {
+   "kind": "default",
+   "value": false
+  },
+  "forexBiller": {
+   "kind": "default",
+   "value": false
+  },
+  "application": {
+   "kind": "default",
+   "value": []
+  },
+  "children": {
+   "kind": "default",
+   "value": []
+  },
+  "paymentModes": {
+   "kind": "default",
+   "value": [
+    "AirtelMoney"
+   ],
+   "said": [
+    "Payment Modes",
+    "Payment Mode"
+   ],
+   "read": "modes"
+  },
+  "acceptsAdhoc": {
+   "kind": "default",
+   "value": false,
+   "said": [
+    "Accepts Adhoc"
+   ],
+   "read": "yesno"
+  },
+  "fetchRequirement": {
+   "kind": "derived",
+   "how": "MANDATORY when the flow has a lookup, UNSUPPORTED without one.",
+   "said": [
+    "Fetch Requirement"
+   ],
+   "read": "upper",
+   "allowed": [
+    "MANDATORY",
+    "OPTIONAL",
+    "UNSUPPORTED"
+   ]
+  },
+  "catalogSupported": {
+   "kind": "default",
+   "value": false
+  },
+  "catalogName": {
+   "kind": "default",
+   "value": null
+  },
+  "billerNumber": {
+   "kind": "default",
+   "value": null
+  },
+  "partnerFieldRules": {
+   "kind": "default",
+   "value": []
+  },
+  "transactionFlowMappings": {
+   "kind": "default",
+   "value": []
+  },
+  "confirmationMessage": {
+   "kind": "default",
+   "value": null
+  },
+  "integrationStandard": {
+   "kind": "default",
+   "value": "BILLER_STANDARD",
+   "said": [
+    "Integration Standard"
+   ],
+   "read": "upper"
+  },
+  "childFlag": {
+   "kind": "default",
+   "value": false
+  },
+  "channelPartnerNicknameMapping": {
+   "kind": "default",
+   "value": {
+    "leap": null,
+    "retailer": null,
+    "selfcare": null
+   }
+  },
+  "displayOrder": {
+   "kind": "default",
+   "value": {
+    "retailer": -1,
+    "leap": -1,
+    "selfcare": -1
+   }
+  },
+  "sendForApproval": {
+   "kind": "default",
+   "value": false
+  },
+  "dualPartnerFlag": {
+   "kind": "default",
+   "value": false
+  },
+  "paymentPartners": {
+   "kind": "default",
+   "value": null
+  },
+  "requirePartnerRuleValidation": {
+   "kind": "default",
+   "value": false
+  },
+  "paymentPartnerCodeHierarchy": {
+   "kind": "default",
+   "value": null
+  },
+  "flowSeq": {
+   "kind": "derived",
+   "how": "The lookups in the order in which they need each other, then the payment: ProcessTxn, or ProcessTxnPull when the money is pulled."
+  },
+  "customFlowSeqFlag": {
+   "kind": "default",
+   "value": false,
+   "said": [
+    "Custom Flow"
+   ],
+   "read": "yesno"
+  },
+  "customFlowSeq": {
+   "kind": "default",
+   "value": null,
+   "note": "Filled only when customFlowSeqFlag is true: the steps of each choice, by name."
+  },
+  "preCustomSeqApiFlag": {
+   "kind": "default",
+   "value": false
+  },
+  "preCustomSeqApiFlow": {
+   "kind": "default",
+   "value": {}
+  },
+  "partnerForm": {
+   "kind": "derived",
+   "how": "The code of the biller."
+  },
+  "billerByCodeAPIVersion": {
+   "kind": "default",
+   "value": "V3"
+  },
+  "paymentSourceTxnFlowMapping": {
+   "kind": "default",
+   "value": {}
+  },
+  "defaultCurrency": {
+   "kind": "derived",
+   "how": "The currency of the country.",
+   "said": [
+    "Default Currency"
+   ]
+  },
+  "supportedCurrency": {
+   "kind": "default",
+   "value": null,
+   "said": [
+    "Supported Currencies",
+    "Supported Currency"
+   ],
+   "read": "list"
+  },
+  "partnerBillFetchApi": {
+   "kind": "default",
+   "value": null
+  },
+  "translationData": {
+   "kind": "default",
+   "value": null
+  },
+  "apis": {
+   "kind": "derived",
+   "how": "One for each API of the contract that belongs to a flow."
+  },
+  "route": {
+   "kind": "derived",
+   "how": "See route."
+  },
+  "account": {
+   "kind": "derived",
+   "how": "See account."
+  },
+  "schedule": {
+   "kind": "default",
+   "value": []
+  },
+  "metadata": {
+   "kind": "derived",
+   "how": "See metadata."
+  }
+ },
+ "mapping": {
+  "seq": {
+   "kind": "derived",
+   "how": "0, or the place of the call when one API makes several calls to the partner."
+  },
+  "url": {
+   "kind": "derived",
+   "how": "/ and the name of the API in small letters: /lookup-details. Empty with BACKBONE."
+  },
+  "notificationTemplateNameSuccess": {
+   "kind": "default",
+   "value": null
+  },
+  "notificationTemplateNameFailure": {
+   "kind": "default",
+   "value": null
+  },
+  "reqMultiNotification": {
+   "kind": "default",
+   "value": false
+  },
+  "successNotificationList": {
+   "kind": "default",
+   "value": []
+  },
+  "failureNotificationList": {
+   "kind": "default",
+   "value": []
+  },
+  "tenantId": {
+   "kind": "derived",
+   "how": "The country."
+  },
+  "integrationType": {
+   "kind": "derived",
+   "how": "The one of the biller."
+  },
+  "partnerFlowName": {
+   "kind": "derived",
+   "how": "Only with BACKBONE: the flow name of the template."
+  },
+  "status": {
+   "kind": "default",
+   "value": "ENABLED"
+  },
+  "requestConfiguration": {
+   "kind": "default",
+   "value": null
+  },
+  "reqLookupAsyncEnquiry": {
+   "kind": "default",
+   "value": false
+  },
+  "successLookupAsyncEnquiryFlow": {
+   "kind": "default",
+   "value": null
+  },
+  "failedLookupAsyncEnquiryFlow": {
+   "kind": "default",
+   "value": null
+  },
+  "skipAPISequence": {
+   "kind": "default",
+   "value": false
+  },
+  "asyncLookupEnabled": {
+   "kind": "default",
+   "value": false
+  },
+  "auxData": {
+   "kind": "default",
+   "value": null
+  },
+  "passthrough": {
+   "kind": "derived",
+   "how": "See passthrough. None with BACKBONE."
+  }
+ },
+ "passthrough": {
+  "name": {
+   "kind": "derived",
+   "how": "{code}-{api}-{seq}"
+  },
+  "domain": {
+   "kind": "contract",
+   "required": true,
+   "note": "The host of the partner’s address, for the environment."
+  },
+  "apiUrl": {
+   "kind": "derived",
+   "how": "The path of the partner’s address, up to its first part that changes."
+  },
+  "requestUrl": {
+   "kind": "derived",
+   "how": "The url of the API mapping."
+  },
+  "appVersion": {
+   "kind": "default",
+   "value": "1.0.0"
+  },
+  "buildNumber": {
+   "kind": "default",
+   "value": "1"
+  },
+  "description": {
+   "kind": "derived",
+   "how": "What the contract says the API is for."
+  },
+  "method": {
+   "kind": "default",
+   "value": "POST",
+   "note": "Always POST: our own call. The method of the partner is in the template."
+  },
+  "valid": {
+   "kind": "default",
+   "value": true
+  },
+  "serviceUrlType": {
+   "kind": "default",
+   "value": "PUBLIC"
+  },
+  "serviceId": {
+   "kind": "default",
+   "value": [
+    "switches_biller_switch_web"
+   ]
+  },
+  "routeId": {
+   "kind": "derived",
+   "how": "The code of the biller."
+  },
+  "config": {
+   "kind": "derived",
+   "how": "transformation {flowName, tenantId}. accessRequestParams is true when the partner answers with a list that has no object around it."
+  },
+  "transformURL": {
+   "kind": "derived",
+   "how": "True when the partner’s address has parts that change, or when nothing but the address is sent (GET)."
+  },
+  "transformHeader": {
+   "kind": "default",
+   "value": false
+  },
+  "skipResBodyTransformation": {
+   "kind": "default",
+   "value": false
+  },
+  "skipReqBodyTransformation": {
+   "kind": "default",
+   "value": false
+  },
+  "useRewritePathAsApiUrl": {
+   "kind": "default",
+   "value": false
+  },
+  "skipEncryption": {
+   "kind": "default",
+   "value": false
+  },
+  "permissions": {
+   "kind": "default",
+   "value": null
+  },
+  "deleted": {
+   "kind": "default",
+   "value": false
+  },
+  "ipsAllowed": {
+   "kind": "default",
+   "value": null
+  },
+  "usePassthroughDomain": {
+   "kind": "default",
+   "value": false
+  },
+  "callMockApi": {
+   "kind": "default",
+   "value": false
+  },
+  "mockFlowName": {
+   "kind": "default",
+   "value": null
+  },
+  "vpnRoute": {
+   "kind": "default",
+   "value": false
+  },
+  "template": {
+   "kind": "derived",
+   "how": "See template."
+  }
+ },
+ "template": {
+  "updatedAt": {
+   "kind": "system"
+  },
+  "reason": {
+   "kind": "system"
+  },
+  "flowName": {
+   "kind": "derived",
+   "how": "{code}-{code}-{api}-{seq}"
+  },
+  "url": {
+   "kind": "derived",
+   "how": "With transformURL: the path with our fields in it. Otherwise the domain."
+  },
+  "httpMethod": {
+   "kind": "derived",
+   "how": "The method of the partner."
+  },
+  "headers": {
+   "kind": "default",
+   "value": {}
+  },
+  "requestTransformationType": {
+   "kind": "derived",
+   "how": "From JSON to what the partner takes: JSON, XML or ISO."
+  },
+  "responseTransformationType": {
+   "kind": "derived",
+   "how": "From what the partner answers to JSON."
+  },
+  "headerTemplate": {
+   "kind": "default",
+   "value": ""
+  },
+  "requestTemplate": {
+   "kind": "derived",
+   "how": "Generated from the partner’s request."
+  },
+  "responseTemplate": {
+   "kind": "derived",
+   "how": "Generated from the partner’s answers. Lookup: st, msgid, msg, additionalInfo. Payment, status and reversal: st, msgid, msg, txnRes."
+  },
+  "requestInput": {
+   "kind": "derived",
+   "how": "The sample of our request."
+  },
+  "responsePayload": {
+   "kind": "derived",
+   "how": "The answer in the contract."
+  },
+  "idealRequestOutput": {
+   "kind": "derived",
+   "how": "The request in the contract."
+  },
+  "responseIdealResponse": {
+   "kind": "derived",
+   "how": "What our answer should be."
+  },
+  "requireValidation": {
+   "kind": "default",
+   "value": true,
+   "note": "Two of ten templates of the reference have false."
+  },
+  "tenantId": {
+   "kind": "derived",
+   "how": "The country."
+  },
+  "preProcessingScript": {
+   "kind": "default",
+   "value": null
+  },
+  "preProcessingScriptType": {
+   "kind": "default",
+   "value": null
+  },
+  "postProcessingScript": {
+   "kind": "default",
+   "value": null
+  },
+  "postProcessingScriptType": {
+   "kind": "default",
+   "value": null
+  },
+  "downstreamName": {
+   "kind": "derived",
+   "how": "The code of the biller."
+  },
+  "status": {
+   "kind": "default",
+   "value": "ENABLED"
+  },
+  "connectionType": {
+   "kind": "default",
+   "value": "REST"
+  },
+  "connectionDetails": {
+   "kind": "default",
+   "value": {}
+  },
+  "application": {
+   "kind": "default",
+   "value": [
+    "Biller"
+   ]
+  },
+  "namespace": {
+   "kind": "default",
+   "value": "MFS"
+  },
+  "inboundContract": {
+   "kind": "default",
+   "value": null
+  },
+  "outboundContract": {
+   "kind": "default",
+   "value": null
+  },
+  "serviceContract": {
+   "kind": "default",
+   "value": null
+  },
+  "setHeaderTemplateNull": {
+   "kind": "default",
+   "value": null
+  },
+  "setRequestTemplateNull": {
+   "kind": "default",
+   "value": null
+  },
+  "setResponseTemplateNull": {
+   "kind": "default",
+   "value": null
+  },
+  "serviceNames": {
+   "kind": "default",
+   "value": null
+  }
+ },
+ "formMapping": {
+  "groupName": {
+   "kind": "derived",
+   "how": "{code}_{api}"
+  },
+  "status": {
+   "kind": "default",
+   "value": "ENABLED"
+  },
+  "form": {
+   "kind": "derived",
+   "how": "See form."
+  }
+ },
+ "form": {
+  "updatedAt": {
+   "kind": "system"
+  },
+  "reason": {
+   "kind": "system"
+  },
+  "fields": {
+   "kind": "derived",
+   "how": "What the customer has to give, or what an earlier answer gives."
+  },
+  "tenantId": {
+   "kind": "derived",
+   "how": "The country."
+  },
+  "application": {
+   "kind": "default",
+   "value": []
+  },
+  "namespace": {
+   "kind": "default",
+   "value": "MFS"
+  },
+  "serviceNames": {
+   "kind": "default",
+   "value": null
+  },
+  "status": {
+   "kind": "default",
+   "value": "ENABLED"
+  }
+ },
+ "formField": {
+  "name": {
+   "kind": "derived",
+   "how": "The last part of parentHierarchy."
+  },
+  "parentHierarchy": {
+   "kind": "derived",
+   "how": "Where the value stands in our request."
+  },
+  "contentDescription": {
+   "kind": "default",
+   "value": null
+  },
+  "defaultValue": {
+   "kind": "default",
+   "value": null
+  },
+  "label": {
+   "kind": "derived",
+   "how": "“Enter …” or “Choose …”. The contract can give the text."
+  },
+  "dynamicLabelInfo": {
+   "kind": "default",
+   "value": {
+    "prevFlowName": null,
+    "dynamicLabelHierarchy": null,
+    "translationData": null
+   }
+  },
+  "icon": {
+   "kind": "default",
+   "value": null
+  },
+  "hint": {
+   "kind": "derived",
+   "how": "The label."
+  },
+  "type": {
+   "kind": "derived",
+   "how": "string, number, or array for a choice from an earlier answer."
+  },
+  "regex": {
+   "kind": "derived",
+   "how": "Only a pattern that the contract gives."
+  },
+  "style": {
+   "kind": "default",
+   "value": null
+  },
+  "deepLink": {
+   "kind": "default",
+   "value": null
+  },
+  "customStyle": {
+   "kind": "default",
+   "value": null
+  },
+  "actions": {
+   "kind": "default",
+   "value": null
+  },
+  "clientValidations": {
+   "kind": "default",
+   "value": null
+  },
+  "bindExpression": {
+   "kind": "default",
+   "value": null
+  },
+  "showExpression": {
+   "kind": "derived",
+   "how": "\"true\" when the customer sees it."
+  },
+  "disableExpression": {
+   "kind": "default",
+   "value": null
+  },
+  "callableApi": {
+   "kind": "default",
+   "value": true
+  },
+  "editable": {
+   "kind": "derived",
+   "how": "True when the customer fills it in."
+  },
+  "prefetch": {
+   "kind": "default",
+   "value": false
+  },
+  "duration": {
+   "kind": "default",
+   "value": null
+  },
+  "unit": {
+   "kind": "default",
+   "value": null
+  },
+  "multiple": {
+   "kind": "default",
+   "value": false
+  },
+  "classType": {
+   "kind": "default",
+   "value": null
+  },
+  "dataType": {
+   "kind": "derived",
+   "how": "BIGDECIMAL for an amount, STRING otherwise."
+  },
+  "mandatory": {
+   "kind": "derived",
+   "how": "As the contract says. True when it says nothing."
+  },
+  "skipValidation": {
+   "kind": "derived",
+   "how": "True for what comes from an earlier answer."
+  },
+  "fieldMin": {
+   "kind": "contract"
+  },
+  "fieldMax": {
+   "kind": "contract"
+  },
+  "javaPattern": {
+   "kind": "derived",
+   "how": "The regex."
+  },
+  "constantName": {
+   "kind": "default",
+   "value": null
+  },
+  "displayOrder": {
+   "kind": "derived",
+   "how": "Its place in the form, from 1."
+  },
+  "tag": {
+   "kind": "default",
+   "value": null
+  },
+  "optionsUrl": {
+   "kind": "default",
+   "value": null
+  },
+  "keyPadType": {
+   "kind": "default",
+   "value": null
+  },
+  "javaScriptPattern": {
+   "kind": "default",
+   "value": null
+  },
+  "expression": {
+   "kind": "default",
+   "value": null
+  },
+  "castExpression": {
+   "kind": "default",
+   "value": null
+  },
+  "status": {
+   "kind": "default",
+   "value": "ENABLED"
+  },
+  "modelName": {
+   "kind": "default",
+   "value": null
+  },
+  "filterExpression": {
+   "kind": "default",
+   "value": null
+  },
+  "prevResKeyListParentHierarchy": {
+   "kind": "derived",
+   "how": "Where each value of the chosen item goes in our request."
+  },
+  "prevResKeyList": {
+   "kind": "derived",
+   "how": "All values that the chosen item gives."
+  },
+  "multiplePrevResKeys": {
+   "kind": "derived",
+   "how": "True when one choice gives several values."
+  },
+  "excludedChannels": {
+   "kind": "default",
+   "value": []
+  },
+  "enumerationValues": {
+   "kind": "default",
+   "value": null
+  },
+  "precision": {
+   "kind": "default",
+   "value": null
+  },
+  "allowedKeys": {
+   "kind": "default",
+   "value": null
+  },
+  "translationData": {
+   "kind": "default",
+   "value": null
+  },
+  "uiParentHierarchy": {
+   "kind": "default",
+   "value": null
+  },
+  "updatedAt": {
+   "kind": "default",
+   "value": null
+  },
+  "requireLookup": {
+   "kind": "default",
+   "value": false
+  },
+  "errorMessage": {
+   "kind": "default",
+   "value": null
+  },
+  "resSeq": {
+   "kind": "default",
+   "value": null
+  },
+  "nestedForm": {
+   "kind": "default",
+   "value": null
+  },
+  "requirePrevResData": {
+   "kind": "derived",
+   "how": "True when an earlier answer gives the value."
+  },
+  "prevFlowName": {
+   "kind": "derived",
+   "how": "The API of that answer."
+  },
+  "prevResKey": {
+   "kind": "derived",
+   "how": "The name of the value there."
+  },
+  "prevResDisplayKey": {
+   "kind": "derived",
+   "how": "What the customer reads in the list."
+  },
+  "prevResKeyType": {
+   "kind": "derived",
+   "how": "Array for a list, String otherwise."
+  },
+  "prevResKeyHierarchy": {
+   "kind": "derived",
+   "how": "Where it stands in our answer: additionalInfo, additionalInfo.<list>, or additionalInfo.lookupRequest for what was asked before."
+  },
+  "requireNestedForms": {
+   "kind": "default",
+   "value": false
+  },
+  "formFieldCategory": {
+   "kind": "default",
+   "value": null
+  },
+  "customFlowForm": {
+   "kind": "default",
+   "value": false
+  },
+  "enumerated": {
+   "kind": "default",
+   "value": false
+  },
+  "parent": {
+   "kind": "default",
+   "value": false
+  },
+  "visible": {
+   "kind": "derived",
+   "how": "As showExpression."
+  }
+ },
+ "route": {
+  "routeId": {
+   "kind": "derived",
+   "how": "The code of the biller."
+  },
+  "predicates": {
+   "kind": "derived",
+   "how": "Path: {prefix}/{code}/**"
+  },
+  "filters": {
+   "kind": "derived",
+   "how": "RewritePath and CircuitBreaker. AuthenticationFilter only for a user and a password."
+  },
+  "uri": {
+   "kind": "derived",
+   "how": "The domain of the partner."
+  },
+  "order": {
+   "kind": "default",
+   "value": 0
+  },
+  "metadata": {
+   "kind": "default",
+   "value": {
+    "circuitConfig": {
+     "timeLimiterConfig": {
+      "timeoutDuration": 300,
+      "cancelRunningFuture": false
+     },
+     "circuitBreakerConfig": {
+      "failureRateThreshold": 500,
+      "permittedNumberOfCallsInHalfOpenState": 100,
+      "slidingWindowSize": 100,
+      "slidingWindowType": "COUNT_BASED",
+      "minimumNumberOfCalls": 5,
+      "writableStackTraceEnabled": false,
+      "waitDurationInOpenState": 600,
+      "automaticTransitionFromOpenToHalfOpenEnabled": true,
+      "slowCallRateThreshold": 1000,
+      "slowCallDurationThreshold": 600
+     }
+    },
+    "sslCertificatesConfig": null,
+    "connect-timeout": "25000",
+    "response-timeout": "25000",
+    "addPayloadInResponseHeaders": false,
+    "isVpnRoute": false,
+    "addDigitalSignature": false,
+    "addVerifySignature": false
+   }
+  },
+  "active": {
+   "kind": "default",
+   "value": true
+  },
+  "namespace": {
+   "kind": "default",
+   "value": "Biller"
+  },
+  "passthroughURLList": {
+   "kind": "derived",
+   "how": "All pass-throughs of the API mappings."
+  }
+ },
+ "account": {
+  "createdDate": {
+   "kind": "system"
+  },
+  "lastModifiedBy": {
+   "kind": "system"
+  },
+  "lastModifiedDate": {
+   "kind": "system"
+  },
+  "tenantId": {
+   "kind": "derived",
+   "how": "The country."
+  },
+  "addressType": {
+   "kind": "default",
+   "value": "ALIAS"
+  },
+  "address": {
+   "kind": "derived",
+   "how": "The code of the biller."
+  },
+  "accountType": {
+   "kind": "default",
+   "value": "NICKNAME"
+  },
+  "details": {
+   "kind": "derived",
+   "how": "msisdn and nickName of the biller, and the rest of accountDetails."
+  },
+  "status": {
+   "kind": "default",
+   "value": "ENABLED"
+  },
+  "subAddress": {
+   "kind": "default",
+   "value": null
+  }
+ },
+ "accountDetails": {
+  "IdType": {
+   "kind": "default",
+   "value": "AlphaNumeric"
+  },
+  "msisdn": {
+   "kind": "derived",
+   "how": "msisdn of the biller."
+  },
+  "product": {
+   "kind": "default",
+   "value": null
+  },
+  "nickName": {
+   "kind": "derived",
+   "how": "nickName of the biller."
+  },
+  "accountNo": {
+   "kind": "default",
+   "value": null
+  },
+  "branchCode": {
+   "kind": "default",
+   "value": null
+  },
+  "APCIdLength": {
+   "kind": "default",
+   "value": "20",
+   "note": "Seen with one live biller only."
+  },
+  "secNickName": {
+   "kind": "default",
+   "value": null
+  },
+  "nickNameAlias": {
+   "kind": "default",
+   "value": null
+  },
+  "bankProductCode": {
+   "kind": "default",
+   "value": "MPAY",
+   "note": "Seen with one live biller only."
+  },
+  "failureConfirmationRequired": {
+   "kind": "default",
+   "value": "false"
+  },
+  "successConfirmationRequired": {
+   "kind": "default",
+   "value": "false"
+  },
+  "reversalConfirmationRequired": {
+   "kind": "default",
+   "value": "false"
+  }
+ },
+ "metadata": {
+  "createdBy": {
+   "kind": "system"
+  },
+  "createdAt": {
+   "kind": "system"
+  },
+  "code": {
+   "kind": "derived",
+   "how": "The code of the biller."
+  },
+  "name": {
+   "kind": "derived",
+   "how": "The name of the biller."
+  },
+  "env": {
+   "kind": "system"
+  },
+  "tenantId": {
+   "kind": "derived",
+   "how": "The country."
+  }
+ },
+ "words": {
+  "channels": {
+   "selfcare": [
+    "selfcare",
+    "self care",
+    "self-care"
+   ],
+   "retailer": [
+    "retailer"
+   ],
+   "leap": [
+    "leap"
+   ],
+   "partner-portal": [
+    "partner portal",
+    "partner-portal"
+   ]
+  },
+  "modes": {
+   "AirtelMoney": [
+    "airtel money",
+    "airtelmoney"
+   ]
+  },
+  "same": [
+   [
+    "customername",
+    "fullname",
+    "accountname",
+    "clientname",
+    "customerfullname",
+    "accountholdername",
+    "subscribername"
+   ]
+  ]
+ },
+ "apiNames": {
+  "_": "Names that live billers use, and the words of a contract for them. The first that fits is taken and marked. Presets keep their own name.",
+  "ReverseTxn": [
+   "refund",
+   "reverse",
+   "reversal"
+  ],
+  "MiniStatement": [
+   "mini statement",
+   "ministatement"
+  ],
+  "FullAccountStatement": [
+   "statement"
+  ],
+  "BalanceInquiry": [
+   "balance"
+  ],
+  "AccountDeletion": [
+   "delete account",
+   "close account",
+   "account deletion"
+  ],
+  "ListCard": [
+   "list cards",
+   "list card"
+  ],
+  "GetLimits": [
+   "get limits",
+   "fetch limits"
+  ],
+  "UpdateLimits": [
+   "update limits",
+   "change limits"
+  ],
+  "GetRestrictions": [
+   "get restrictions"
+  ],
+  "SwitchRestrictions": [
+   "switch restrictions"
+  ],
+  "UpgradeProfile": [
+   "upgrade profile",
+   "update profile",
+   "upgrade account"
+  ]
+ },
+ "ourOwn": {
+  "_": "Fields of our request that the platform fills. The customer is never asked for them.",
+  "starts": [
+   "txn.",
+   "payer.account.",
+   "payer.msisdn",
+   "payee."
+  ],
+  "names": [
+   "msisdn",
+   "channel",
+   "tenantId",
+   "country",
+   "currency",
+   "payer.txnAmount.currency",
+   "customerParameters.user_id",
+   "transactionId",
+   "externalTxnId"
+  ]
+ },
+ "authentication": {
+  "BASIC_AUTH": {
+   "username": null,
+   "password": null,
+   "tokenCacheTtl": "172800",
+   "basicAuthTokenPrefix": "Basic ",
+   "tokenHeaderFieldName": "Authorization",
+   "authenticationType": "BASIC_AUTH"
+  }
+ }
+}

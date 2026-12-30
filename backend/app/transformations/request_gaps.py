@@ -169,13 +169,15 @@ def _of_every_call(name, row, rule, text, number=False):
     return True
 
 
-def fill(rows, ours, fields, values, preset, said=(), made=(), asked=None, reads=None, meaning=None, looked_up=()):
+def fill(rows, ours, fields, values, preset, said=(), made=(), asked=None, reads=None, meaning=None, looked_up=(), given=()):
     """(our request, the paths that were added to it). rows are changed in place.
 
     rows: {partner field: mapping row} of the first matching; fields: the partner's field table; values: its sample; said: what the plan is sure of;
     made: the fields whose value in the sample is nobody's, such as 0 for "a number"; asked: {partner field: what it is} for what nothing of ours can be, by its description;
     reads: {partner field: what it is} where the description leaves no doubt; meaning: fills rows that are still open by what they mean, before anything is added to our request.
-    looked_up: names that another API of the document gives, such as projectId: what stands there is nothing of ours."""
+    looked_up: names that another API of the document gives, such as projectId: what stands there is nothing of ours.
+    given: names of numbers that the partner gave this payment when it was made, such as referenceCode. Our own number is never one of them."""
+    looked_up = {*looked_up, *given}
     asked, reads = asked or {}, reads or {}
     ours, added = copy.deepcopy(ours), []
     described, rules = {f.path: f.description or '' for f in fields if f.path}, {f.path: f for f in fields if f.path}
@@ -199,7 +201,7 @@ def fill(rows, ours, fields, values, preset, said=(), made=(), asked=None, reads
                 row.pop('fixed', None)
                 before.add(name)
     for name, row in rows.items():
-        if _leaf(name) in looked_up and name not in said and (not row.get('source_field') or row.get('check') and part_of(row['source_field'])[0] in ('reference', 'account', 'biller code', '')):
+        if _leaf(name) in looked_up and name not in said and (not row.get('source_field') or _leaf(name) in given or row.get('check') and part_of(row['source_field'])[0] in ('reference', 'account', 'biller code', '')):
             row.update(source_field='', check=True)
             row.pop('fixed', None)
             before.add(name)

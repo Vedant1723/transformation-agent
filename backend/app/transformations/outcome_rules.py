@@ -26,6 +26,7 @@ class Sense:
     said: str = ''                                # The words of the document.
     left: list = field(default_factory=list)      # The values that nobody can read.
     live: int = 0                                 # How many partners that are live say it, when the document does not.
+    accepted: bool = False                        # Nothing is paid yet, whatever it answers: “done” is then a payment that was taken on.
 
     def of(self, kind):
         return [one for one, what in zip(self.values, self.kinds) if what == kind]
@@ -81,6 +82,21 @@ def sensed(name, values, shown, makes=False, taught=None):
     used = [how for how, kind in zip(sure, kinds) if kind in ('done', 'waits', 'refused')]
     text = ', '.join(shown_as(one) + (f' = {one["means"]}' if one['means'] else '') for one in values)
     return Sense(name, values, kinds, min(used), text, [shown_as(one) for one, kind in zip(values, kinds) if kind in ('', 'other')])
+
+
+def taken_on(name, values, shown):
+    """The Sense of an answer that only says that a payment was taken on: 00 = queued, 25 = the bank is not known. None when a value means that it was paid, or when that is not sure.
+
+    A state in a word, such as PENDING, says it itself and is read elsewhere. This is for a code that looks like a success."""
+    if shown in ('', None) or str(shown).strip().lower() in KNOWN['waits'] | KNOWN['refused'] or len(values) < 2:
+        return None
+    judged = values_.judged(values)
+    kinds = [kind if how >= values_.SURE - .1 else '' for _, kind, how in judged]
+    mine = [kind for one, kind in zip(values, kinds) if values_.holds(one, shown)]
+    if mine != ['waits'] or 'done' in kinds or '' in kinds or 'refused' not in kinds:
+        return None
+    text = ', '.join(shown_as(one) + (f' = {one["means"]}' if one['means'] else '') for one in values)
+    return Sense(name, values, ['done' if kind == 'waits' else kind for kind in kinds], min(how for *_, how in judged), text, accepted=True)
 
 
 def from_live(name, values, partners):

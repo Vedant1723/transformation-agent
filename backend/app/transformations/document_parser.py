@@ -11,7 +11,7 @@ from urllib.parse import parse_qsl
 from lxml import etree
 
 from app.core.observability import traced
-from app.transformations import document_address, document_braces, document_codes, document_curl, document_iso, document_kind, document_links, document_names, document_parameters, document_partner, document_prose, document_shared, document_specs as specs
+from app.transformations import document_standard, document_address, document_braces, document_codes, document_curl, document_iso, document_kind, document_links, document_names, document_parameters, document_partner, document_prose, document_shared, document_specs as specs
 from app.transformations.document_payloads import (STATUS_NAMES, balanced, canonical, find_payloads, looks_failed, looks_like_response,  # noqa: F401 - the module's public names
                                                    new_operation, ocr_repair, parse_json)
 from app.transformations.document_reader import read
@@ -414,7 +414,12 @@ def as_text(name, blocks, sheet=False):
         block.text = document_links.plain(document_links.closed(block.text))
         block.rows = [[document_links.plain(document_links.closed(cell)) if cell else cell for cell in row] for row in block.rows]
     blocks = document_links.over_pages(document_braces.mended(blocks))
-    operations, problems, heading, preamble = Sections(blocks).read()
+    standard = document_standard.read(blocks) if document_standard.fits(blocks) else None
+    if standard and standard['operations']:
+        operations, heading, preamble = standard['operations'], '', []
+        problems = [f"“{name}” is in the list of APIs, but nothing else is written about it." for name in standard['missing']]
+    else:
+        standard, (operations, problems, heading, preamble) = None, Sections(blocks).read()
     from app.transformations import document_facts  # It needs the plan, which needs this module.
     said_where = document_facts.passages(blocks)
     if longer:
@@ -438,7 +443,7 @@ def as_text(name, blocks, sheet=False):
     # Sections that gave nothing; one that only holds, say, the authentication line was used.
     left_out = [section['name'] for section, lines in zip(others, used) if section.get('text') and not lines]
     general = said(preamble) + [line for lines in used for line in lines]
-    return {'operations': operations, 'problems': problems, 'title': heading, 'left_out': left_out, 'running': running, 'passages': said_where, 'lines': [line for block in blocks for line in document_address.lines_of(block)], 'links': document_address.links_of(blocks),
+    return {'operations': operations, 'problems': problems, 'title': heading, 'left_out': left_out, 'running': running, 'settings': (standard or {}).get('settings') or {}, 'passages': said_where, 'lines': [line for block in blocks for line in document_address.lines_of(block)], 'links': document_address.links_of(blocks),
             'text': general + [line for item in operations for block in item.get('text') or [] for line in useful(block)]}
 
 
@@ -625,5 +630,9 @@ def parse_document(filename, data):
     document = Document({'partner': partner or re.sub(r'[_\s]+', ' ', re.split(r'[\\/]', filename)[-1].rsplit('.', 1)[0]).strip()[:60] or filename[:60],
             'filename': filename, 'kind': documents[0][1] if len(documents) == 1 else 'archive', 'operations': copy.deepcopy(operations), 'warnings': together(dict.fromkeys(problems)), 'text': redact_text(text[:MOST_TEXT]),
             'domains': domains, 'leftOut': [name for part in found for name in part['left_out']][:40]})
+    settings = next((part['settings'] for part in found if part.get('settings')), None)
+    if settings:
+        document['settings'] = settings
+        document['partner'] = next((settings[name] for name in ('Partner name', 'Biller Name') if isinstance(settings.get(name), str)), document['partner'])
     document.passages = [one for part in found for one in part.get('passages') or []]
     return document

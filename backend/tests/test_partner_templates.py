@@ -193,7 +193,7 @@ def test_a_documented_result_code_is_quoted(client):  # noqa: F811
 
 def test_an_answer_that_only_has_a_list(client):  # noqa: F811
     data = onboard(client, 'LookupDetails', response={'tariffs': [{'code': 'A', 'price': 5}]})
-    assert status_of(data) == ('=SUCCESS', True) and data['open'] == ['status']
+    assert status_of(data) == ('SUCCESS when code is there, otherwise FAILED', True) and data['open'] == ['status']  # Nothing in it is no success.
 
 
 STATES = {'status': ['pending', 'unconfirmed', 'succeeded', 'failed', 'expired']}
