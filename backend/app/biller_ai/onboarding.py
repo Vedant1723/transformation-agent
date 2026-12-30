@@ -17,7 +17,7 @@ from app.biller_ai import config, countries, sculpt
 from app.core.observability import traced
 from app.freemarker.explain import Story
 from app.schemas.onboarding import OnboardRequest
-from app.services import onboarding, own_format
+from app.services import onboarding, own_format, template_work
 from app.transformations import matching
 from app.transformations.meaning import words
 
@@ -216,41 +216,80 @@ def _in_order(found):
     return done
 
 
+def _answered(one, answers):
+    """The key of a person's answer about this API, or ''. Two APIs of a contract can have one name, so its id counts first."""
+    return next((key for key in (f'api:{one.get("id")}', f'api:{one["name"]}') if key in answers), '')
+
+
+def _preset_of(name):
+    """The standard API that a name of the platform stands for: ProcessTxnPull and LookupDetails2 are one of ours."""
+    plain = re.sub(r'\d+$', '', re.sub(r'Pull(?=\d*$)', '', name))
+    return plain if plain in PRESETS else None
+
+
+def _as_named(name, operation):
+    """The operation as the API that a person said it is. A plan that was made for another one is not followed."""
+    preset = _preset_of(name)
+    if preset == operation.get('preset') or name.startswith(REVERSE):
+        return operation
+    return {**operation, 'preset': preset, 'plan': {'about': (operation.get('plan') or {}).get('about') or {'name': operation['name']}, 'evidence': (operation.get('plan') or {}).get('evidence')}}
+
+
 def name_apis(operations, answers, direction, report):
-    """[(name, operation)] in the order of the flow. answers: {'api:<name in the contract>': our name, or None to leave it out}."""
-    calls = [one for one in operations if _is_callback(one) and f'api:{one["name"]}' not in answers]
-    operations = [one for one in operations if one not in calls]
-    for one in calls:
-        report.check('callbackConfigDetails', f'The partner calls us with “{one["name"]}”. It is no API of a flow, and no live biller that is known shows how it is set up here.')
-    of = {preset: [one for one in operations if one.get('preset') == preset and f'api:{one["name"]}' not in answers] for preset in PRESETS}
+    """([(name, operation)] in the order of the flow, [(operation, why it is left out)]).
+
+    answers: {'api:<id or name in the contract>': our name, or None to leave it out}."""
+    found, out, rest, taken = [], [], [], set()
+    for one in operations:
+        key = _answered(one, answers)
+        if not key:
+            rest.append(one)
+        elif not answers[key]:
+            out.append((one, 'You left it out.'))
+        else:
+            name = str(answers[key])
+            if not re.fullmatch(r'[A-Za-z]\w{0,59}', name):
+                raise HTTPException(422, f'“{name[:60]}” cannot be the name of an API.')
+            if name in taken:
+                raise HTTPException(422, f'Two APIs have the name {name}.')
+            taken.add(name)
+            found.append((name, _as_named(name, one)))
+
+    def free(name):
+        """The name, or the next one of its kind that nobody has."""
+        mine = next(one for one in (name, *(f'{name}{n}' for n in range(1, 500))) if one not in taken)
+        taken.add(mine)
+        return mine
+    of = {preset: [] for preset in PRESETS}
+    others = []
+    for one in rest:
+        if _is_callback(one):
+            out.append((one, 'The partner calls us with it, so it is in no flow.'))
+            report.check('callbackConfigDetails', f'The partner calls us with “{one["name"]}”. It is no API of a flow, and no live biller that is known shows how it is set up here.')
+        else:
+            of.get(one.get('preset'), others).append(one)
     of[LOOKUP] = _in_order(of[LOOKUP])
-    # When the money is pulled, the platform calls the payment and its status ProcessTxnPull and TxnStatusPull.
-    called = {preset: f'{preset}Pull' if direction == ['PULL'] and preset in (PAY, STATUS) else preset for preset in PRESETS}
-    found = [(called[preset] + (str(n) if n else ''), one) for preset in PRESETS for n, one in enumerate(of[preset])]
+    for preset in PRESETS:
+        # When the money is pulled, the platform calls the payment and its status ProcessTxnPull and TxnStatusPull.
+        called = f'{preset}Pull' if direction == ['PULL'] and preset in (PAY, STATUS) else preset
+        found += [(free(called), one) for one in of[preset]]
     for preset in (PAY, STATUS):
         if len(of[preset]) > 1:
             report.check('apis', f'The contract has {len(of[preset])} APIs for {preset}: {", ".join(one["name"] for one in of[preset])}. The flow uses the first.')
-    for one in operations:
+    for one in others:
         key = f'api:{one["name"]}'
-        if key in answers:
-            if answers[key]:
-                if not re.fullmatch(r'\w{1,60}', str(answers[key])):
-                    raise HTTPException(422, f'“{str(answers[key])[:60]}” cannot be the name of an API.')
-                found.append((answers[key], one))
-        elif one.get('preset') in PRESETS:
-            continue
-        elif _is_login(one):
-            report.derived.append({'field': key, 'value': None, 'how': 'It only gives a token. The route takes care of that, so it is in no flow.'})
+        if _is_login(one):
+            out.append((one, 'It only gives a token. The route takes care of that, so it is in no flow.'))
+            report.derived.append({'field': key, 'value': None, 'how': out[-1][1]})
         elif name := _by_words(one):
+            name = free(name)
             found.append((name, one))
             report.check(f'apis.{name}', f'“{one["name"]}” does what other billers call {name}. Is that the name here?', name)
         else:
+            out.append((one, 'None of our APIs does what it does.'))
             report.ask(key, f'None of our APIs does what “{one["name"]}” does, so it is left out. Under which name does the platform call it?')
-    twice = {name for name, _ in found if [other for other, _ in found].count(name) > 1}
-    if twice:
-        raise HTTPException(422, f'Two APIs have the name {", ".join(sorted(twice))}.')
     order = lambda item: next((i for i, start in enumerate((LOOKUP, PAY, STATUS)) if item[0].startswith(start)), 9)
-    return sorted(found, key=order)
+    return sorted(found, key=order), out
 
 
 def _side(side):
@@ -275,8 +314,50 @@ def _made_of(side, part):
         return result.output
 
 
-def _generated(name, operation, opco, user, db, report):
-    """(the templates of an API as the generator makes them, whether its answer is a bare list)."""
+def _moves(url):
+    return bool(re.search(r'<#|\$\{', url or ''))
+
+
+def _verified(name, given, report):
+    """What a person made of the templates of an API. They are taken as they are, and read again for the forms."""
+    made = {'problems': {}}
+    for side in ('request', 'response'):
+        part = given.get(side)
+        if part is None:
+            continue
+        view = template_work.open_part(part)
+        if not view.get('unreadable'):
+            for row in view['rows']:
+                if (part.notes.get(row['target_field']) or {}).get('reason') == matching.SECRET and row.get('check'):
+                    report.ask(f'apis.{name}.{side}.{row["target_field"]}', SECRET_WANTED)
+        elif side == 'request':
+            report.check(f'apis.{name}.form', 'The request template can only be read as code here, so check that its form has every field.')
+        if view['test']['status'] == 'failed':
+            report.ask(f'apis.{name}.{side}', _sentence(f'Its template goes wrong with its sample: {view["test"]["error"]}'[:300]))
+        made[side] = {'source': part.source, 'target': part.target, 'source_format': part.source_format, 'target_format': part.target_format, 'headers': part.headers, 'properties': part.properties,
+                      'shown': part.target or view['test'].get('output') or '',
+                      'result': {'template': part.template, 'mappings': view['rows'], **({'url': part.url} if side == 'request' and _moves(part.url) else {})}}
+    return made
+
+
+SECRET_WANTED = 'The partner wants a secret in the message. It is never taken from a contract, and it should not stand in a template. Where does it come from?'
+
+
+def _text(value):
+    return '' if value in (None, '') else value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
+
+
+def _of_this_biller(source, target, code, opco):
+    """Our sample is one of another country and of nobody. Where the partner's message does not show it, it can be the one of this biller."""
+    text = _text(source)
+    for ours, own in (('KE', opco), ('KES', countries.OPCOS[opco][1]), ('demo_biller', code), ('DEMO_BILLER', code)):
+        if f'"{ours}"' not in target:
+            text = text.replace(f'"{ours}"', f'"{own}"')
+    return text
+
+
+def _generated(name, operation, code, opco, user, db, report, given=None):
+    """(the templates of an API as the generator makes them, or as a person gives them, and whether its answer is a bare list)."""
     preset = operation['preset'] if operation.get('preset') in PRESETS else own_format.ID
     sides = {one: _side(operation.get(one)) for one in ('request', 'response', 'errorResponse')}
     bare = bool(sides['response']) and isinstance(sides['response']['payload'], list)
@@ -284,6 +365,8 @@ def _generated(name, operation, opco, user, db, report):
         # With accessRequestParams the platform hands the answer over as {inputRequest, responseBody}. Only so a template can read a list.
         sides['response'] = {**sides['response'], 'payload': {'responseBody': sides['response']['payload']}, 'fields': [{**one, 'path': f'responseBody.{one["path"]}' if re.match(r'\d', str(one.get('path') or '')) else one.get('path')} for one in sides['response']['fields']]}
         sides['errorResponse'] = None
+    if given and (given.get('request') or given.get('response')):
+        return _verified(name, given, report), bare
     if not sides['request'] and not sides['response'] and not operation.get('parameters'):
         report.ask(f'apis.{name}', f'The contract has no request and no answer of “{operation["name"]}”, so it has no templates.')
         return None, bare
@@ -324,12 +407,14 @@ def _generated(name, operation, opco, user, db, report):
             if row.get('check'):
                 source, at = row.get('source_field') or '', f'apis.{name}.{side}.{re.sub(r"[{}]|^address:", "", row["target_field"])}'
                 if row.get('reason') == matching.SECRET:
-                    report.ask(at, 'The partner wants a secret in the message. It is never taken from a contract, and it should not stand in a template. Where does it come from?')
+                    report.ask(at, SECRET_WANTED)
                     continue
                 report.check(at, _sentence(row.get('reason') or 'Nothing says where it comes from'), source.lstrip('=') or None)
         good = next((test for test in part.get('tests') or [] if test.get('ok') and test.get('name') == 'Your example' and test['result'].get('output')), None)
         # What the template really makes of the sample is the ideal, and no example of ours. Without Sculpt, our own FreeMarker says it.
         part['shown'] = good['result']['output'] if good else _made_of(side, part)
+        if side == 'request':
+            part['source'] = _of_this_biller(part['source'], _text(part['shown'] or part['target']), code, opco)
         failed = [test['name'] for test in part.get('tests') or [] if not test.get('ok')]
         if failed:
             report.check(f'apis.{name}.{side}', f'These tests of the generated template do not pass: {", ".join(failed)[:200]}.')
@@ -501,7 +586,10 @@ def _filled_path(url):
     return ('' if re.search(r'<#assign\s+body\b', url[:begin]) else SETUP) + url[:begin].strip() + _path(url[begin:])
 
 
-def _mapping(name, operation, made, bare, base, report):
+OF_THE_SIDES = {'tenantId', 'url', 'requestTemplate', 'responseTemplate', 'requestInput', 'responsePayload', 'idealRequestOutput', 'responseIdealResponse', 'requestTransformationType', 'responseTransformationType', 'updatedAt'}
+
+
+def _mapping(name, operation, made, bare, base, report, settings=None):
     """One API mapping with its pass-through and its template."""
     code, opco, kind, domain = base['code'], base['opco'], base['kind'], base['domain'](operation)
     flow, url = f'{code}-{name}-0', '/' + '-'.join(_split(name)).lower()
@@ -516,19 +604,15 @@ def _mapping(name, operation, made, bare, base, report):
     moving = bool(filled) or method == 'GET'
     if not filled and re.search(r'\{[^}]*\}', path):
         report.ask(f'apis.{name}.url', f'Nothing says what fills the parts of {path[:120]}.')
-    samples, here = {}, lambda text, target: text
-    if request:
-        # Our sample is one of another country and of nobody. Where the partner's message does not show it, it can be the one of this biller.
-        own = {'KE': opco, 'KES': countries.OPCOS[opco][1], 'demo_biller': code, 'DEMO_BILLER': code}
-        here = lambda text, target: functools.reduce(lambda done, one: done if f'"{one[0]}"' in target else done.replace(f'"{one[0]}"', f'"{one[1]}"'), own.items(), text)
+    samples = {}
     for side, part in (('request', request), ('response', response)):
         if part:
-            as_text = lambda value: '' if value in (None, '') else value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
-            target = as_text(part.get('shown') or part['target'])
-            samples.update(sculpt.fields(side, {'template': part['result']['template'], 'source': here(as_text(part['source']), target) if side == 'request' else as_text(part['source']), 'target': target, 'sourceFormat': part['source_format'], 'targetFormat': part['target_format']}))
+            samples.update(sculpt.fields(side, {'template': part['result']['template'], 'source': _text(part['source']), 'target': _text(part.get('shown') or part['target']), 'headers': part.get('headers'), 'properties': part.get('properties'), 'sourceFormat': part['source_format'], 'targetFormat': part['target_format']}))
     samples = {key: _without_secrets(value) if value and key in ('requestInput', 'responsePayload', 'idealRequestOutput', 'responseIdealResponse') else value for key, value in samples.items()}
     template = _made('template', {'requestTransformationType': 'JSONTOJSON', 'responseTransformationType': 'JSONTOJSON', 'requestTemplate': SETUP if made else None, 'responseTemplate': None, **samples,
                                   'flowName': f'{code}-{flow}', 'url': _filled_path(filled or path) if moving else domain or None, 'httpMethod': method or None, 'tenantId': opco, 'downstreamName': code})
+    # Whatever a person set in the flow template goes along. Its sides and its address come from the verified templates.
+    template.update({key: copy.deepcopy(value) for key, value in (settings or {}).items() if key in template and key not in OF_THE_SIDES})
     if made and not template['responseTemplate']:
         report.ask(f'apis.{name}.response', f'The contract shows no answer of “{operation["name"]}”.')
     if kind == 'BACKBONE':
@@ -596,10 +680,44 @@ def _not_used(settings):
 
 
 @traced('app.biller_ai.onboarding.build', level=20)
-def build(document, opco, user, db, answers=None, environment='UAT'):
+def _shown(name, operation, made):
+    """An API as the page shows it: its templates can be opened, changed and tested there."""
+    sides = {side: {key: part.get('shown') or part[key] if key == 'target' else part[key] for key in ('source', 'target', 'source_format', 'target_format', 'result')} for side in ('request', 'response') if (part := (made or {}).get(side))}
+    return {'name': name, 'id': operation.get('id'), 'api': operation['name'], **sides, 'problems': (made or {}).get('problems') or {}, 'open': (made or {}).get('open') or []}
+
+
+def _step(value, part):
+    """(the holder, the key in it) of one step into the record. An item of a list is found by its name, or by its place."""
+    if isinstance(value, dict) and str(part) in value:
+        return str(part)
+    if isinstance(value, list):
+        if str(part).isdigit() and int(part) < len(value):
+            return int(part)
+        return next((i for i, one in enumerate(value) if isinstance(one, dict) and one.get('name') == part), None)
+    return None
+
+
+def _change(record, changes, report):
+    """What a person changed by hand, on top of everything. A place that is not there any more is reported and never made."""
+    for one in changes:
+        at, path = record, one['path']
+        for part in path[:-1]:
+            key = _step(at, part)
+            at = None if key is None else at[key]
+            if at is None:
+                break
+        key = _step(at, path[-1]) if at is not None else None
+        if key is None:
+            report.check('changes', f'Your change of {".".join(map(str, path))[:200]} has no place in the record any more, so it is not in it.')
+        else:
+            at[key] = copy.deepcopy(one['value'])
+
+
+def build(document, opco, user, db, answers=None, environment='UAT', templates=None, changes=None):
     """{'record': the complete onboarding record, 'report': what is missing, what has to be looked at and where the rest comes from, 'templates': the ones of BACKBONE}.
 
-    document: what reading the contract gave. answers: {field: value} from a person. They count more than the contract."""
+    document: what reading the contract gave. answers: {field: value} from a person. They count more than the contract.
+    templates: {id or name of an API: {request, response}} as a person verified them. changes: [{path, value}], put in at the end."""
     answers, report = dict(answers or {}), Report()
     unknown = [key for key in answers if not key.startswith('api:') and key not in rules()['biller']]
     if unknown:
@@ -613,10 +731,15 @@ def build(document, opco, user, db, answers=None, environment='UAT'):
         report.ask('code', 'Neither the contract nor a person gave a name or a code.')
     base = {'code': code, 'opco': opco, 'kind': values.get('integrationType') or rules()['biller']['integrationType']['value'], 'environment': environment, 'templates': [],
             'domain': lambda operation: _domain(operation, settings, environment, report)}
-    named, apis, passthroughs, before, asked = name_apis(operations, answers, values.get('txnDirection') or rules()['biller']['txnDirection']['value'], report), [], [], [], {}
+    named, out = name_apis(operations, answers, values.get('txnDirection') or rules()['biller']['txnDirection']['value'], report)
+    apis, passthroughs, before, asked, shown = [], [], [], {}, []
     for name, operation in named:
-        made, bare = _generated(name, operation, opco, user, db, report)
-        mapping = _mapping(name, operation, made, bare, base, report)
+        given = (templates or {}).get(str(operation.get('id'))) or (templates or {}).get(operation['name'])
+        if given and given.get('request') and given['request'].url and not _moves(given['request'].url):
+            operation = {**operation, 'url': given['request'].url}
+        made, bare = _generated(name, operation, code, opco, user, db, report, given)
+        shown.append(_shown(name, operation, made))
+        mapping = _mapping(name, operation, made, bare, base, report, (given or {}).get('settings'))
         api = {'name': name, 'apiMappings': [mapping]}
         if name.startswith((LOOKUP, PAY)):
             wanted = _wanted(name, operation, made, report)
@@ -632,7 +755,7 @@ def build(document, opco, user, db, answers=None, environment='UAT'):
     lookups = [name for name in names if name.startswith(LOOKUP)]
     if any(api.get('formMapping') for api in apis):
         report.check('forms', 'The labels are suggestions. Give the text that the customer should read.')
-    made = {**values, 'tenantId': opco, 'routeId': code, 'partnerForm': code, 'flows': names}
+    made = {'routeId': code, 'partnerForm': code, 'flows': names, **values, 'tenantId': opco}
     if 'flowSeq' not in answers:
         pays = [name for name in names if name.startswith(PAY)][:1]
         steps = [*lookups, *pays]
@@ -659,4 +782,6 @@ def build(document, opco, user, db, answers=None, environment='UAT'):
     for question in document.get('questions') or []:
         if isinstance(question, dict) and question.get('question'):
             report.check('contract', f'{question["question"]} ({", ".join(question.get("operations") or [])})')
-    return {'record': record, 'report': {**report.out(), 'notUsed': _not_used(settings)}, **({'templates': base['templates']} if base['templates'] else {})}
+    _change(record, changes or [], report)
+    return {'record': record, 'report': {**report.out(), 'notUsed': _not_used(settings)}, 'apis': shown, 'leftOut': [{'id': one.get('id'), 'api': one['name'], 'why': why} for one, why in out],
+            **({'templates': base['templates']} if base['templates'] else {})}

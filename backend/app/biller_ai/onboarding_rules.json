@@ -71,7 +71,11 @@
   "status": {
    "kind": "default",
    "value": "DISABLED",
-   "note": "A new biller starts switched off, whatever the contract says."
+   "note": "A new biller starts switched off, whatever the contract says.",
+   "allowed": [
+    "DISABLED",
+    "ENABLED"
+   ]
   },
   "retryAllowed": {
    "kind": "default",

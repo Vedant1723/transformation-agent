@@ -6,7 +6,9 @@
 { "opco": "KE",
   "document": <the answer of POST /transformations/documents>,
   "answers": { "msisdn": "100200300", "api:refund": "ReverseTxn", "api:rates": null },
-  "environment": "UAT" }
+  "environment": "UAT",
+  "templates": { "<id of the API>": { "request": {…}, "response": {…} } },
+  "changes": [ { "path": ["apis", "ProcessTxn", "formMapping", "form", "fields", "amount", "label"], "value": "How much?" } ] }
 ```
 
 The answer has the `record` and a `report`. With BACKBONE it has the `templates` too, because a BACKBONE mapping has no pass-through that could hold them.
@@ -22,6 +24,21 @@ The answer has the `record` and a `report`. With BACKBONE it has the `templates`
 | `notUsed` | Settings of the contract that have no place in the record, such as a ledger account. |
 
 `answers` count more than the contract. A key is a field of the biller, or `api:` and the name of the API in the contract: the name that the platform uses for it, or `null` to leave it out.
+
+`templates` are the ones that a person verified, in the form of `/workbench/open`. They go into `template` of the pass-through as they are, in the API mapping and in `passthroughURLList` of the route, and the form follows what they read. `settings` beside them are other fields of the flow template, such as `serviceNames`. `changes` are values that a person changed by hand. They are put in last, and a place that does not exist is reported and never made.
+
+Besides `record` and `report`, the answer has `apis`: every API with its templates, to open them in the editor, and `leftOut`: the others, and why.
+
+## Partner Agent in the UI
+
+`#/onboard` is made for this. It has four steps, and each one opens when the one before is done:
+
+1. **Contract**: upload it, and choose the country. The name and the domain can be changed.
+2. **APIs**: every API under its name on the platform. Its request, its response and the other fields of its flow template open where every flow template is changed. *Verify* tests both sides. Fields that are a guess are shown first, and have to be said to be right. A template that is changed later has to be verified again.
+3. **Details**: what is missing, what has to be confirmed, the fields of the biller with the words of the contract, the forms, the route and the account.
+4. **Onboarding JSON**: the whole record, to change, copy or download. Nothing is sent to the systems of the organisation.
+
+What someone did is kept in the browser with the document. Everything else is worked out from it again.
 
 ## The rules
 

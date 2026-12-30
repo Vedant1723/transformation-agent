@@ -1,6 +1,6 @@
 """HTTP endpoints of Biller AI. They share the sign-in and the response envelope of the transformation agent."""
 import re
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
@@ -12,6 +12,7 @@ from app.core import person
 from app.core.auth import get_current_user
 from app.database.session import get_db
 from app.models.user import UserModel
+from app.schemas.workbench import Part
 from app.services import live_index, presets, template_review
 
 router = APIRouter(prefix='/api/v1/biller-ai', tags=['Biller AI'], dependencies=[Depends(person.required)])
@@ -148,6 +149,7 @@ def new(request: NewRequest, user: UserModel = Depends(get_current_user)):
 
 class ContractApi(BaseModel):
     """An API of a contract, as reading it gives it. What is not named here is not used."""
+    id: str | None = Field(default=None, max_length=100)
     name: str = Field(min_length=1, max_length=200)
     method: str | None = Field(default=None, max_length=10)
     url: str | None = Field(default=None, max_length=8000)
@@ -170,18 +172,33 @@ class Contract(BaseModel):
     questions: list[dict[str, Any]] | None = Field(default=None, max_length=1000)
 
 
+class Templates(BaseModel):
+    """The templates of an API as a person verified them."""
+    request: Part | None = None
+    response: Part | None = None
+    settings: dict[str, Any] | None = Field(default=None, max_length=100, description='The other fields of the flow template that a person changed, by their name in Sculpt.')
+
+
+class ByHand(BaseModel):
+    path: list[Annotated[str, Field(max_length=200)]] = Field(min_length=1, max_length=20, description='Where it stands in the record. An item of a list goes by its name or its place: apis, LookupDetails, formMapping, form, fields, customerReferenceNo, label.')
+    value: Any = None
+
+
 class OnboardingRequest(BaseModel):
     opco: str = Field(max_length=2)
     document: Contract = Field(description='What POST /transformations/documents gave for the contract: partner, settings, operations.')
     answers: dict[str, Any] = Field(default_factory=dict, max_length=120, description='What a person says: a field of the biller, or api:<name in the contract> with the name that the platform uses, null to leave it out.')
     environment: Literal['UAT', 'PROD'] = 'UAT'
+    templates: dict[str, Templates] = Field(default_factory=dict, max_length=200, description='By the id or the name of the API in the contract. Without them, they are generated.')
+    changes: list[ByHand] = Field(default_factory=list, max_length=2000, description='What a person changed in the record by hand. It counts more than everything else.')
     _opco = field_validator('opco')(known)
 
 
 @router.post('/onboarding')
 def biller_onboarding(request: OnboardingRequest, user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
     """The complete onboarding record of a biller from its contract, with what is missing. Nothing is saved."""
-    return {'success': True, 'data': onboarding.build(request.document.model_dump(), request.opco, user, db, request.answers, request.environment)}
+    return {'success': True, 'data': onboarding.build(request.document.model_dump(), request.opco, user, db, request.answers, request.environment,
+                                                      {key: {'request': one.request, 'response': one.response, 'settings': one.settings} for key, one in request.templates.items()}, [one.model_dump() for one in request.changes])}
 
 
 @router.get('/onboarding/rules')

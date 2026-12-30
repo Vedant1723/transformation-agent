@@ -328,7 +328,8 @@ def test_a_person_can_answer_what_was_asked(client, monkeypatch):  # noqa: F811
     assert done['report']['complete'] and done['record']['flows'] == ['LookupDetails', 'ProcessTxnPull', 'TxnStatusPull', 'GetLimits']
     assert (done['record']['categoryCode'], done['record']['sortOrder'], done['record']['account'][0]['details']['msisdn']) == ('savings', 7, '100200300')
     assert 'colour' not in record(client, document, 422, answers={'colour': 'red'})['detail'].replace('colour in', '')
-    record(client, document, 422, answers={'api:rates': 'ProcessTxnPull'})
+    record(client, document, 422, answers={'api:rates': 'ProcessTxnPull', 'api:makeref': 'ProcessTxnPull'})
+    assert record(client, document, answers={'api:rates': 'ProcessTxnPull'})['record']['flows'][1:3] == ['ProcessTxnPull', 'ProcessTxnPull1']
 
 
 def test_a_user_and_a_password_are_asked_for_and_never_copied(client):  # noqa: F811
@@ -408,3 +409,57 @@ def test_nothing_of_one_biller_is_in_the_rules():
 def test_a_document_without_an_api_is_refused(client):  # noqa: F811
     assert 'no API' in record(client, {'operations': []}, 422)['detail']
     record(client, {'operations': [{'method': 'POST'}]}, 422)
+
+
+def parts(one, **more):
+    """The templates of an API as the page sends them back."""
+    return {side: {'direction': side.upper(), 'source_format': one[side]['source_format'], 'target_format': one[side]['target_format'], 'template': one[side]['result']['template'], 'source': one[side]['source'], 'target': one[side]['target'],
+                   **({'url': one[side]['result'].get('url') or ''} if side == 'request' else {}), **more.get(side, {})} for side in ('request', 'response') if side in one}
+
+
+def test_the_page_gets_every_api_with_its_templates_and_why_others_are_left_out(made):
+    assert [(one['name'], one['api']) for one in made['apis']] == [('LookupDetails', 'getbanks'), ('ProcessTxnPull', 'makeref'), ('TxnStatusPull', 'askstatus'), ('ReverseTxn', 'refund')]
+    assert {one['api'] for one in made['leftOut']} == {'login', 'payhook', 'rates'} and all(one['why'] for one in made['leftOut'])
+    assert made['apis'][1]['request']['result']['template'] == template(made, 'ProcessTxnPull')['requestTemplate']
+
+
+def test_verified_templates_are_in_the_record_exactly_as_they_are(client, made):  # noqa: F811
+    document, pay = read(client), next(one for one in made['apis'] if one['name'] == 'ProcessTxnPull')
+    changed = parts(pay, request={'template': pay['request']['result']['template'].replace('orderDetails.bankCode', 'orderDetails.bankFormatCode'), 'source': json.dumps({'txn': {'ref': 'T1'}, 'msisdn': '0711', 'payer': {'txnAmount': {'total': 5}}, 'orderDetails': {'bankFormatCode': '058'}})})
+    again = record(client, document, templates={document['operations'][[one['name'] for one in document['operations']].index('makeref')]['id']: changed, 'askstatus': parts(next(one for one in made['apis'] if one['api'] == 'askstatus'))})
+    now = template(again, 'ProcessTxnPull')
+    assert now['requestTemplate'] == changed['request']['template'] and '"bankFormatCode": "058"' in now['requestInput'] and '"inputRequest"' in now['requestInput']
+    in_route = next(one for one in again['record']['route']['passthroughURLList'] if one['requestUrl'] == '/process-txn-pull')
+    assert in_route['template'] == now and again['record']['flows'] == made['record']['flows']
+    # The form follows what the verified template reads, and the contract's own table still counts for the limits.
+    assert fields(again, 'ProcessTxnPull')['payer.txnAmount.total']['fieldMax'] == 150000
+    assert template(again, 'TxnStatusPull') == template(made, 'TxnStatusPull') and not any(one['field'].startswith('apis.TxnStatusPull.request') for one in again['report']['confirm'])
+
+
+def test_a_verified_template_that_goes_wrong_is_no_complete_record(client, made):  # noqa: F811
+    wrong = parts(next(one for one in made['apis'] if one['api'] == 'askstatus'), response={'template': '<#assign body = JsonUtils.getJsonAsMap(input)>\n{"st": ${body.nothing.here}}'})
+    assert 'apis.TxnStatusPull.response' in about(record(client, read(client), templates={'askstatus': wrong}), 'missing')
+
+
+def test_a_change_by_hand_counts_more_and_never_makes_a_place(client):  # noqa: F811
+    form = ['apis', 'ProcessTxnPull', 'formMapping', 'form', 'fields', 'amount']
+    done = record(client, read(client), changes=[{'path': [*form, 'label'], 'value': 'How much?'}, {'path': ['route', 'order'], 'value': 4}, {'path': ['apis', 'LookupDetails', 'apiMappings', '0', 'passthrough', 'vpnRoute'], 'value': True}, {'path': ['apis', 'Gone', 'name'], 'value': 'x'}, {'path': ['colour'], 'value': 'red'}])
+    assert fields(done, 'ProcessTxnPull')['payer.txnAmount.total']['label'] == 'How much?' and done['record']['route']['order'] == 4 and 'colour' not in done['record']
+    assert done['record']['route']['passthroughURLList'][0]['vpnRoute'] is True and sum(one['field'] == 'changes' for one in done['report']['confirm']) == 2
+
+
+def test_the_name_that_a_person_gives_decides_what_the_api_is(client):  # noqa: F811
+    done = record(client, read(client), answers={'api:rates': 'LookupDetails'})
+    assert done['record']['flows'][:2] == ['LookupDetails', 'LookupDetails1'] and api(done, 'LookupDetails')['apiMappings'][0]['passthrough']['apiUrl'] == '/gw/rates'
+    assert list(reply(done, 'LookupDetails', {'colours': 'red'})) == ['st', 'msgid', 'msg', 'additionalInfo']
+    gone = record(client, read(client), answers={'api:refund': None})
+    assert 'refund' in {one['api'] for one in gone['leftOut']} and 'ReverseTxn' not in gone['record']['flows']
+
+
+def test_other_fields_of_a_flow_template_go_along(client, made):  # noqa: F811
+    settings = {'serviceNames': ['ABPS'], 'flowName': 'my-flow', 'httpMethod': 'PUT', 'headers': {'Content-Type': 'text/plain'}, 'requireValidation': False, 'tenantId': 'UG', 'requestTemplate': 'x', 'colour': 'red'}
+    done = record(client, read(client), templates={'makeref': {**parts(next(one for one in made['apis'] if one['api'] == 'makeref')), 'settings': settings}})
+    now, passthrough = template(done, 'ProcessTxnPull'), api(done, 'ProcessTxnPull')['apiMappings'][0]['passthrough']
+    assert (now['serviceNames'], now['flowName'], now['httpMethod'], now['headers'], now['requireValidation'], now['tenantId']) == (['ABPS'], 'my-flow', 'PUT', {'Content-Type': 'text/plain'}, False, 'KE')
+    assert passthrough['config']['transformation']['flowName'] == 'my-flow' and now['requestTemplate'] == template(made, 'ProcessTxnPull')['requestTemplate'] and 'colour' not in now
+    assert next(one for one in done['record']['route']['passthroughURLList'] if one['requestUrl'] == '/process-txn-pull')['template'] == now
